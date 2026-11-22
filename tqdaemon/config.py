@@ -14,8 +14,8 @@ with the ``TQDAEMON_HOME`` environment variable):
 ``projects.yaml`` format::
 
     projects:
-      pokerbot:
-        root: /path/to/pokerbot
+      cardgame:
+        root: /path/to/cardgame
         queue_dir: experiments/operator_queue     # optional, this is the default
         set: games/card                          # optional project-set path (tree)
 """

@@ -125,6 +125,16 @@ def _refuse_if_running(home: Path, verb: str, *, skip_adoptable: bool = False) -
     return True
 
 
+def _tell_projects(home: Path, kind: str, title: str, summary: str) -> None:
+    """Best-effort broadcast to every registered project (subscriptions decide who actually hears it)."""
+    try:
+        from tqdaemon.messages import broadcast
+
+        broadcast(home, kind, title=title, summary=summary)
+    except Exception as exc:  # noqa: BLE001 - never block a stop/drain on messaging
+        print(f"warn: could not notify projects: {exc}", file=sys.stderr)
+
+
 def cmd_stop_daemon(home: Path, *, force: bool = False, keep_runs: bool = False) -> int:
     pid = _daemon_running(home)
     if not pid:
@@ -136,6 +146,12 @@ def cmd_stop_daemon(home: Path, *, force: bool = False, keep_runs: bool = False)
         from tqdaemon.adopt import request_keep_runs
 
         request_keep_runs(home)  # adoptable runs survive; the next daemon adopts them
+    _tell_projects(
+        home,
+        "platform.shutdown",
+        "tqdaemon is shutting down",
+        "Running tasks are handed to the next daemon." if keep_runs else "Running tasks are stopped and re-queued.",
+    )
     import signal
     import sys
 
@@ -178,6 +194,8 @@ def cmd_drain(home: Path, mode: str) -> int:
         conn.close()
     state = "ON: no new tasks start" if draining else "off: tasks start normally"
     print(f"drain {state}; {running} task(s) running.")
+    if mode == "on":
+        _tell_projects(home, "platform.drain", "tqdaemon is draining", f"{running} task(s) finish, nothing new starts.")
     if draining:
         print(
             "Restart when it reaches 0 running, or `tq restart` / `tq stop-daemon --keep-runs` to hand running tasks over."
@@ -473,7 +491,7 @@ def cmd_priority(home: Path, key: str, priority: int, *, force: bool = False) ->
         db.close()
         print(f"Unknown task '{key}'.", file=sys.stderr)
         return 1
-    if _check_ownership_or_print(row, key, force=force):
+    if _check_ownership_or_print(row, key, force=force, conn=db):
         db.close()
         return 1
     set_task_priority(db, project, task_id, priority)
@@ -974,6 +992,77 @@ def _doctor_version(
     )
 
 
+def _doctor_dirty_boot_explain(home: Path, events: list[dict], *, daemon_log: Path) -> None:
+    """F-261: name the last dirty boot cause and which orphans were requeued."""
+    import json
+
+    dirty = next((e for e in events if e.get("kind") == "dirty_restart"), None)
+    if dirty is None:
+        print("dirty_boot_cause:  unknown: no dirty_restart event recorded")
+        return
+    detail: dict = {}
+    raw = dirty.get("detail_json") or ""
+    if raw:
+        try:
+            detail = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            detail = {}
+    prev_pid = detail.get("prev_pid")
+    had_clean = detail.get("had_clean")
+    last_kind = detail.get("last_kind")
+    cause_bits = [
+        f"prev_pid={prev_pid}",
+        f"had_clean={had_clean}",
+        f"last_kind={last_kind}",
+    ]
+    # Heuristic: missing clean_shutdown marker means kill/crash/sleep, not tq stop-daemon.
+    if had_clean is False:
+        cause = (
+            "unclean exit (no daemon.clean marker — crash, taskkill, host sleep/hibernate, "
+            "or agent shell tearing down a child daemon)"
+        )
+    else:
+        cause = "unknown: no exit record beyond dirty_restart"
+    print(f"dirty_boot_cause:  {cause} ({', '.join(cause_bits)})")
+    # Orphan requeue that followed this dirty restart (same boot window).
+    orphan = next((e for e in events if e.get("kind") == "orphan_requeue"), None)
+    if orphan is not None:
+        odetail: dict = {}
+        oraw = orphan.get("detail_json") or ""
+        if oraw:
+            try:
+                odetail = json.loads(oraw) if isinstance(oraw, str) else dict(oraw)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                odetail = {}
+        n = odetail.get("orphans")
+        tasks = odetail.get("tasks") or []
+        if tasks:
+            shown = ", ".join(str(t) for t in tasks[:12])
+            more = f" (+{len(tasks) - 12} more)" if len(tasks) > 12 else ""
+            print(f"dirty_boot_orphans: {n} requeued — {shown}{more}")
+        elif n:
+            print(f"dirty_boot_orphans: {n} requeued (task ids not recorded in this event)")
+        else:
+            print("dirty_boot_orphans: none recorded")
+    else:
+        print("dirty_boot_orphans: none (no orphan_requeue after last dirty_restart)")
+    print(
+        "dirty_boot_impact: running locals were interrupted/requeued — queue state kept; "
+        "use `tq list` / daemon_events above. Prefer `tq start` (detached) over an agent-owned shell."
+    )
+    if daemon_log.is_file():
+        try:
+            from tqdaemon.logio import tail_log_lines
+
+            lines = [ln.strip() for ln in tail_log_lines(daemon_log, 8) if ln.strip()]
+            if lines:
+                print("dirty_boot_log:    last daemon.log lines:")
+                for ln in lines[-5:]:
+                    print(f"  | {ln[:160]}")
+        except Exception:  # noqa: BLE001, S110 - advisory only
+            pass
+
+
 def _doctor_db(
     home: Path,
     *,
@@ -984,6 +1073,7 @@ def _doctor_db(
     task_counts: dict[str, int],
     workers_online: int,
     workers_total: int,
+    bind_host: str = "127.0.0.1",
 ) -> None:
     import time
 
@@ -1010,10 +1100,12 @@ def _doctor_db(
             try:
                 boot = last_boot_kind(_dconn)
                 print(f"last_boot:         {boot}")
-                events = list_daemon_events(_dconn, limit=8)
+                events = list_daemon_events(_dconn, limit=20)
+                if boot == "dirty":
+                    _doctor_dirty_boot_explain(home, events, daemon_log=home / "daemon.log")
                 if events:
                     print("daemon_events:")
-                    for ev in events:
+                    for ev in events[:8]:
                         detail = ev.get("detail_json") or ""
                         if detail and len(detail) > 80:
                             detail = detail[:77] + "..."
@@ -1042,6 +1134,17 @@ def _doctor_db(
         extras = [f"{k}={n}" for k, n in sorted(task_counts.items()) if k not in order]
         print(f"tasks:             {', '.join(parts + extras)}")
     print(f"workers:           {workers_online} online / {workers_total} registered")
+    try:
+        from tqdaemon.netutil import is_loopback_host
+
+        if not is_loopback_host(bind_host) and workers_total == 0:
+            print(
+                "WARNING: bind_host is not loopback and no workers are registered — "
+                "all interfaces are exposed (auth_token protects API writes; task logs "
+                "can still leak paths). Prefer 127.0.0.1 unless remote workers need access."
+            )
+    except Exception:  # noqa: BLE001, S110 - advisory only
+        pass
     try:
         import psutil
 
@@ -1235,6 +1338,7 @@ def cmd_doctor(home: Path, *, check_torch: bool = False) -> None:
         task_counts=task_counts,
         workers_online=workers_online,
         workers_total=workers_total,
+        bind_host=bind_host,
     )
     _doctor_gpu(check_torch)
     _doctor_processes(pid)
@@ -1368,7 +1472,6 @@ def cmd_master_migrate(home: Path, target_url: str) -> int:
       6. Promote the target (POST target/api/promote → standby exits, daemon claims lease).
     """
     import json as _json
-    import sqlite3 as _sqlite3
     import tempfile as _tempfile
     import urllib.error as _urlerr
     import urllib.request as _urlreq
@@ -1428,9 +1531,10 @@ def cmd_master_migrate(home: Path, target_url: str) -> int:
         print(f"  exported {size_kb} KB → {archive}")
 
         # Row counts for verification
+        from tqdaemon.db import open_ro
+
         db = home / "queue.db"
-        src_conn = _sqlite3.connect(str(db))
-        src_conn.row_factory = _sqlite3.Row
+        src_conn = open_ro(db)
         src_tasks = src_conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
         src_runs = src_conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
         src_schema = src_conn.execute("SELECT value FROM config WHERE key='schema_version'").fetchone()

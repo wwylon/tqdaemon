@@ -18,6 +18,11 @@
   border-bottom:2px solid #dc2626;">
   <span data-i18n="header.offlineBanner">⚠ Daemon offline — reconnecting…</span>
 </div>
+<div id="health-banner" role="status" aria-live="polite" style="display:none;position:fixed;top:0;inset-inline:0;z-index:9997;
+  background:#7c2d12;color:#fed7aa;padding:8px 16px;font-size:13px;font-weight:600;text-align:center;
+  border-bottom:2px solid #ea580c;">
+  <span data-i18n="header.sseStarveBanner">⚠ Live updates stalled — reconnecting…</span>
+</div>
 <div id="lifecycle-banner" role="status" aria-live="polite" style="display:none;position:fixed;top:0;inset-inline:0;z-index:9998;
   background:#78350f;color:#fde68a;padding:8px 16px;font-size:13px;font-weight:600;text-align:center;
   border-bottom:2px solid #d97706;"></div>
@@ -79,6 +84,11 @@
       <svg class="side-ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.5 1.5 13h13zM7.3 6h1.4v3.2H7.3zm0 4.2h1.4V12H7.3z"/></svg>
       <span class="side-label" data-i18n="nav.alerts">Alerts</span>
       <span id="nav-alerts-badge" class="nav-count" hidden>0</span>
+    </button>
+    <button type="button" data-tab="messages" data-click='[["tab","messages",{"$":"this"}]]'>
+      <svg class="side-ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M2 3h12v8H6l-3 3v-3H2zm2 2v1h8V5zm0 2.5v1h5v-1z"/></svg>
+      <span class="side-label" data-i18n="nav.messages">Messages</span>
+      <span id="nav-messages-badge" class="nav-count" hidden>0</span>
     </button>
     <button type="button" data-tab="audit" data-click='[["tab","audit",{"$":"this"}]]'>
       <svg class="side-ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2h6l3 3v9H4zm6 0v3h3M6 8h5M6 11h5"/></svg>
@@ -585,7 +595,7 @@
           <th data-i18n="tasks.colProject">Project</th>
           <th data-i18n="tasks.colTask">Task</th>
           <th data-i18n="sched.cron">Cron</th>
-          <th>Status</th>
+          <th data-i18n="queue.thStatus">Status</th>
           <th data-i18n="sched.next">Next fire</th>
           <th></th>
         </tr></thead>
@@ -630,6 +640,43 @@
         <tbody id="alerts-hist-tbody"></tbody>
       </table>
     </div>
+  </div>
+</div>
+
+<div id="messages" class="page">
+  <div class="card">
+    <div class="card-header">
+      <h2 data-i18n="messages.title">Project messages</h2>
+      <span class="spacer"></span>
+      <label class="cfg-btn"><input type="checkbox" id="messages-all" data-change='[["tqToggleMessagesAll"]]'> <span data-i18n="messages.showAcked">Show acknowledged</span></label>
+      <button class="cfg-btn" data-click='[["loadMessages"]]' data-i18n="btn.refresh">Refresh</button>
+    </div>
+    <p class="muted" data-i18n="messages.help">What tqdaemon told projects (advice, project news, task problems). Each project chooses where messages go and which kinds it receives: see the Project messages guide in Docs.</p>
+    <div id="messages-empty" class="empty" hidden data-i18n="messages.empty">No messages.</div>
+    <div class="table-responsive" id="messages-wrap">
+      <table>
+        <thead><tr>
+          <th data-i18n="messages.colTime">Time</th>
+          <th data-i18n="messages.colProject">Project</th>
+          <th data-i18n="messages.colSeverity">Severity</th>
+          <th data-i18n="messages.colKind">Kind</th>
+          <th data-i18n="messages.colMessage">Message</th>
+          <th data-i18n="messages.colSent">Sent to</th>
+          <th></th>
+        </tr></thead>
+        <tbody id="messages-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-header">
+      <h2 data-i18n="messages.subsTitle">Subscriptions</h2>
+      <span class="spacer"></span>
+      <a id="messages-feed" class="cfg-btn" href="/api/messages.atom" data-i18n="messages.feed">Atom feed</a>
+    </div>
+    <p class="muted" data-i18n="messages.subsHelp">Which kinds each channel of the selected project receives. The mask lists groups (task, advice, project, platform, run), kinds (task.failed), globs (hint.*) and -x to exclude. Saved to messaging.yaml (admin).</p>
+    <div id="subs-hint" class="empty" data-i18n="messages.pickProject">Select a project in the header to edit its subscriptions.</div>
+    <div id="subs-body"></div>
   </div>
 </div>
 
@@ -800,7 +847,7 @@
       <button type="button" class="cfg-btn tq-act-kill" id="tq-drawer-kill" data-click='[["tqDrawerAction","kill"]]' data-i18n="drawer.kill" data-i18n-title="help.killBody" title="Kill the process tree now — no checkpoint, progress since the last checkpoint is lost.">Kill now</button>
       <button type="button" class="cfg-btn" id="tq-drawer-hold" data-click='[["tqDrawerAction","hold"]]' data-i18n="btn.hold">Hold</button>
       <button type="button" class="cfg-btn" id="tq-drawer-unhold" data-click='[["tqDrawerAction","unhold"]]' data-i18n="btn.unhold">Resume hold</button>
-      <button type="button" class="cfg-btn" id="tq-drawer-enable" data-click='[["tqDrawerToggleEnabled"]]'>Disable</button>
+      <button type="button" class="cfg-btn" id="tq-drawer-enable" data-i18n="ctx.disable" data-click='[["tqDrawerToggleEnabled"]]'>Disable</button>
       <button type="button" class="cfg-btn" id="tq-drawer-log" data-click='[["tqDrawerAction","log"]]' data-i18n="drawer.log">Log</button>
       <button type="button" class="cfg-btn" id="tq-drawer-why" data-click='[["tqDrawerWhy"]]' data-i18n="drawer.why">Why not running?</button>
     </footer>

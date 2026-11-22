@@ -51,7 +51,7 @@ def _used_keys() -> set[str]:
     import re
 
     html = (_STATIC / "index.html").read_text(encoding="utf-8")
-    js = "\n".join(f.read_text(encoding="utf-8") for f in [_STATIC / "app.js", *sorted((_STATIC / "js").rglob("*.js"))])
+    js = "\n".join(f.read_text(encoding="utf-8") for f in sorted((_STATIC / "js").rglob("*.js")))
     keys = set(re.findall(r'data-i18n(?:-[a-z]+)?="([A-Za-z0-9_.]+)"', html + js))
     keys |= set(re.findall(r"i18n\.t\(\s*'([A-Za-z0-9_.]*[A-Za-z0-9_])'", js))
     return keys

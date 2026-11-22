@@ -14,6 +14,8 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Project messages** (`docs/messaging.md`): tqdaemon can tell a project things (task problems, RAM-hint outliers, YAML warnings, rename/relocate follow-ups) and the **project chooses where**: channels (`dir` = one file per message e.g. an inbox, `webhook` with Slack/Discord formats and HMAC, `jsonl`, `mcp`, `ui`, operator-only `command`) and subscriptions with a mask of kinds/groups plus `min_severity`, set per operator, per project (`.tqdaemon/project.yaml`, safe channels only) and per task (`notify:` in the task YAML). Dedupe, rate limits, `tq messages list|check|test|ack`, MCP `drain_messages` / `ack_message`, `GET /api/messages`. Schema 38; nothing is written outside the tq home unless configured. A **Messages** tab (list, acknowledge, per-project Subscriptions panel), an Atom feed (`/api/messages.atom`), `tq messages subscribe|broadcast`, `toast` and `stdout` channels, and producers for task started/frozen/blocked-long, stalled runs, run anomalies, broken dependencies, sync errors, RAM-hint advice, project paused/frozen/limit/idle and daemon drain/shutdown.
+
 - **GPU leases** for interactive GPU work: `tq gpu run --vram 3 -- python demo.py` waits until the scheduler has the VRAM free, runs the command and releases the lease; `tq lease acquire|release|list` and `/api/leases` for scripts. Leases count like a running task's declared `gpu_vram_gib` and end on release, TTL or when the holder process dies; `tq capacity` lists them.
 - **Opt-in Ollama unload** (`ollama_unload_url`): a GPU task blocked on VRAM asks resident Ollama models to unload (`keep_alive: 0`).
 - **`tq hint show` / `tq hint reset`** explain and clear a task's RAM hint; the Why? panel and `tq why` show where it comes from. Outlier peaks (more than 3x the next one) no longer set the hint, and a declared `ram_gib` beats sibling/group history.
@@ -65,7 +67,7 @@ this project uses [Semantic Versioning](https://semver.org/).
 - **GPU memory by program** (Resources → hardware): every process holding VRAM per GPU — tqdaemon tasks marked, other programs highlighted, unattributed memory shown — with a hint to close them. On Windows, where the driver reports no per-process memory, the values come from the "GPU Process Memory" performance counters (the Task Manager source).
 - **GPU first** (`gpu_first`, default on): equal-priority GPU tasks start before CPU tasks while the GPU is idle.
 - Queue page: project chips are coloured by the project's worst live state (red failed, orange interrupted, blue running, yellow waiting, green completed); group and tag chips are hidden while "all" projects are shown.
-- Header project picker lists the set tree (all > bots > bridge2 …); set chips show running/cap; Config → project sets can add and remove tree nodes.
+- Header project picker lists the set tree (all > bots > demo …); set chips show running/cap; Config → project sets can add and remove tree nodes.
 - Explicit set nodes: `tq set node add|rm <path>` and `POST /api/project-sets/node`, so a node (e.g. `bots`) can exist and carry limits before any project is assigned. `GET /api/project-sets` returns per-node `limits`, `running` and `explicit`.
 
 ### Removed

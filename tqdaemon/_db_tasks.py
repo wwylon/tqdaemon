@@ -290,6 +290,7 @@ _UPSERT_TASK_COLUMNS = (
     "artifacts_required",
     "on_complete",
     "on_fail",
+    "notify",
     "transfer",
     "requires_services",
     "overridable_args",
@@ -376,6 +377,7 @@ def _upsert_task_params(task: QueueTask) -> tuple:
         int(task.artifacts_required),
         json.dumps(list(task.on_complete)),
         json.dumps(list(task.on_fail)),
+        json.dumps(False if task.notify is None else list(task.notify)),
         json.dumps(list(task.transfer)),
         json.dumps(list(task.requires_services)),
         json.dumps(list(task.overridable_args)),
@@ -586,6 +588,10 @@ def get_task_status(conn: sqlite3.Connection, project: str, task_id: str) -> sql
     return conn.execute("SELECT status FROM tasks WHERE project = ? AND task_id = ?", (project, task_id)).fetchone()
 
 
+# Commands that accept ownership ``--force`` (shown in the refusal text).
+OWNERSHIP_FORCE_CMDS = "stop, remove, priority, retry, patch, hold, unhold; or tq claim"
+
+
 def check_ownership(started_by: str | None, operator: str | None, *, force: bool = False) -> str | None:
     """Return an error message if a cross-operator mutation should be
     blocked, or None if it's OK to proceed.
@@ -595,7 +601,7 @@ def check_ownership(started_by: str | None, operator: str | None, *, force: bool
     warning gate for known ownership conflicts, not a real access-control
     system (no auth is tied to `operator`; it's a self-reported TQ_OPERATOR
     string). `force=True` always overrides; callers are expected to log the
-    override when they honor it.
+    override when they honor it (and call :func:`transfer_ownership_after_force`).
     """
     if force:
         return None
@@ -604,7 +610,8 @@ def check_ownership(started_by: str | None, operator: str | None, *, force: bool
     if operator and operator == started_by:
         return None
     return (
-        f"owned by operator '{started_by}' (you are '{operator or '(unset TQ_OPERATOR)'}') -- pass --force to override"
+        f"owned by operator '{started_by}' (you are '{operator or '(unset TQ_OPERATOR)'}') "
+        f"-- pass --force to override ({OWNERSHIP_FORCE_CMDS})"
     )
 
 
@@ -810,6 +817,39 @@ def set_started_by(
     conn.commit()
 
 
+def clear_started_by(conn: sqlite3.Connection, project: str, task_id: str) -> None:
+    """Drop attribution so the next mutation is not ownership-gated (F-261)."""
+    conn.execute(
+        "UPDATE tasks SET started_by = NULL, updated_at = ? WHERE project = ? AND task_id = ?",
+        (_now(), project, task_id),
+    )
+    conn.commit()
+
+
+def transfer_ownership_after_force(
+    conn: sqlite3.Connection,
+    project: str,
+    task_id: str,
+    operator: str | None,
+) -> str:
+    """After a successful ``--force`` override: claim if operator set, else clear.
+
+    Returns a short note for logs (``claimed:X`` / ``cleared`` / ``unchanged``).
+    """
+    row = get_task(conn, project, task_id)
+    prior = (row["started_by"] if row is not None else None) or ""
+    op = (operator or "").strip()
+    if op:
+        if prior == op:
+            return "unchanged"
+        set_started_by(conn, project, task_id, op, overwrite=True)
+        return f"claimed:{op}"
+    if prior:
+        clear_started_by(conn, project, task_id)
+        return "cleared"
+    return "unchanged"
+
+
 def set_task_priority(conn: sqlite3.Connection, project: str, task_id: str, priority: int) -> None:
     conn.execute(
         "UPDATE tasks SET priority = ?, updated_at = ? WHERE project = ? AND task_id = ?",
@@ -907,8 +947,12 @@ def _requeue_row(conn: sqlite3.Connection, project: str, task_id: str, *, requir
         reason = prior["block_reason"] if hasattr(prior, "keys") else prior[1]
         if code in _STICKY_PREFLIGHT_CODES:
             sticky_code, sticky_reason = code, reason
+    # F-261: normal retry keeps enabled as-is; only force_enable (group restart) flips it on.
+    enabled_set = "enabled = 1, " if not require_enabled else ""
     cur = conn.execute(
-        "UPDATE tasks SET status = 'queued', enabled = 1, stop_requested = 0, "  # noqa: S608
+        "UPDATE tasks SET status = 'queued', "  # noqa: S608
+        + enabled_set
+        + "stop_requested = 0, "
         "cap_auto_retry_count = 0, last_error_code = ?, block_reason = ?, "
         "retry_attempt_baseline = ?, "
         "updated_at = ?, finished_at = NULL "

@@ -358,8 +358,8 @@ def _claim_next_remote_task(
     worker_id = worker["worker_id"]
 
     # F-002: pre-check services BEFORE acquiring write lock (see _precheck_services).
-    rdb = sqlite3.connect(str(db_path), timeout=5.0)
-    rdb.row_factory = sqlite3.Row
+
+    rdb = open_write_conn(db_path, timeout=5.0)
     _rdb_holder.append(rdb)
     _db_key = str(db_path)
     _cfg_at, _cfg_cached = _CONFIG_CACHE.get(_db_key, (0.0, {}))

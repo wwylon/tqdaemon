@@ -127,6 +127,7 @@ g._postJson = async (url, body) => {
   if (url === '/api/tasks/bulk') return { results: body.tasks.map(t => ({ task: t, ok: !t.endsWith('/c') })) };
   return { requeued: body.task_ids, skipped: [] };
 };
+g.postWithOwnership = g._postJson;  // retry goes through the ownership wrapper (F-260)
 let refreshed = 0; g.refresh = () => { refreshed++; };
 for (const k of ['a', 'b', 'c']) S.queueSelection.add('p\\0' + k);
 await g.tqBulkAction('stop');

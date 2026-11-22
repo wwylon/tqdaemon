@@ -470,7 +470,7 @@ _QUEUE_SLIM_COLUMNS = (
 )
 
 
-def _get_queue_response(
+def _queue_where_clause(
     conn: sqlite3.Connection,
     *,
     project: str | None = None,
@@ -484,34 +484,8 @@ def _get_queue_response(
     hide_blocked: bool = False,
     new_failed: bool = False,
     ack_at: str | None = None,
-    limit: int = 200,
-    offset: int = 0,
-    sort: str = "status",
-    sort_dir: str = "asc",
-    active_runs: dict | None = None,
-    timings: dict[str, float] | None = None,
-    slim: bool = False,
-) -> dict[str, Any]:
-    """W4.1: core queue query — extracted for testability.
-
-    ``slim=True`` (the dashboard payload, which _queue_row_dict projects anyway) loads only
-    ``_QUEUE_SLIM_COLUMNS`` instead of ``t.*``; ``/api/queue`` keeps the full rows.
-
-    Returns {"tasks": [...], "total": int, "limit": int, "offset": int}.
-    active_runs dict is optional; live elapsed/progress fields omitted when absent.
-    ``group=__ungrouped__`` filters tasks with empty grp.
-    ``hide_blocked`` drops every task of a frozen or paused project —
-    the UI's "active" view. Queued waits (``tq.block.*``) stay visible.
-    ``new_failed`` keeps only failed/unknown tasks that ended after ``ack_at``
-    (the health badge's "new failed" set; ``ack_at=None`` keeps every failure).
-    ``sort=deps`` ranks by how often incomplete peers depend on the task.
-    ``sort=order`` ranks by Timeline forecast start order (advisory).
-    Unscoped deps/order sorts with ``total`` above ``HEAVY_SORT_TOTAL_THRESHOLD``
-    return an empty page plus ``error=project_required_for_sort``.
-    ``started_by`` scopes to tasks attributed to that operator (R8 mine view).
-    When ``timings`` is provided, fills ``queue_sql`` / ``queue_enrich`` ms.
-    """
-    _t_sql0 = time.perf_counter()
+) -> tuple[str, list[Any]]:
+    """Build the SQL WHERE clause + params for queue list queries (D3 phase split)."""
     where: list[str] = []
     params: list[Any] = []
     if project:
@@ -564,6 +538,65 @@ def _get_queue_response(
             where.append("t.grp = ?")
             params.append(group)
     where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+    return where_sql, params
+
+
+def _get_queue_response(
+    conn: sqlite3.Connection,
+    *,
+    project: str | None = None,
+    projects: list[str] | None = None,
+    status: str | None = None,
+    search: str = "",
+    worker: str | None = None,
+    tag: str | None = None,
+    group: str | None = None,
+    started_by: str | None = None,
+    hide_blocked: bool = False,
+    new_failed: bool = False,
+    ack_at: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
+    sort: str = "status",
+    sort_dir: str = "asc",
+    active_runs: dict | None = None,
+    timings: dict[str, float] | None = None,
+    slim: bool = False,
+) -> dict[str, Any]:
+    """W4.1: core queue query — extracted for testability.
+
+    ``slim=True`` (the dashboard payload, which _queue_row_dict projects anyway) loads only
+    ``_QUEUE_SLIM_COLUMNS`` instead of ``t.*``; ``/api/queue`` keeps the full rows.
+
+    Returns {"tasks": [...], "total": int, "limit": int, "offset": int}.
+    active_runs dict is optional; live elapsed/progress fields omitted when absent.
+    ``group=__ungrouped__`` filters tasks with empty grp.
+    ``hide_blocked`` drops every task of a frozen or paused project —
+    the UI's "active" view. Queued waits (``tq.block.*``) stay visible.
+    ``new_failed`` keeps only failed/unknown tasks that ended after ``ack_at``
+    (the health badge's "new failed" set; ``ack_at=None`` keeps every failure).
+    ``sort=deps`` ranks by how often incomplete peers depend on the task.
+    ``sort=order`` ranks by Timeline forecast start order (advisory).
+    Unscoped deps/order sorts with ``total`` above ``HEAVY_SORT_TOTAL_THRESHOLD``
+    return an empty page plus ``error=project_required_for_sort``.
+    ``started_by`` scopes to tasks attributed to that operator (R8 mine view).
+    When ``timings`` is provided, fills ``queue_sql`` / ``queue_enrich`` ms.
+    """
+    _t_sql0 = time.perf_counter()
+    where_sql, params = _queue_where_clause(
+        conn,
+        project=project,
+        projects=projects,
+        status=status,
+        search=search,
+        worker=worker,
+        tag=tag,
+        group=group,
+        started_by=started_by,
+        hide_blocked=hide_blocked,
+        new_failed=new_failed,
+        ack_at=ack_at,
+    )
 
     # Prefer tasks.last_run_id (maintained on run create/finalize) over a correlated MAX(run_id).
     _lr_join = "LEFT JOIN runs lr ON lr.run_id = t.last_run_id"

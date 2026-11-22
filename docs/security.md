@@ -167,6 +167,16 @@ written when progress changes, when a run is frozen or suspect, and otherwise ev
 
 `retention_projects` takes JSON, e.g. `{"myproj": {"run_days": 30, "log_days": 14}}`.
 
+## Project messages
+
+Messages ([messaging.md](messaging.md)) are written by the daemon to destinations the **operator or project** configured. A project-owned
+`.tqdaemon/project.yaml` is untrusted input, so it can only define `ui`, `mcp`, `jsonl`, `dir` channels whose resolved path stays inside
+the project root (or the tq home), and `webhook` channels to loopback (or any host when `notify_allow_remote=1`). `command` channels, paths
+outside the root and redefining an operator channel are ignored (reported by `tq messages check`) unless the operator sets
+`trust_project_files: true` in `messaging.yaml`. A task YAML can only choose among existing channels. Files are created atomically and never
+overwrite; a missing mailbox is skipped, not created. Message bodies are marked `trust: system-generated` and quoted log text is capped, so agents
+treat them as data. Webhook payloads can be signed (`X-TQ-Signature`, HMAC-SHA256 with the key in an environment variable).
+
 ## Webhook dead letters
 
 A `notify_url` webhook is attempted three times (1 s, 4 s, 9 s back-off). When all attempts fail

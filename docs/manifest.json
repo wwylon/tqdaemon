@@ -61,6 +61,9 @@
     "page-alerts": {
       "path": "help/page-alerts.md"
     },
+    "page-messages": {
+      "path": "help/page-messages.md"
+    },
     "page-audit": {
       "path": "help/page-audit.md"
     },
@@ -92,6 +95,7 @@
         "timeline",
         "schedule",
         "alerts",
+        "messages",
         "audit",
         "api"
       ]
@@ -112,6 +116,12 @@
       "path": "agents/task-script-cookbook.md",
       "audience": "agent",
       "capability": "submit",
+      "ui_pages": []
+    },
+    "messaging": {
+      "path": "messaging.md",
+      "audience": "human",
+      "capability": "wait_notify",
       "ui_pages": []
     }
   },

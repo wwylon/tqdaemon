@@ -1,4 +1,4 @@
-"""pokerbot P1: cap/crash must never end `completed`; Row-shaped task_row in the cap path."""
+"""cardgame P1: cap/crash must never end `completed`; Row-shaped task_row in the cap path."""
 
 from __future__ import annotations
 

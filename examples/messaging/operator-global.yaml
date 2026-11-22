@@ -1,0 +1,11 @@
+# <tq home>/messaging.yaml -- defaults for every project; projects may narrow or extend them in their own project.yaml.
+messages:
+  trust_project_files: false          # true lets project files define command channels / paths outside the project
+  channels:
+    local:
+      type: jsonl
+      path: "{home}/project-messages/{project}.jsonl"
+  defaults:
+    subscribe:
+      - {channel: local, mask: ["*"]}
+  limits: {dedupe_window: 24h, per_kind_per_day: 20}

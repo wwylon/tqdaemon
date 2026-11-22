@@ -32,7 +32,7 @@ def test_load_tab_dispatches_to_the_page_loader():
         _js("""
 const calls = [];
 for (const [tab, fn] of [['deps', 'loadDeps'], ['tasks', 'loadTaskStats'], ['timeline', 'loadTimeline'], ['schedule', 'loadSchedules'],
-  ['alerts', 'loadAlerts'], ['audit', 'loadAudit'], ['api', 'loadApiTokens'], ['docs', 'loadDocsPage']]) {
+  ['alerts', 'loadAlerts'], ['messages', 'loadMessages'], ['audit', 'loadAudit'], ['api', 'loadApiTokens'], ['docs', 'loadDocsPage']]) {
   g[fn] = () => { calls.push(fn); return fn; };
   r[tab] = g.tqLoadTab(tab);
 }

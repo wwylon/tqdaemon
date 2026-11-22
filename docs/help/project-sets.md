@@ -18,8 +18,8 @@ Different from task YAML `group:` (the Groups page / `tq group`) — that labels
 
 ```yaml
 projects:
-  pokerbot:
-    root: /path/to/pokerbot
+  cardgame:
+    root: /path/to/cardgame
     set: games/card
 ```
 

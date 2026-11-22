@@ -104,9 +104,9 @@ r.asc = c('priority');
 """)
     )
     assert out["none"] == "—"
-    assert out["parts"] == '<span class="res-tag">2cpu 8G gpu 16G ram</span>'
-    assert "peak: 1.2G ram / 2.5G vram" in out["peaks"] and out["peaks"].startswith("<div")
-    assert 'res-tag">4G ram' in out["mixed"] and "peak: 0.0G ram" in out["mixed"]
+    assert out["parts"] == '<span class="res-tag">res.cpuN res.gpuG res.ramG</span>'  # the test i18n stub returns keys
+    assert "res.peak" in out["peaks"] and out["peaks"].startswith("<div")
+    assert 'res-tag">res.ramG' in out["mixed"] and "res.peak" in out["mixed"]
     assert (
         "task-copy-btn" in out["btn"]
         and "copyTaskName" in out["btn"]

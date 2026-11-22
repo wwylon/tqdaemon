@@ -43,7 +43,24 @@ def test_disabled_and_running(tmp_path: Path) -> None:
     db.execute("UPDATE tasks SET status='running' WHERE task_id='run'")
     db.commit()
     assert any("disabled" in r for r in explain_task(db, "p", "off", system=SYSTEM)["reasons"])
-    assert explain_task(db, "p", "run", system=SYSTEM)["reasons"] == ["it is running"]
+    running = explain_task(db, "p", "run", system=SYSTEM)
+    assert running["reasons"] == ["it is running"]
+    assert "measured_cpu_cores" not in running  # no resource samples yet
+
+
+def test_running_why_includes_measured_cpu_from_peak(tmp_path: Path) -> None:
+    _h, db, _ = make_handler_env(tmp_path)
+    seed_queued_task(db, project="p", task_id="run", dispatch="local")
+    db.execute(
+        "INSERT INTO runs (project, task_id, status, started_at, peak_cpu_pct) "
+        "VALUES ('p', 'run', 'running', '2026-01-01T00:00:00', 2.5)"
+    )
+    run_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    db.execute("UPDATE tasks SET status='running', last_run_id=? WHERE task_id='run'", (run_id,))
+    db.commit()
+    info = explain_task(db, "p", "run", system=SYSTEM)
+    assert info["measured_cpu_cores"] == 2.5
+    assert info["plan"]["need"]["cpu_cores"] > 0
 
 
 def test_format_need_free_skips_unused_resources() -> None:

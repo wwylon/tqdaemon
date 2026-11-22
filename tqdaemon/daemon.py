@@ -1531,6 +1531,9 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
 
         evaluate_all_done(conn, home)
         evaluate_gpu_idle(conn, home)
+        from tqdaemon.message_signals import evaluate as _evaluate_message_signals
+
+        _evaluate_message_signals(conn, home)
     except Exception as exc:  # noqa: BLE001 - system alerts must not stop the tick
         print(f"[queue] {_ts()} warn: system alert evaluation failed: {exc}", file=sys.stderr)
 
@@ -1783,7 +1786,7 @@ def _stop_and_finalize_all(active_runs: dict[RunKey, ActiveRun]) -> None:
         _shutdown_one(_k, _r, _pre_exit[_k])
 
 
-def run_daemon(home: Path, *, claim_master: bool = False) -> None:
+def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901 - D3 residual (tick extracted; loop body still large)
     home.mkdir(parents=True, exist_ok=True)
     pid_path = tqconfig.pid_path(home)
     clean_path = tqconfig.clean_shutdown_path(home)
@@ -1892,11 +1895,13 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:
 
     _clear_keep_runs(home)
     active_runs.update(adopt_live_runs(conn, home, projects, graceful_sec=grace0))
+    _orphan_keys: list[str] = []
     n_orphans = requeue_orphaned_running(
         conn,
         reason="orphan",
         graceful_sec=grace0,
         keep_run_ids=frozenset(int(r.run_id) for r in active_runs.values()),
+        out_tasks=_orphan_keys,
     )
     if n_orphans:
         insert_daemon_event(
@@ -1905,7 +1910,7 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:
             pid=os.getpid(),
             instance_id=_my_instance,
             epoch=_lease_epoch,
-            detail={"orphans": n_orphans},
+            detail={"orphans": n_orphans, "tasks": _orphan_keys[:50]},
         )
         print(f"[queue] {_ts()} startup: re-queued {n_orphans} orphaned task(s)", flush=True)
 

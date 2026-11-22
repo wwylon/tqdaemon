@@ -367,6 +367,20 @@ def rename_project(home: Path, conn: sqlite3.Connection, old: str, new: str, *, 
             "after": status_histogram(conn, new),
         }
     )
+    from tqdaemon.messages import emit
+
+    emit(
+        home,
+        "project.renamed",
+        new,
+        title=f"Project renamed: {old} -> {new}",
+        summary=f"Tasks are now '{new}/<task>'; the old name stays an alias."
+        if alias
+        else f"Tasks are now '{new}/<task>'.",
+        body="Not done for you:" + "".join(f"\n- {line}" for line in checklist(old, new)),
+        dedupe_key=f"project.renamed:{old}:{new}",
+        needs_reply=False,
+    )
     return summary
 
 

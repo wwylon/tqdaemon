@@ -1,0 +1,6 @@
+# <root>/.tqdaemon/project.yaml -- the smallest useful setup: write problems and advice into a folder in the project.
+messages:
+  channels:
+    notes: {type: dir, path: "{root}/.tqdaemon/inbox", format: markdown-fm}
+  subscribe:
+    - {channel: notes, mask: [task.failed, task.frozen, advice, project], min_severity: warn}

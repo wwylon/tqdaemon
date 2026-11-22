@@ -22,7 +22,13 @@ _jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
 def submit(kind: str, fn: Callable[[], dict[str, Any]]) -> str:
     """Run ``fn`` in the background; its returned dict becomes the job ``result``."""
     job_id = uuid.uuid4().hex[:12]
-    job: dict[str, Any] = {"id": job_id, "kind": kind, "state": "running", "started": time.time()}
+    job: dict[str, Any] = {
+        "id": job_id,
+        "kind": kind,
+        "state": "running",
+        "started": time.time(),
+        "progress": None,
+    }
     with _lock:
         _jobs[job_id] = job
         while len(_jobs) > MAX_JOBS:
@@ -31,7 +37,7 @@ def submit(kind: str, fn: Callable[[], dict[str, Any]]) -> str:
     def _run() -> None:
         try:
             result = fn()
-            update = {"state": "done", "result": result}
+            update = {"state": "done", "result": result, "progress": None}
         except Exception as exc:  # noqa: BLE001 - a job failure is reported to the poller, never raised
             update = {"state": "error", "error": f"{type(exc).__name__}: {exc}"}
         with _lock:
@@ -40,6 +46,14 @@ def submit(kind: str, fn: Callable[[], dict[str, Any]]) -> str:
 
     threading.Thread(target=_run, name=f"tq-job-{kind}", daemon=True).start()
     return job_id
+
+
+def set_progress(job_id: str, progress: dict[str, Any] | None) -> None:
+    """Optional live progress for pollers (e.g. ``{done, total, message}``)."""
+    with _lock:
+        job = _jobs.get(job_id)
+        if job is not None and job.get("state") == "running":
+            job["progress"] = progress
 
 
 def get(job_id: str) -> dict[str, Any] | None:

@@ -100,17 +100,17 @@ export function waitReasonHtml(t) {
 export function res(resources, peakRam = null, peakVram = null) {
   const parts = [];
   if (resources) {
-    if (resources.cpu_cores) parts.push(`${resources.cpu_cores}cpu`);
-    if (resources.gpu_vram_gib) parts.push(`${resources.gpu_vram_gib}G gpu`);
-    if (resources.ram_gib) parts.push(`${resources.ram_gib}G ram`);
+    if (resources.cpu_cores) parts.push(i18n.t('res.cpuN', { n: resources.cpu_cores }));
+    if (resources.gpu_vram_gib) parts.push(i18n.t('res.gpuG', { n: resources.gpu_vram_gib }));
+    if (resources.ram_gib) parts.push(i18n.t('res.ramG', { n: resources.ram_gib }));
   }
   const hasPeaks = peakRam !== null || peakVram;
   let resHtml = parts.length ? `<span class="res-tag">${parts.join(' ')}</span>` : (hasPeaks ? '' : '—');
   if (hasPeaks) {
     const peaks = [];
-    if (peakRam !== null) peaks.push(`${peakRam.toFixed(1)}G ram`);
-    if (peakVram) peaks.push(`${peakVram.toFixed(1)}G vram`);
-    resHtml += `<div style="font-size:10px;color:var(--muted);margin-top:2px;">peak: ${peaks.join(' / ')}</div>`;
+    if (peakRam !== null) peaks.push(i18n.t('res.ramG', { n: peakRam.toFixed(1) }));
+    if (peakVram) peaks.push(i18n.t('res.vramG', { n: peakVram.toFixed(1) }));
+    resHtml += `<div style="font-size:10px;color:var(--muted);margin-top:2px;">${escHtml(i18n.t('res.peak', { list: peaks.join(' / ') }))}</div>`;
   }
   return resHtml || '—';
 }

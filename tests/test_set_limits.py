@@ -86,21 +86,21 @@ def test_set_limit_roundtrip_and_effective(tmp_path: Path) -> None:
     _write_registry(
         home,
         {
-            "pokerbot": {"root": str(home / "p"), "set": "games/card"},
+            "cardgame": {"root": str(home / "p"), "set": "games/card"},
             "whist": {"root": str(home / "w"), "set": "games/card"},
         },
     )
     db = open_db(home / "queue.db")
     set_set_limit(db, "games", "max_tasks", 3)
     set_set_limit(db, "games/card", "max_ram_gib", 4)
-    set_project_limit(db, "pokerbot", "max_tasks", 1)
+    set_project_limit(db, "cardgame", "max_tasks", 1)
     assert get_all_set_limits(db)["games"]["max_tasks"] == 3.0
-    assert get_effective_project_limits(db, "pokerbot", "games/card")["max_tasks"] == 1.0
+    assert get_effective_project_limits(db, "cardgame", "games/card")["max_tasks"] == 1.0
     assert get_effective_project_limits(db, "whist", "games/card")["max_tasks"] == 0.0
     assert get_effective_project_limits(db, "whist", "games/card")["max_ram_gib"] == 0.0
     payload = build_limits_api_payload(db, load_projects(home))
-    assert payload["projects"]["pokerbot"]["override"]["max_tasks"] == 1.0
-    assert payload["projects"]["pokerbot"]["effective"]["max_tasks"] == 1.0
+    assert payload["projects"]["cardgame"]["override"]["max_tasks"] == 1.0
+    assert payload["projects"]["cardgame"]["effective"]["max_tasks"] == 1.0
     assert payload["projects"]["whist"]["inherited_from"]["max_tasks"] == "none"
     assert payload["sets"]["games"]["max_tasks"] == 3.0
     db.close()
@@ -158,19 +158,19 @@ def test_api_set_limits(tmp_path: Path) -> None:
 def test_set_caps_are_subtree_totals() -> None:
     from tqdaemon.set_caps import SetCapChecker
 
-    paths = {"addbot": "bots", "bridge2": "bots/bridge2", "bridge2-htn": "bots/bridge2", "med_mr": "med"}
-    sets = {"bots": {"max_tasks": 2, "max_ram_gib": 10}, "bots/bridge2": {"max_tasks": 1}}
+    paths = {"bot-a": "bots", "bot-b": "bots/demo", "bot-b-htn": "bots/demo", "imaging-a": "med"}
+    sets = {"bots": {"max_tasks": 2, "max_ram_gib": 10}, "bots/demo": {"max_tasks": 1}}
     ck = SetCapChecker(sets, paths)
-    running = {"addbot": 1, "med_mr": 5}
+    running = {"bot-a": 1, "imaging-a": 5}
     zero: dict = {}
-    assert ck.check("bridge2", running, zero, zero, zero, cpu=1, ram=1, gpu=0) is None
-    running["bridge2"] = 1
-    reason = ck.check("bridge2-htn", running, zero, zero, zero, cpu=1, ram=1, gpu=0)
-    assert reason and "bots" in reason  # bots total (2) and bots/bridge2 (1) both full
-    assert ck.check("med_mr", running, zero, zero, zero, cpu=1, ram=1, gpu=0) is None  # other subtree
-    ram = {"addbot": 9.5}
-    assert "max_ram_gib" in (ck.check("addbot", {}, zero, ram, zero, cpu=1, ram=1, gpu=0) or "")
-    assert ck.over_cap({"addbot": 2, "bridge2": 1}) == [("bots", 1)]
+    assert ck.check("bot-b", running, zero, zero, zero, cpu=1, ram=1, gpu=0) is None
+    running["bot-b"] = 1
+    reason = ck.check("bot-b-htn", running, zero, zero, zero, cpu=1, ram=1, gpu=0)
+    assert reason and "bots" in reason  # bots total (2) and bots/demo (1) both full
+    assert ck.check("imaging-a", running, zero, zero, zero, cpu=1, ram=1, gpu=0) is None  # other subtree
+    ram = {"bot-a": 9.5}
+    assert "max_ram_gib" in (ck.check("bot-a", {}, zero, ram, zero, cpu=1, ram=1, gpu=0) or "")
+    assert ck.over_cap({"bot-a": 2, "bot-b": 1}) == [("bots", 1)]
 
 
 def test_local_admit_respects_set_total(tmp_path: Path) -> None:

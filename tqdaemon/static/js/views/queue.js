@@ -336,7 +336,7 @@ export function _buildQueueRow(t, statusMap) {
     }
     if (t.status === 'completed') {
       if (t.processed_at) {
-        actions.push(`<span title="Processed ${fmt(t.processed_at)}" style="font-size:10px;color:var(--muted);padding:2px 4px">${i18n.t('status.processed')}</span>`);
+        actions.push(`<span title="${escHtml(i18n.t('queue.processedAt', { when: fmt(t.processed_at) }))}" style="font-size:10px;color:var(--muted);padding:2px 4px">${i18n.t('status.processed')}</span>`);
       } else {
         actions.push(`<button class="action-btn" title="${i18n.t('queue.markProcessedTitle')}" data-click="${tqAct([['markProcessed', TQ_THIS, String(t.project), String(t.task_id)]])}">${i18n.t('btn.markDone')}</button>`);
       }
@@ -427,7 +427,7 @@ export function _buildQueueRow(t, statusMap) {
           ? `<div class="pbar-wrap pbar-3"><div class="pbar" data-q-pbar style="width:${t.progress_pct.toFixed(1)}%"></div></div>`
             + `<span data-q-eta style="font-size:10px;color:var(--muted)">${
                 _etaRemainingSec(t, t.elapsed_sec, t.progress_pct) != null
-                  ? `${t.progress_pct.toFixed(0)}% · ETA ${dur(_etaRemainingSec(t, t.elapsed_sec, t.progress_pct))}`
+                  ? i18n.t('task.pctEta', { pct: t.progress_pct.toFixed(0), dur: dur(_etaRemainingSec(t, t.elapsed_sec, t.progress_pct)) })
                   : `${t.progress_pct.toFixed(0)}%`
               }</span>`
             + progressHealthHtml(t.progress_health)

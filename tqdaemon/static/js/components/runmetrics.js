@@ -99,7 +99,7 @@ export function _usageHtml(t, ctx) {
   if (cpu != null) {
     const coresUsed = fmtCpu(cpu);
     const peakStr = peakCpu != null ? fmtCpu(peakCpu) : null;
-    const cpuTitle = S.cpuTotalCores > 0 ? `${cpu.toFixed(1)}% of system CPU (${S.cpuTotalCores} logical cores)` : '';
+    const cpuTitle = S.cpuTotalCores > 0 ? i18n.t('gauge.cpuTitle', { pct: cpu.toFixed(1), cores: S.cpuTotalCores }) : '';
     parts.push(`<span style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:2px 8px;white-space:nowrap" title="${cpuTitle}">` +
       `<span style="color:var(--muted);font-size:10px">CPU </span>` +
       `<span style="color:${cpu > 80 ? 'var(--warn)' : 'var(--text)'};font-weight:600">${coresUsed}</span>` +
@@ -125,7 +125,7 @@ export function _usageHtml(t, ctx) {
   const gpu = t.current_gpu_util_pct;
   const avgGpu = t.avg_gpu_util_pct;
   if (gpu != null)
-    parts.push(chip('GPU', `${gpu.toFixed(0)}%`, avgGpu != null ? avgGpu.toFixed(0) + '% avg' : null, '#f472b6'));
+    parts.push(chip('GPU', `${gpu.toFixed(0)}%`, avgGpu != null ? i18n.t('runmetric.avgPct', { pct: avgGpu.toFixed(0) }) : null, '#f472b6'));
   else if (avgGpu != null)
     parts.push(chip(i18n.t('runmetric.gpuAvg'), `${avgGpu.toFixed(0)}%`, null, '#f472b6'));
   const logCtx = Object.assign({
@@ -177,11 +177,11 @@ export function _patchDashboardLive() {
 
     setText('#gauges [data-gauge="ram"] [data-g="val"]', `${g.ramUsed.toFixed(1)} / ${g.ramLimit.toFixed(0)} GiB`);
     setColor('#gauges [data-gauge="ram"] [data-g="val"]', g.ramColor);
-    setText('#gauges [data-gauge="ram"] [data-g="sub"]', `${g.ramTotal.toFixed(0)} GiB total · queue limit ${(g.cfg.ram_limit_pct || 50)}%`);
+    setText('#gauges [data-gauge="ram"] [data-g="sub"]', i18n.t('dash.ramGauge', { total: g.ramTotal.toFixed(0), limit: (g.cfg.ram_limit_pct || 50) }));
     setWidth('#gauges [data-gauge="ram"] [data-g="fill"]', g.ramPct);
 
     setText('#gauges [data-gauge="queued"] [data-g="val"]', String(S.status.queued_count || 0));
-    setText('#gauges [data-gauge="queued"] [data-g="sub"]', `${((S.status && S.status.running) || []).length} running`);
+    setText('#gauges [data-gauge="queued"] [data-g="sub"]', i18n.t('status.nRunning', { n: ((S.status && S.status.running) || []).length }));
 
     const rss = S.status.daemon_rss_mb;
     setText('#gauges [data-gauge="daemon"] [data-g="val"]', rss != null ? rss.toFixed(0) + ' MB' : '—');

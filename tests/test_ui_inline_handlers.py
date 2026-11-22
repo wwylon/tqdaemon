@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-APP_JS = Path(__file__).resolve().parent.parent / "tqdaemon" / "static" / "app.js"
+STATIC = Path(__file__).resolve().parent.parent / "tqdaemon" / "static"
 
 
 _INLINE = re.compile(
@@ -15,8 +15,7 @@ _INLINE = re.compile(
 
 def test_no_inline_event_handler_attributes() -> None:
     """Handlers are data-<event> JSON delegated by js/core/actions.js (arguments are data, never code)."""
-    static = APP_JS.parent
-    files = [static / "index.html", APP_JS, *sorted((static / "js").rglob("*.js"))]
+    files = [STATIC / "index.html", *sorted((STATIC / "js").rglob("*.js"))]
     bad = []
     for f in files:
         for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
@@ -26,4 +25,4 @@ def test_no_inline_event_handler_attributes() -> None:
 
 
 # Behavior-level checks (data-action targets, single SSE stream, status-checked mutations, log cap, fmtCpu)
-# live in tests/test_js_app.py, which runs the real app.js under a DOM stub.
+# live in tests/test_js_app.py, which boots js/main.js under a DOM stub.

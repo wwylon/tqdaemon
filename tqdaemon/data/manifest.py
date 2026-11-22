@@ -106,13 +106,14 @@ def sqlite_snapshot(db_path: Path, dest: Path) -> str:
 
     Returns sha256 of the snapshot.
     """
-    import sqlite3
+    from tqdaemon.db import open_write_conn
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".tmp.db")
     try:
-        conn = sqlite3.connect(str(db_path), timeout=10)
-        conn.execute(f"VACUUM INTO '{tmp}'")
+        conn = open_write_conn(db_path, timeout=10)
+        # VACUUM INTO needs a filesystem path; tmp is created under dest.parent.
+        conn.execute(f"VACUUM INTO '{tmp.as_posix()}'")
         conn.close()
         tmp.replace(dest)
     except Exception:

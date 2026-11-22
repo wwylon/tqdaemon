@@ -37,6 +37,7 @@ _TOKEN_PREFIX = "tq_live_"  # noqa: S105 - public token prefix, not a secret
 
 _WRITE_PREFIXES = (
     "/api/leases",
+    "/api/messages/",
     "/api/stop/",
     "/api/retry/",
     "/api/force/",

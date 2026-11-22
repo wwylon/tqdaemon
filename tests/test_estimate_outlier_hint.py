@@ -1,4 +1,4 @@
-"""Bad peak-RAM samples must not dominate admission hints (bridge2-htn report)."""
+"""Bad peak-RAM samples must not dominate admission hints (bot-b-htn report)."""
 
 from tqdaemon import estimate
 

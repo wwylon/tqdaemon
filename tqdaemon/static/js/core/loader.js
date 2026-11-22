@@ -18,6 +18,7 @@ export function tqLoadTab(name) {
   else if (name === 'timeline') return loadTimeline();
   else if (name === 'schedule') return loadSchedules();
   else if (name === 'alerts') return loadAlerts();
+  else if (name === 'messages') return loadMessages();
   else if (name === 'audit') return loadAudit();
   else if (name === 'api') return loadApiTokens();
   else if (name === 'docs') return loadDocsPage();

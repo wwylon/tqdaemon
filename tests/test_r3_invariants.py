@@ -343,5 +343,6 @@ def test_yaml_cache_holds_ids_not_parsed_tasks(tmp_path: Path) -> None:
     _sync_project(db, proj)
     (entry,) = yaml_sync._yaml_mtime_cache.values()
     assert entry[2] == ("a1",)
+    assert entry[4] == (1,)  # F-261: enabled flags cached alongside ids
     _sync_project(db, proj)  # cache hit keeps the task
     assert db.execute("SELECT 1 FROM tasks WHERE task_id='a1'").fetchone()

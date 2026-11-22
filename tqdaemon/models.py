@@ -53,6 +53,7 @@ class QueueTask:
     artifacts_required: bool = False  # W6.10: fail if any declared artifact is missing
     on_complete: tuple[str, ...] = field(default_factory=tuple)  # task IDs to re-queue on completion
     on_fail: tuple[str, ...] = field(default_factory=tuple)  # task IDs to re-queue on failure/interruption
+    notify: tuple[dict, ...] | None = ()  # per-task message subscriptions [{channel, mask, min_severity}]; None = off
     transfer: tuple[dict, ...] = field(default_factory=tuple)  # W7.6: file transfer specs [{src, dst, direction}]
     requires_services: tuple[dict, ...] = field(default_factory=tuple)  # R1: [{name, health_url, timeout_sec}]
     overridable_args: tuple[str, ...] = field(default_factory=tuple)  # R2: flags the caller may override per-run

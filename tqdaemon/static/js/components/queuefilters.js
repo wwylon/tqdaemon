@@ -150,7 +150,7 @@ export function tqRenderFilterSummary() {
     chips.push(
       `<span class="fs-chip">${escHtml(label)}`
       + (clearCall
-        ? ` <button type="button" class="cfg-btn" style="padding:0 4px;font-size:11px" data-click="${tqAct(clearCall)}" aria-label="Remove">×</button>`
+        ? ` <button type="button" class="cfg-btn" style="padding:0 4px;font-size:11px" data-click="${tqAct(clearCall)}" aria-label="${escHtml(i18n.t('queue.deleteFilter'))}">×</button>`
         : '')
       + `</span>`
     );
@@ -284,7 +284,7 @@ export async function tqBulkAction(kind) {
     retry: i18n.t('queue.bulkRetryConfirm', { n }) || `Retry ${n} selected tasks?`,
     requeue: i18n.t('queue.bulkRequeueConfirm', { n }) || `Re-queue ${n} selected tasks?`,
   };
-  const msg = labels[kind] || `Apply to ${n} tasks?`;
+  const msg = labels[kind] || i18n.t('queue.bulkApplyConfirm', { n });
   const confirmLabel = kind === 'stop'
     ? (i18n.t('btn.stop'))
     : (i18n.t('btn.retry'));
@@ -313,7 +313,8 @@ async function _tqBulkActionRun(kind) {
         failed = (res.results || []).length - ok;
       }
     } else {
-      const res = await _postJson('/api/tasks/retry-batch', { task_ids: sel.map(([p, t]) => `${p}/${t}`) });
+      const post = (typeof postWithOwnership === 'function') ? postWithOwnership : _postJson;
+      const res = await post('/api/tasks/retry-batch', { task_ids: sel.map(([p, t]) => `${p}/${t}`) });
       ok = (res.requeued || []).length;
       skipped = (res.skipped || []).length;
     }
@@ -352,7 +353,8 @@ export async function tqRetryAllFailed() {
       let ok = 0, failed = 0;
       if (tasks.length) {
         try {
-          const res = await _postJson('/api/tasks/retry-batch', { task_ids: tasks.map(t => `${t.project}/${t.task_id}`) });
+          const postAll = (typeof postWithOwnership === 'function') ? postWithOwnership : _postJson;
+          const res = await postAll('/api/tasks/retry-batch', { task_ids: tasks.map(t => `${t.project}/${t.task_id}`) });
           ok = (res.requeued || []).length;
           failed = tasks.length - ok - (res.skipped || []).length;
         } catch (e) { failed = tasks.length; }

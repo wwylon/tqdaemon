@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import sqlite3
 import tarfile
 import tempfile
 from datetime import UTC, datetime
@@ -26,10 +25,12 @@ def _daemon_pid_alive(home: Path) -> bool:
 
 def _backup_db(src: Path, dest: Path) -> None:
     """Consistent SQLite snapshot (WAL-safe)."""
+    from tqdaemon.db import open_write_conn
+
     dest.parent.mkdir(parents=True, exist_ok=True)
-    src_conn = sqlite3.connect(str(src))
+    src_conn = open_write_conn(src)
     try:
-        dst_conn = sqlite3.connect(str(dest))
+        dst_conn = open_write_conn(dest)
         try:
             src_conn.backup(dst_conn)
         finally:
@@ -85,7 +86,9 @@ def export_home(
         snap = tmp_path / "queue.db"
         _backup_db(db, snap)
         if scrub_token:
-            sc = sqlite3.connect(str(snap))
+            from tqdaemon.db import open_write_conn
+
+            sc = open_write_conn(snap)
             try:
                 sc.execute("UPDATE config SET value = ? WHERE key = 'auth_token'", (json.dumps(""),))
                 sc.commit()
@@ -147,18 +150,8 @@ def import_home(
         # corrupting or reverting the import. Clear them before the swap.
         if db.is_file():
             # --force replaces a live history: keep a consistent copy to roll back to.
-            import sqlite3
-
             bak = home / "queue.db.pre-import.bak"
-            src_c = sqlite3.connect(str(db))
-            try:
-                dst_c = sqlite3.connect(str(bak))
-                try:
-                    src_c.backup(dst_c)
-                finally:
-                    dst_c.close()
-            finally:
-                src_c.close()
+            _backup_db(db, bak)
         for suffix in ("-wal", "-shm"):
             stale = home / f"queue.db{suffix}"
             if stale.exists():

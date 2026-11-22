@@ -35,6 +35,30 @@ def explain_task(conn: sqlite3.Connection, project: str, task_id: str, *, system
     reasons: list[str] = out["reasons"]
     if status == "running":
         reasons.append("it is running")
+        # resource_history.cpu_pct / runs.peak_cpu_pct are already in "cores" units
+        # (ActiveRun stores psutil cpu_percent sum / host logical count).
+        run = conn.execute(
+            "SELECT peak_cpu_pct FROM runs WHERE run_id = "
+            "(SELECT last_run_id FROM tasks WHERE project = ? AND task_id = ?)",
+            (project, task_id),
+        ).fetchone()
+        measured = float(run["peak_cpu_pct"]) if run is not None and run["peak_cpu_pct"] is not None else None
+        if measured is None:
+            sample = conn.execute(
+                "SELECT cpu_pct FROM resource_history WHERE run_id = "
+                "(SELECT last_run_id FROM tasks WHERE project = ? AND task_id = ?) "
+                "ORDER BY ts DESC LIMIT 1",
+                (project, task_id),
+            ).fetchone()
+            if sample is not None and sample["cpu_pct"] is not None:
+                measured = float(sample["cpu_pct"])
+        if measured is not None:
+            out["measured_cpu_cores"] = round(measured, 2)
+        from tqdaemon.rows import row_resources
+
+        declared = float(row_resources(row).get("cpu_cores", 0) or 0)
+        if declared > 0:
+            out["plan"] = {"need": {"cpu_cores": declared}}
         return out
     if not out["enabled"]:
         reasons.append("disabled (enabled: false) — enable it to queue it")
@@ -70,6 +94,8 @@ def explain_task(conn: sqlite3.Connection, project: str, task_id: str, *, system
         out["ram_hint"] = explain_ram_hint(conn, project, task_id, row_resources(row))
     if status == "queued":
         plan = build_plan(conn, system=system, limit=200)
+        if plan.get("measured_cpu_cores") is not None:
+            out["host_cpu_used_cores"] = plan["measured_cpu_cores"]
         entry = next((e for e in plan["tasks"] if e["project"] == project and e["task_id"] == task_id), None)
         if entry is None:
             out["plan"] = {"verdict": "outside window", "reason": "more than 200 tasks ahead in the queue"}

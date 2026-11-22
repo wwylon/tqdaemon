@@ -13,8 +13,11 @@ const _n = v => (Math.round(Number(v || 0) * 10) / 10).toString();
 export function _fitsNowHtml(plan) {
   if (!plan || !plan.headroom) return '';
   const h = plan.headroom;
+  const measured = h.measured_cpu_cores ?? h.cpu_measured ?? plan.measured_cpu_cores;
   const free = [
-    i18n.t('fits.cpuCores', {n: _n(h.cpu_cores)}),
+    i18n.t('fits.cpuCores', {n: _n(h.cpu_cores)})
+      + (measured != null && Number.isFinite(Number(measured))
+        ? ` (${i18n.t('fits.cpuMeasured', {n: _n(measured)})})` : ''),
     `RAM ${_n(h.ram_gib)} GiB`,
     ...(Number(h.gpu_vram_gib || 0) > 0 ? [`VRAM ${_n(h.gpu_vram_gib)} GiB`] : []),
   ].join(' · ');
@@ -22,7 +25,10 @@ export function _fitsNowHtml(plan) {
   const next = tasks.find(t => t.verdict === 'start');
   let tail;
   if (next) {
-    tail = i18n.t('dashboard.fitsNext', {task: `${next.project}/${next.task_id}`, n: plan.would_start || 1});
+    const m = next.measured_cpu_cores ?? next.cpu_measured;
+    const extra = m != null && Number.isFinite(Number(m))
+      ? ' · ' + i18n.t('fits.cpuMeasured', {n: _n(m)}) : '';
+    tail = i18n.t('dashboard.fitsNext', {task: `${next.project}/${next.task_id}`, n: plan.would_start || 1}) + extra;
   } else if (tasks.length) {
     const head = tasks[0];
     tail = i18n.t('dashboard.fitsBlocked', {task: `${head.project}/${head.task_id}`, reason: head.reason || head.verdict});

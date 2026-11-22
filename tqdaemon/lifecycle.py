@@ -190,6 +190,7 @@ def requeue_orphaned_running(
     graceful_sec: float = 5.0,
     gap_sec: float | None = None,
     keep_run_ids: frozenset[int] = frozenset(),
+    out_tasks: list[str] | None = None,
 ) -> int:
     """Reap local orphan OS processes, then re-queue local ghosts.
 
@@ -198,6 +199,8 @@ def requeue_orphaned_running(
     F-080: flip DB status to ``interrupted`` **before** killing process trees
     so a slow graceful kill cannot leave ``running`` rows if the daemon dies
     mid-reap (create_time still guards against PID reuse on kill).
+    When ``out_tasks`` is provided, append ``project/task_id`` for each task
+    whose status was transitioned (for ``daemon_events`` / doctor).
     """
     from tqdaemon.reap import kill_process_tree
 
@@ -322,6 +325,8 @@ def requeue_orphaned_running(
         ):
             continue
         n += 1
+        if out_tasks is not None:
+            out_tasks.append(task_key(row["project"], row["task_id"]))
         if task_err:
             set_task_error(
                 conn,

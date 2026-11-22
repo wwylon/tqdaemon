@@ -115,6 +115,14 @@ export function _renderHistoryMore() {
   hpag.innerHTML = `<span style="font-size:12px;color:var(--muted);margin-right:8px">${start}–${end} / ${total}</span>${prev} ${next}`;
 }
 
+/** Localized "peak: 1.2G ram / 3.4G vram" text (empty when neither peak is known). */
+function _peakText(r) {
+  const parts = [];
+  if (r.peak_ram_gib) parts.push(i18n.t('res.ramG', { n: r.peak_ram_gib.toFixed(1) }));
+  if (r.peak_vram_gib) parts.push(i18n.t('res.vramG', { n: r.peak_vram_gib.toFixed(1) }));
+  return parts.length ? i18n.t('res.peak', { list: parts.join(' / ') }) : '';
+}
+
 export function _historyDuration(r) {
   if (r.started_at && r.finished_at) {
     const sec = (new Date(r.finished_at).getTime() - new Date(r.started_at).getTime()) / 1000;
@@ -132,7 +140,7 @@ export function _buildHistoryCard(r) {
   const logKey = `h:${r.run_id}`;
   const logOpen = !!S.expandedLogs[logKey];
   const peak = (r.peak_ram_gib || r.peak_vram_gib)
-    ? `<div style="font-size:10px;color:var(--muted);margin-top:4px">peak: ${r.peak_ram_gib ? r.peak_ram_gib.toFixed(1) + 'G ram' : ''}${r.peak_vram_gib ? ' / ' + r.peak_vram_gib.toFixed(1) + 'G vram' : ''}</div>`
+    ? `<div style="font-size:10px;color:var(--muted);margin-top:4px">${escHtml(_peakText(r))}</div>`
     : '';
   const meta = [
     r.started_at ? fmt(r.started_at) : null,
@@ -285,7 +293,7 @@ export function renderHistory() {
       <td class="mono">
         ${_taskCopyIconBtn(r.project || '', r.task_id)}<span class="proj-tag" style="${projStyle(r.project||'')}">${escHtml(r.project||'')}/</span>${escHtml(r.task_id)}
         <span class="worker-tag" style="background:${r.worker_id ? '#4F46E5' : '#6B7280'};color:#fff;font-size:9px;padding:1px 4px;border-radius:3px;font-weight:bold;margin-left:4px">${escHtml(r.worker_id || 'master')}</span>
-        ${(r.peak_ram_gib || r.peak_vram_gib) ? `<div style="font-size:10px;color:var(--muted);margin-top:2px;">peak: ${r.peak_ram_gib ? r.peak_ram_gib.toFixed(1) + 'G ram' : ''}${r.peak_vram_gib ? ' / ' + r.peak_vram_gib.toFixed(1) + 'G vram' : ''}</div>` : ''}
+        ${(r.peak_ram_gib || r.peak_vram_gib) ? `<div style="font-size:10px;color:var(--muted);margin-top:2px;">${escHtml(_peakText(r))}</div>` : ''}
       </td>
       <td class="mob-hide">${fmt(r.started_at)}</td>
       <td class="mob-hide">${durStr}</td>
@@ -320,7 +328,7 @@ export async function searchAllLogs() {
   const rows = d.matches.map(m =>
     '<div class="logsearch-row"><a href="#" data-click-prevent data-click="' + tqAct([['openLogSearchRun', m.run_id]]) + '">#' + escHtml(String(m.run_id)) +
     '</a> <b>' + escHtml(m.project) + '/' + escHtml(m.task_id) + '</b> <code>' + escHtml(m.line) + '</code></div>').join('');
-  box.innerHTML = '<div class="logsearch-head">' + d.matches.length + (d.truncated ? '+' : '') + ' match(es)</div>' + rows;
+  box.innerHTML = '<div class="logsearch-head">' + escHtml(i18n.t('history.matchCount', { n: d.matches.length + (d.truncated ? '+' : '') })) + '</div>' + rows;
 }
 
 export function openLogSearchRun(runId) {

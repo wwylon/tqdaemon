@@ -53,10 +53,10 @@ def _yaml(tmp_path: Path, project_name: str, task_id: str, **kwargs) -> Path:
 
 
 def test_parse_task_yaml_basic(tmp_path: Path) -> None:
-    proj = _project("pokerbot", tmp_path)
-    path = _yaml(tmp_path, "pokerbot", "T5.3", args=["-c", "pass"])
+    proj = _project("cardgame", tmp_path)
+    path = _yaml(tmp_path, "cardgame", "T5.3", args=["-c", "pass"])
     task = parse_task_yaml(path, proj)
-    assert task.project == "pokerbot"
+    assert task.project == "cardgame"
     assert task.task_id == "T5.3"
     assert task.args == ("-c", "pass")
     assert task.enabled is True
@@ -508,15 +508,15 @@ def test_load_projects_basic(tmp_path: Path) -> None:
         yaml.dump(
             {
                 "projects": {
-                    "pokerbot": {"root": str(tmp_path / "pokerbot")},
+                    "cardgame": {"root": str(tmp_path / "cardgame")},
                     "pimc": {"root": str(tmp_path / "pimc"), "queue_dir": "queue"},
                 }
             }
         )
     )
     projects = load_projects(tmp_path)
-    assert set(projects) == {"pokerbot", "pimc"}
-    assert projects["pokerbot"].queue_dir == tmp_path / "pokerbot" / "experiments" / "operator_queue"
+    assert set(projects) == {"cardgame", "pimc"}
+    assert projects["cardgame"].queue_dir == tmp_path / "cardgame" / "experiments" / "operator_queue"
     assert projects["pimc"].queue_dir == tmp_path / "pimc" / "queue"
 
 

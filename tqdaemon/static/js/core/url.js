@@ -4,7 +4,7 @@
 import { S } from '../core/state.js';
 import { inputValue } from '../util/format.js';
 
-export const UI_TABS = ['queue','dashboard','history','workers','groups','deps','resources','usage','tasks','timeline','schedule','alerts','audit','api','docs'];
+export const UI_TABS = ['queue','dashboard','history','workers','groups','deps','resources','usage','tasks','timeline','schedule','alerts','messages','audit','api','docs'];
 
 export function _lsGet(k) {
   try { return localStorage.getItem(k); } catch (e) { return null; }

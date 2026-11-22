@@ -54,7 +54,8 @@ export function tqNewSchedule() {
 }
 
 export function tqSchedRun(project, taskId) {
-  return toastResult(_postJson('/api/retry/' + encodeURIComponent(project) + '/' + encodeURIComponent(taskId)),
+  const post = (typeof postWithOwnership === 'function') ? postWithOwnership : _postJson;
+  return toastResult(post('/api/retry/' + encodeURIComponent(project) + '/' + encodeURIComponent(taskId)),
     i18n.t('toast.retried'), loadSchedules);
 }
 

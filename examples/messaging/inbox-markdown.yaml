@@ -1,0 +1,12 @@
+# <tq home>/messaging.yaml -- one mailbox folder per project: <inbox>/<project>/
+# The folder must already exist (a missing mailbox is skipped, never created).
+messages:
+  channels:
+    inbox:
+      type: dir
+      path: "<portfolio-root>/inbox/{project}"
+      format: markdown-fm
+      from: tqdaemon
+      priority: {action: P1, warn: P2, info: P3}
+  subscribe:
+    - {channel: inbox, mask: [advice, project, platform], min_severity: warn}

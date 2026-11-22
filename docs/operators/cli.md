@@ -21,7 +21,7 @@ Start with the capability you need:
 - **Observe:** `tq status`, `tq list`, `tq describe`, `tq top`, `tq capacity`,
   `tq my-tasks`, `tq agents`, `tq doctor`, `tq log`, `tq detect`, `tq usage`
 - **Admin:** `tq archive`, `tq prune`, `tq export`, `tq import`, `tq migrate`,
-  `tq completion`, `tq sleep`, `tq wake`, `tq release`, `tq relocate`, `tq project`, `tq drain`
+  `tq completion`, `tq sleep`, `tq wake`, `tq release`, `tq relocate`, `tq project`, `tq drain`, `tq messages`
 
 See the [capability guide](../capabilities.md) for the MCP equivalent and
 the full ownership map.
@@ -35,6 +35,7 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 | `tq start` | Start daemon (background, detached) |
 | `tq completion bash\|zsh\|pwsh` | Print a shell completion script (commands, subcommands, flags), e.g. `tq completion bash >> ~/.bashrc` or `tq completion pwsh >> $PROFILE`. `tq <command> --help` prints that command's usage without running it |
 | `tq stop-daemon [--force]` | Graceful shutdown; refuses while tasks are running (they would be stopped and re-queued from scratch) unless `--force` |
+| `tq messages list\|check\|test\|ack` | Project messages ([messaging.md](../messaging.md)): `check <project>` shows the effective channels/subscriptions and which layer set each, `test <project> [--channel C]` sends a test message, `list [--project P] [--channel C] [--all]`, `ack <id>` |
 | `tq drain [on \| off \| status]` | **Drain mode** for a slow restart: running tasks finish, nothing new starts (queued tasks show `admission drained`, remote workers get no task, UI-forced starts still go through). The web UI shows an amber "Drain mode" banner. Config key `admission_drain` |
 | `tq stop-daemon [--force] [--keep-runs]` | Shut the daemon down; refuses while tasks run (they would be stopped and re-queued). `--keep-runs` leaves runs started with `adopt_on_restart=1` running for the next daemon. While it shuts down the web UI shows a "shutting down" banner (handing tasks over, or stopping them) |
 | `tq restart [--timeout=SEC] [--force]` | Stop, wait for exit, then start (default wait 180s); refuses while tasks are running unless `--force` — except runs started with `adopt_on_restart=1`, which keep running and are adopted by the new daemon ([scheduler.md](../scheduler.md#adopting-running-tasks-across-a-restart)) |

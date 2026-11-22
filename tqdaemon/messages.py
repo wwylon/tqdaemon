@@ -1,0 +1,1009 @@
+"""Project messaging: what tqdaemon tells a project, and where each project wants to hear it.
+
+A **message** has a ``kind`` (``task.failed``, ``hint.ram_outlier``, ``project.renamed`` ...), a severity
+(``info`` / ``warn`` / ``action``) and a short markdown body. A **channel** is a named destination
+(``dir`` = one file per message, e.g. an inbox folder; ``webhook``; ``jsonl``; ``mcp``; ``ui``; ``command``).
+A **subscription** is ``{channel, mask, min_severity}``: the mask lists the kinds / groups the channel gets.
+
+Subscriptions are layered (low -> high): built-in default, operator ``<home>/messaging.yaml``, the
+``messages:`` key of the project's ``projects.yaml`` entry, the project-owned
+``<root>/.tqdaemon/project.yaml`` and, per task, ``notify:`` in the task YAML. A project file is untrusted
+input, so it may only define safe channels (see ``validate_channel``). Full reference: ``docs/messaging.md``.
+
+``emit`` never raises and never blocks scheduling; it stores the message (the ``messages`` table is also what
+the ``mcp`` / ``ui`` channels read) and pushes it to the push channels.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import subprocess  # noqa: S404 - operator-defined `command` channels only
+import threading
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger("tqdaemon.messages")
+
+SEVERITIES = ("info", "warn", "action")
+_SEV_RANK = {s: i for i, s in enumerate(SEVERITIES)}
+PRIORITY_DEFAULT = {"action": "P1", "warn": "P2", "info": "P3"}
+CHANNEL_TYPES = ("jsonl", "dir", "webhook", "mcp", "ui", "command", "toast", "stdout")
+PROJECT_SAFE_TYPES = frozenset({"jsonl", "dir", "webhook", "mcp", "ui", "toast", "stdout"})  # from a project-owned file
+WEBHOOK_FORMATS = ("generic", "slack", "discord")
+DIR_FORMATS = ("markdown-fm", "json")
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_MAX_BODY = 4000
+
+
+@dataclass(frozen=True)
+class KindInfo:
+    group: str
+    severity: str
+    title: str
+
+
+KINDS: dict[str, KindInfo] = {
+    "task.completed": KindInfo("task", "info", "Task completed"),
+    "task.failed": KindInfo("task", "warn", "Task failed"),
+    "task.stopped": KindInfo("task", "warn", "Task stopped by tqdaemon"),
+    "task.frozen": KindInfo("task", "warn", "Task frozen"),
+    "task.blocked_long": KindInfo("task", "info", "Task blocked for a long time"),
+    "task.started": KindInfo("task", "info", "Task started"),
+    "hint.ram_outlier": KindInfo("advice", "warn", "RAM hint looks like an outlier"),
+    "hint.ram_declared_off": KindInfo("advice", "warn", "Declared RAM differs a lot from measured peaks"),
+    "spec.warning": KindInfo("advice", "warn", "Task YAML warning"),
+    "spec.invalid": KindInfo("advice", "action", "Task YAML rejected"),
+    "dep.broken": KindInfo("advice", "warn", "Dependency target missing"),
+    "sync.error": KindInfo("advice", "warn", "Queue folder sync error"),
+    "project.renamed": KindInfo("project", "action", "Project renamed"),
+    "project.relocated": KindInfo("project", "action", "Project folder moved"),
+    "project.paused": KindInfo("project", "info", "Project paused"),
+    "project.frozen": KindInfo("project", "info", "Project frozen"),
+    "project.limit_hit": KindInfo("project", "warn", "Project limit reached"),
+    "project.idle": KindInfo("project", "info", "Project queue is idle"),
+    "platform.deprecation": KindInfo("platform", "warn", "tqdaemon deprecation"),
+    "platform.contract_change": KindInfo("platform", "action", "tqdaemon contract change"),
+    "platform.drain": KindInfo("platform", "info", "Daemon is draining"),
+    "platform.shutdown": KindInfo("platform", "info", "Daemon is shutting down"),
+    "platform.test": KindInfo("platform", "info", "Test message (tq messages test)"),
+    "run.anomaly": KindInfo("run", "warn", "Unusual run"),
+    "run.progress_stalled": KindInfo("run", "warn", "Run progress stalled"),
+}
+GROUPS = tuple(sorted({k.group for k in KINDS.values()}))
+
+#: What `ui` and `mcp` get when nothing is configured: problems and project/platform news, not every success.
+DEFAULT_MASK = (
+    "task.failed", "task.stopped", "task.frozen", "advice", "project", "platform", "run",
+    "-platform.drain", "-platform.shutdown", "-project.idle",
+)  # fmt: skip
+
+
+# --------------------------------------------------------------------------------------------- masks
+
+
+def kind_group(kind: str) -> str:
+    info = KINDS.get(kind)
+    return info.group if info else kind.split(".", 1)[0]
+
+
+def mask_matches(mask: tuple[str, ...] | list[str], kind: str, severity: str, min_severity: str = "info") -> bool:
+    """True when ``kind`` is selected by ``mask`` (group, exact kind, glob, ``*``; ``-x`` excludes) at that severity."""
+    if _SEV_RANK.get(severity, 0) < _SEV_RANK.get(min_severity, 0):
+        return False
+    group = kind_group(kind)
+    selected = False
+    for raw in mask:
+        item = str(raw).strip()
+        if not item:
+            continue
+        negated = item.startswith("-")
+        pattern = item[1:] if negated else item
+        hit = pattern in ("*", group, kind) or fnmatch.fnmatchcase(kind, pattern)
+        if negated and hit:
+            return False
+        selected = selected or (hit and not negated)
+    return selected
+
+
+@dataclass(frozen=True)
+class Sub:
+    channel: str
+    mask: tuple[str, ...]
+    min_severity: str = "info"
+    source: str = ""
+
+
+def _parse_subs(raw: Any, source: str, warnings: list[str]) -> list[Sub]:
+    out: list[Sub] = []
+    if raw is False:  # `notify: false` -> everything off (jsonl/ui bookkeeping still happens)
+        return [Sub("*", (), "info", source)]
+    if raw is None:
+        return out
+    if not isinstance(raw, list):
+        warnings.append(f"{source}: subscribe/notify must be a list")
+        return out
+    for item in raw:
+        if not isinstance(item, dict) or not str(item.get("channel") or "").strip():
+            warnings.append(f"{source}: subscription needs a 'channel': {item!r}")
+            continue
+        mask = item.get("mask", [])
+        if isinstance(mask, str):
+            mask = [mask]
+        sev = str(item.get("min_severity") or "info")
+        if sev not in _SEV_RANK:
+            warnings.append(f"{source}: min_severity must be one of {SEVERITIES}, got {sev!r}")
+            sev = "info"
+        out.append(Sub(str(item["channel"]).strip(), tuple(str(m) for m in (mask or [])), sev, source))
+    return out
+
+
+# --------------------------------------------------------------------------------------- config layers
+
+_YAML_CACHE: dict[str, tuple[float, Any]] = {}
+
+
+def _load_yaml(path: Path) -> Any:
+    import yaml
+
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return {}
+    key = str(path)
+    hit = _YAML_CACHE.get(key)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        data = {}
+    _YAML_CACHE[key] = (mtime, data)
+    return data
+
+
+def operator_config_path(home: Path) -> Path:
+    return Path(home) / "messaging.yaml"
+
+
+def _section(data: Any) -> dict[str, Any]:
+    """The ``messages:`` mapping of a config document (or the document itself when it has no wrapper)."""
+    if not isinstance(data, dict):
+        return {}
+    inner = data.get("messages", data if "channels" in data or "subscribe" in data else {})
+    return inner if isinstance(inner, dict) else {}
+
+
+def _registry_entry(home: Path, project: str) -> dict[str, Any]:
+    from tqdaemon.config import registry_path
+
+    data = _load_yaml(registry_path(home))
+    entry = ((data or {}).get("projects") or {}).get(project) if isinstance(data, dict) else None
+    return entry if isinstance(entry, dict) else {}
+
+
+def _duration_sec(value: Any, default: float) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*", str(value or ""))
+    if not m:
+        return default
+    return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+
+
+@dataclass
+class Effective:
+    """The merged configuration for one project (and optionally one task)."""
+
+    project: str
+    root: Path | None
+    channels: dict[str, dict[str, Any]] = field(default_factory=dict)
+    subs: dict[str, Sub] = field(default_factory=dict)
+    limits: dict[str, Any] = field(default_factory=dict)
+    origin: dict[str, str] = field(default_factory=dict)  # channel -> layer that defined it
+    warnings: list[str] = field(default_factory=list)
+
+    def routes_for(self, kind: str, severity: str) -> list[str]:
+        """Channel names that should receive this message (mask match; ``*`` subscription = all channels off)."""
+        silenced = any(s.channel == "*" for s in self.subs.values())
+        out = []
+        for name, sub in self.subs.items():
+            if name == "*" or name not in self.channels:
+                continue
+            if silenced and self.channels[name]["type"] not in ("ui", "mcp"):
+                continue
+            if mask_matches(sub.mask, kind, severity, sub.min_severity):
+                out.append(name)
+        return out
+
+
+def _ctx(home: Path, project: str, root: Path | None) -> dict[str, str]:
+    return {"project": project, "root": str(root or ""), "home": str(home), "date": date.today().isoformat()}
+
+
+def expand_path(template: str, home: Path, project: str, root: Path | None, **extra: str) -> Path:
+    """Expand ``{project} {root} {home} {date}`` (+ ``extra``) in a path template. Raises ValueError."""
+    ctx = {**_ctx(home, project, root), **extra}
+    try:
+        return Path(template.format_map(ctx))
+    except (KeyError, IndexError, ValueError) as exc:
+        raise ValueError(f"bad path template {template!r}: {exc}") from exc
+
+
+def _inside(path: Path, *bases: Path | None) -> bool:
+    try:
+        rp = path.resolve()
+    except OSError:
+        return False
+    for base in bases:
+        if base is None:
+            continue
+        try:
+            if rp.is_relative_to(base.resolve()):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def validate_channel(
+    name: str,
+    cfg: Any,
+    *,
+    trusted: bool,
+    home: Path,
+    project: str,
+    root: Path | None,
+    allow_remote: bool,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Normalise one channel definition. Returns ``(clean, None)`` or ``(None, reason)``."""
+    if not _NAME_RE.match(name):
+        return None, f"channel name {name!r} is not [A-Za-z0-9_.-]"
+    if not isinstance(cfg, dict):
+        return None, f"channel {name}: must be a mapping"
+    ctype = str(cfg.get("type") or "").strip()
+    if ctype not in CHANNEL_TYPES:
+        return None, f"channel {name}: type must be one of {CHANNEL_TYPES}, got {ctype!r}"
+    if not trusted and ctype not in PROJECT_SAFE_TYPES:
+        return (
+            None,
+            f"channel {name}: type {ctype!r} may only be defined by the operator (messaging.yaml / projects.yaml)",
+        )
+    clean: dict[str, Any] = {"type": ctype}
+    if ctype == "dir":
+        path = str(cfg.get("path") or "").strip()
+        if not path:
+            return None, f"channel {name}: dir channel needs 'path'"
+        try:
+            sample = expand_path(path, home, project, root)
+        except ValueError as exc:
+            return None, f"channel {name}: {exc}"
+        if not trusted and not _inside(sample, root, home):
+            return None, f"channel {name}: path {sample} is outside the project root (operator-only)"
+        fmt = str(cfg.get("format") or "markdown-fm")
+        if fmt not in DIR_FORMATS:
+            return None, f"channel {name}: format must be one of {DIR_FORMATS}"
+        clean.update(path=path, format=fmt)
+        for key in ("domain", "to", "from", "priority", "create"):
+            if key in cfg:
+                clean[key] = cfg[key]
+    elif ctype == "jsonl":
+        clean["path"] = str(cfg.get("path") or "{root}/.tqdaemon/messages.jsonl")
+        try:
+            sample = expand_path(clean["path"], home, project, root)
+        except ValueError as exc:
+            return None, f"channel {name}: {exc}"
+        if not trusted and not _inside(sample, root, home):
+            return None, f"channel {name}: path {sample} is outside the project root (operator-only)"
+    elif ctype == "webhook":
+        from tqdaemon.notify import validate_notify_url
+
+        try:
+            clean["url"] = validate_notify_url(str(cfg.get("url") or ""), allow_remote=allow_remote or trusted)
+        except ValueError as exc:
+            return None, f"channel {name}: {exc}"
+        fmt = str(cfg.get("format") or "generic")
+        if fmt not in WEBHOOK_FORMATS:
+            return None, f"channel {name}: format must be one of {WEBHOOK_FORMATS}"
+        clean["format"] = fmt
+        if cfg.get("secret_env"):
+            clean["secret_env"] = str(cfg["secret_env"])
+    elif ctype == "command":
+        argv = cfg.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+            return None, f"channel {name}: command channel needs 'argv' (list of strings)"
+        clean.update(argv=list(argv), timeout_sec=float(cfg.get("timeout_sec") or 10))
+    return clean, None
+
+
+def _apply_layer(
+    eff: Effective,
+    layer: dict[str, Any],
+    source: str,
+    *,
+    trusted: bool,
+    home: Path,
+    allow_remote: bool,
+    locked: set[str],
+) -> None:
+    for name, raw in (layer.get("channels") or {}).items():
+        if not trusted and str(name) in locked:
+            eff.warnings.append(
+                f"{source}: channel {name!r} is defined by the operator; ignoring the project definition"
+            )
+            continue
+        clean, why = validate_channel(
+            str(name), raw, trusted=trusted, home=home, project=eff.project, root=eff.root, allow_remote=allow_remote
+        )
+        if clean is None:
+            eff.warnings.append(f"{source}: {why}")
+            continue
+        eff.channels[str(name)] = clean
+        eff.origin[str(name)] = source
+        if trusted:
+            locked.add(str(name))
+    subscribe = layer.get("subscribe")
+    if subscribe is None and isinstance(layer.get("defaults"), dict):
+        subscribe = layer["defaults"].get("subscribe")
+    for sub in _parse_subs(subscribe, source, eff.warnings):
+        if sub.channel != "*" and sub.channel not in eff.channels:
+            eff.warnings.append(f"{source}: subscription to unknown channel {sub.channel!r}")
+            continue
+        eff.subs[sub.channel] = sub
+    if isinstance(layer.get("limits"), dict):
+        eff.limits.update(layer["limits"])
+
+
+def resolve(
+    home: Path, project: str, *, task_notify: Any = None, allow_remote: bool = False, trust_project: bool | None = None
+) -> Effective:
+    """Merge the layers for ``project``; ``task_notify`` is the task's parsed ``notify:`` value (list / False)."""
+    home = Path(home)
+    reg = _registry_entry(home, project)
+    root = Path(str(reg["root"])) if reg.get("root") else None
+    eff = Effective(project=project, root=root)
+    eff.channels = {"ui": {"type": "ui"}, "mcp": {"type": "mcp"}}
+    eff.origin = {"ui": "built-in", "mcp": "built-in"}
+    for ch in ("ui", "mcp"):
+        eff.subs[ch] = Sub(ch, DEFAULT_MASK, "info", "built-in")
+    locked: set[str] = set()
+    operator = _section(_load_yaml(operator_config_path(home)))
+    trust = bool(operator.get("trust_project_files")) if trust_project is None else trust_project
+    _apply_layer(eff, operator, "messaging.yaml", trusted=True, home=home, allow_remote=allow_remote, locked=locked)
+    per_project = (operator.get("projects") or {}).get(project)
+    if isinstance(per_project, dict):  # written by `tq messages subscribe` / the Subscriptions panel
+        _apply_layer(
+            eff,
+            per_project,
+            "messaging.yaml:projects",
+            trusted=True,
+            home=home,
+            allow_remote=allow_remote,
+            locked=locked,
+        )
+    _apply_layer(eff, _section(reg), "projects.yaml", trusted=True, home=home, allow_remote=allow_remote, locked=locked)
+    if root is not None:
+        from tqdaemon.config import project_config_path
+
+        proj = _section(_load_yaml(project_config_path(root)))
+        _apply_layer(
+            eff, proj, ".tqdaemon/project.yaml", trusted=trust, home=home, allow_remote=allow_remote, locked=locked
+        )
+    for sub in _parse_subs(task_notify, "task notify:", eff.warnings):
+        if sub.channel != "*" and sub.channel not in eff.channels:
+            eff.warnings.append(f"task notify: unknown channel {sub.channel!r}")
+            continue
+        eff.subs[sub.channel] = sub
+    return eff
+
+
+# ---------------------------------------------------------------------------------------------- store
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _slug(text: str, limit: int = 48) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:limit] or "message"
+
+
+def _row_to_dict(row: Any) -> dict[str, Any]:
+    d = {k: row[k] for k in row.keys()}  # noqa: SIM118 - sqlite3.Row has no dict protocol
+    for key in ("refs", "channels", "deliveries", "data"):
+        try:
+            d[key] = json.loads(d.get(key) or "null")
+        except ValueError:
+            d[key] = None
+    d["needs_reply"] = bool(d.get("needs_reply"))
+    return d
+
+
+def list_messages(
+    conn: Any,
+    *,
+    project: str | None = None,
+    channel: str | None = None,
+    since_id: int = 0,
+    include_acked: bool = True,
+    kinds: list[str] | None = None,
+    limit: int = 100,
+    newest: bool = False,
+) -> list[dict[str, Any]]:
+    """Newest-last messages with ``id > since_id`` (the cursor the ``mcp`` channel uses)."""
+    sql = "SELECT * FROM messages WHERE id > ?"
+    args: list[Any] = [int(since_id or 0)]
+    if project:
+        sql += " AND project = ?"
+        args.append(project)
+    if channel:
+        sql += " AND channels LIKE ?"
+        args.append(f'%"{channel}"%')
+    if not include_acked:
+        sql += " AND acked_at IS NULL"
+    sql += " ORDER BY id DESC LIMIT ?" if newest else " ORDER BY id ASC LIMIT ?"
+    args.append(max(1, min(int(limit), 500)))
+    rows = [_row_to_dict(r) for r in conn.execute(sql, args).fetchall()]
+    if newest:
+        rows.reverse()
+    if kinds:
+        rows = [r for r in rows if mask_matches(kinds, r["kind"], r["severity"])]
+    return rows
+
+
+def ack_message(conn: Any, message_id: int) -> bool:
+    cur = conn.execute("UPDATE messages SET acked_at = ? WHERE id = ? AND acked_at IS NULL", (_now(), int(message_id)))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def drain_messages(
+    home: Path, *, project: str | None = None, since_id: int = 0, wait_sec: float = 0.0, channel: str = "mcp"
+) -> dict[str, Any]:
+    """MCP pull: messages routed to ``channel`` after ``since_id``; long-polls up to ``wait_sec`` (cap 100)."""
+    import time
+
+    from tqdaemon import config as cfgmod
+    from tqdaemon.db import open_ro
+
+    deadline = time.monotonic() + min(max(float(wait_sec or 0), 0.0), 100.0)
+    path = cfgmod.db_path(Path(home))
+    while True:
+        items: list[dict[str, Any]] = []
+        if path.is_file():
+            conn = open_ro(path, timeout=2.0)
+            try:
+                items = list_messages(conn, project=project, channel=channel, since_id=since_id, include_acked=False)
+            finally:
+                conn.close()
+        if items or time.monotonic() >= deadline:
+            last = items[-1]["id"] if items else int(since_id or 0)
+            return {"messages": items, "count": len(items), "last_id": last}
+        time.sleep(0.5)
+
+
+# ------------------------------------------------------------------------------------------ rendering
+
+
+_PLAIN_RE = re.compile(r"^[A-Za-z0-9_./@-][A-Za-z0-9_./@ -]*$")
+
+
+def _yaml_scalar(value: str) -> str:
+    """A front-matter value that always parses back to the same string (JSON strings are valid YAML)."""
+    return value if _PLAIN_RE.match(value) and not value.endswith(" ") else json.dumps(value, ensure_ascii=False)
+
+
+def render_markdown(msg: dict[str, Any], *, to: str, priority: str, sender: str, domain: str | None = None) -> str:
+    """House-inbox file: front matter + short body. ``trust: system-generated`` marks it as data, not instructions."""
+    summary = " ".join(str(msg["title"]).split())[:100]
+    lines = [
+        "---",
+        f"from: {_yaml_scalar(sender)}",
+        f"to: {_yaml_scalar(to)}",
+        f"type: {'request' if msg.get('needs_reply') else 'info'}",
+        f"priority: {priority}",
+        f"summary: {_yaml_scalar(summary)}",
+        f"kind: {msg['kind']}",
+        f"severity: {msg['severity']}",
+        f"message_id: tq-{msg['id']}",
+        "trust: system-generated",
+    ]
+    if domain:
+        lines.append(f"domain: {_yaml_scalar(domain)}")
+    refs = msg.get("refs") or []
+    if refs:
+        lines.append("refs: " + _yaml_scalar(", ".join(str(r) for r in refs)))
+    lines += ["---", f"## {msg['title']}", ""]
+    if msg.get("summary"):
+        lines += [str(msg["summary"]), ""]
+    if msg.get("body"):
+        lines += [str(msg["body"])[:_MAX_BODY], ""]
+    return "\n".join(lines)
+
+
+def _webhook_payload(msg: dict[str, Any], fmt: str) -> dict[str, Any]:
+    text = f"[{msg['severity']}] {msg['project']}: {msg['title']}" + (
+        f" — {msg['summary']}" if msg.get("summary") else ""
+    )
+    if fmt == "slack":
+        return {"text": text}
+    if fmt == "discord":
+        return {"content": text[:1900]}
+    return {"schema": "tqdaemon.message/1", **{k: msg.get(k) for k in _PUBLIC_FIELDS}}
+
+
+_PUBLIC_FIELDS = (
+    "id", "ts", "kind", "severity", "project", "task_id", "run_id", "title", "summary", "body", "refs",
+    "needs_reply", "count",
+)  # fmt: skip
+
+
+# ----------------------------------------------------------------------------------------- delivery
+
+
+def _deliver_dir(home: Path, eff: Effective, ch: dict[str, Any], msg: dict[str, Any]) -> str:
+    base = expand_path(str(ch["path"]), home, msg["project"], eff.root)
+    trusted_origin = eff.origin.get(str(ch.get("_name")), "") in (
+        "messaging.yaml",
+        "messaging.yaml:projects",
+        "projects.yaml",
+    )
+    create = ch.get("create")
+    if create is None:
+        create = _inside(base, eff.root, home)
+    if not base.is_dir():
+        if not create:
+            return f"skipped: mailbox {base} does not exist"
+        base.mkdir(parents=True, exist_ok=True)
+    elif not trusted_origin and not _inside(base, eff.root, home):
+        return "skipped: path escapes the project root"
+    prio_map = {**PRIORITY_DEFAULT, **(ch.get("priority") or {})}
+    priority = str(prio_map.get(msg["severity"], "P3"))
+    ext = "json" if ch["format"] == "json" else "md"
+    stem = f"{date.today().isoformat()}_{priority}_from-tqdaemon_{_slug(msg['kind'] + '-' + ((msg.get('data') or {}).get('slug') or msg.get('task_id') or msg['project']))}"
+    if ch["format"] == "json":
+        content = json.dumps({"schema": "tqdaemon.message/1", **{k: msg.get(k) for k in _PUBLIC_FIELDS}}, indent=2)
+    else:
+        content = render_markdown(
+            msg, to=str(ch.get("to") or msg["project"]), priority=priority, sender=str(ch.get("from") or "tqdaemon"),
+            domain=str(ch["domain"]) if ch.get("domain") else None,
+        )  # fmt: skip
+    tmp = base / f".tq-{os.getpid()}-{msg['id']}.tmp"
+    tmp.write_text(content + "\n", encoding="utf-8", newline="\n")
+    for n in range(1, 200):
+        final = base / (f"{stem}.{ext}" if n == 1 else f"{stem}-{n}.{ext}")
+        try:
+            os.link(tmp, final)
+        except FileExistsError:
+            continue
+        except OSError:  # filesystem without hard links
+            if final.exists():
+                continue
+            os.replace(tmp, final)
+            return f"written: {final}"
+        tmp.unlink(missing_ok=True)
+        return f"written: {final}"
+    tmp.unlink(missing_ok=True)
+    return "failed: could not find a free file name"
+
+
+def _deliver_jsonl(home: Path, eff: Effective, ch: dict[str, Any], msg: dict[str, Any]) -> str:
+    path = expand_path(str(ch["path"]), home, msg["project"], eff.root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps({k: msg.get(k) for k in _PUBLIC_FIELDS}, default=str) + "\n")
+    return f"written: {path}"
+
+
+def _deliver_webhook(home: Path, ch: dict[str, Any], msg: dict[str, Any], allow_remote: bool) -> str:
+    from tqdaemon import notify
+
+    payload = _webhook_payload(msg, str(ch.get("format", "generic")))
+    headers: dict[str, str] | None = None
+    secret = os.environ.get(str(ch.get("secret_env") or ""), "") if ch.get("secret_env") else ""
+    if secret:
+        digest = hmac.new(secret.encode(), json.dumps(payload, default=str).encode(), hashlib.sha256).hexdigest()
+        headers = {"X-TQ-Signature": f"sha256={digest}"}
+    notify._ensure_webhook_worker()
+    try:
+        notify._WEBHOOK_QUEUE.put_nowait((ch["url"], payload, home, allow_remote, headers))
+    except Exception:  # noqa: BLE001 - queue.Full or anything else: dead-letter instead of dropping
+        notify.record_dead_letter(home, ch["url"], payload, "webhook queue full", 0)
+        return "queued-failed: dead-lettered"
+    return "queued"
+
+
+def _deliver_command(ch: dict[str, Any], msg: dict[str, Any]) -> str:
+    body = json.dumps({"schema": "tqdaemon.message/1", **{k: msg.get(k) for k in _PUBLIC_FIELDS}}, default=str)
+
+    def run() -> None:
+        try:
+            subprocess.run(  # noqa: S603 - argv comes from the operator's own config
+                ch["argv"], input=body, text=True, timeout=ch["timeout_sec"], capture_output=True, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            log.warning("message command channel failed: %s", ch["argv"][:1], exc_info=True)
+
+    threading.Thread(target=run, name="tq-message-command", daemon=True).start()
+    return "started"
+
+
+def _push(home: Path, eff: Effective, name: str, msg: dict[str, Any], allow_remote: bool) -> str:
+    ch = dict(eff.channels[name], _name=name)
+    kind = ch["type"]
+    try:
+        if kind == "dir":
+            return _deliver_dir(home, eff, ch, msg)
+        if kind == "jsonl":
+            return _deliver_jsonl(home, eff, ch, msg)
+        if kind == "webhook":
+            return _deliver_webhook(home, ch, msg, allow_remote)
+        if kind == "command":
+            return _deliver_command(ch, msg)
+        if kind == "toast":
+            from tqdaemon.notify import _send_toast
+
+            level = {"action": "red", "warn": "amber"}.get(msg["severity"], "green")
+            _send_toast(f"tq: {msg['title']}", f"{msg['project']}: {msg.get('summary') or msg['kind']}", level=level)
+            return "shown"
+        if kind == "stdout":
+            print(f"[messages] {msg['severity']} {msg['project']} {msg['kind']}: {msg['title']}", flush=True)
+            return "printed"
+        return "stored"  # ui / mcp: the messages table is the channel
+    except Exception as exc:  # noqa: BLE001 - one channel failing must not affect the others or the scheduler
+        log.warning("message channel %s failed: %s", name, exc)
+        return f"failed: {exc}"[:300]
+
+
+# ------------------------------------------------------------------------------------------- emitting
+
+
+def _task_notify(conn: Any, project: str, task_id: str | None) -> Any:
+    if not task_id:
+        return None
+    try:
+        row = conn.execute("SELECT notify FROM tasks WHERE project = ? AND task_id = ?", (project, task_id)).fetchone()
+    except Exception:  # noqa: BLE001 - old DB without the column: no per-task override
+        return None
+    if row is None or not row[0]:
+        return None
+    try:
+        val = json.loads(row[0])
+    except ValueError:
+        return None
+    return False if val is False else (val or None)
+
+
+def emit(
+    home: Path,
+    kind: str,
+    project: str,
+    *,
+    task_id: str | None = None,
+    run_id: int | None = None,
+    severity: str | None = None,
+    title: str | None = None,
+    summary: str = "",
+    body: str = "",
+    refs: tuple[str, ...] | list[str] = (),
+    dedupe_key: str | None = None,
+    needs_reply: bool = False,
+    data: dict[str, Any] | None = None,
+    conn: Any = None,
+    only_channels: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Record a message and push it to every channel the project subscribed to. Never raises."""
+    try:
+        return _emit(
+            Path(home), kind, project, task_id, run_id, severity, title, summary, body, list(refs), dedupe_key,
+            needs_reply, data, conn, only_channels,
+        )  # fmt: skip
+    except Exception:  # noqa: BLE001 - messaging is best-effort and must never break a run or a tick
+        log.warning("emit %s for %s failed", kind, project, exc_info=True)
+        return None
+
+
+def _emit(
+    home: Path,
+    kind: str,
+    project: str,
+    task_id: str | None,
+    run_id: int | None,
+    severity: str | None,
+    title: str | None,
+    summary: str,
+    body: str,
+    refs: list[str],
+    dedupe_key: str | None,
+    needs_reply: bool,
+    data: dict[str, Any] | None,
+    conn: Any,
+    only_channels: list[str] | None = None,
+) -> dict[str, Any] | None:
+    from tqdaemon import config as cfgmod
+    from tqdaemon.db import get_config, open_write_conn
+
+    info = KINDS.get(kind)
+    if info is None:
+        log.warning("unknown message kind %r (add it to tqdaemon.messages.KINDS)", kind)
+    sev = severity or (info.severity if info else "info")
+    owned = conn is None
+    if owned:
+        path = cfgmod.db_path(home)
+        if not path.is_file():
+            return None
+        conn = open_write_conn(path, timeout=5.0)
+    try:
+        cfg = get_config(conn)
+        allow_remote = bool(int(cfg.get("notify_allow_remote", 0) or 0))
+        eff = resolve(home, project, task_notify=_task_notify(conn, project, task_id), allow_remote=allow_remote)
+        routes = [c for c in only_channels if c in eff.channels] if only_channels else eff.routes_for(kind, sev)
+        key = dedupe_key or f"{kind}:{task_id or ''}"
+        window = _duration_sec(eff.limits.get("dedupe_window"), 86400.0)
+        cutoff = (datetime.now(UTC) - timedelta(seconds=window)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        dup = conn.execute(
+            "SELECT id, count FROM messages WHERE project = ? AND dedupe_key = ? AND last_ts >= ? ORDER BY id DESC LIMIT 1",
+            (project, key, cutoff),
+        ).fetchone()
+        now = _now()
+        if dup is not None:
+            conn.execute("UPDATE messages SET count = count + 1, last_ts = ? WHERE id = ?", (now, dup["id"]))
+            conn.commit()
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (dup["id"],)).fetchone()
+            return {**_row_to_dict(row), "deduped": True}
+        per_kind = int(eff.limits.get("per_kind_per_day") or 20)
+        day = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        recent = conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE project = ? AND kind = ? AND ts >= ?", (project, kind, day)
+        ).fetchone()[0]
+        limited = recent >= per_kind
+        cur = conn.execute(
+            "INSERT INTO messages (ts, last_ts, kind, severity, project, task_id, run_id, title, summary, body, refs,"
+            " dedupe_key, count, needs_reply, channels, deliveries, data) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?)",
+            (
+                now, now, kind, sev, project, task_id, run_id, (title or (info.title if info else kind))[:200],
+                summary[:500], body[:_MAX_BODY], json.dumps(list(refs)), key, int(needs_reply), json.dumps(routes),
+                "{}", json.dumps(data or {}, default=str),
+            ),
+        )  # fmt: skip
+        mid = int(cur.lastrowid or 0)
+        conn.commit()
+        row = conn.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone()
+        msg = _row_to_dict(row)
+        deliveries: dict[str, str] = {}
+        for name in routes:
+            deliveries[name] = (
+                "rate-limited"
+                if limited and eff.channels[name]["type"] not in ("ui", "mcp")
+                else (_push(home, eff, name, msg, allow_remote))
+            )
+        for w in eff.warnings:
+            log.debug("messaging config: %s", w)
+        conn.execute("UPDATE messages SET deliveries = ? WHERE id = ?", (json.dumps(deliveries), mid))
+        conn.execute("DELETE FROM messages WHERE id <= ?", (mid - 5000,))  # bounded history
+        conn.commit()
+        msg["deliveries"] = deliveries
+        return msg
+    finally:
+        if owned:
+            conn.close()
+
+
+def emit_ram_hint_advice(home: Path, project: str, task_id: str) -> None:
+    """After a run ends: if the RAM hint for this task discarded an outlier peak, tell the project (once per value)."""
+    from tqdaemon import config as cfgmod
+    from tqdaemon.db import open_ro
+    from tqdaemon.estimate import explain_ram_hint
+
+    path = cfgmod.db_path(Path(home))
+    if not path.is_file():
+        return
+    conn = open_ro(path, timeout=2.0)
+    try:
+        row = conn.execute(
+            "SELECT resources FROM tasks WHERE project = ? AND task_id = ?", (project, task_id)
+        ).fetchone()
+        from tqdaemon.rows import row_resources
+
+        declared = row_resources(row) if row else None
+        why = explain_ram_hint(conn, project, task_id, declared)
+    finally:
+        conn.close()
+    declared_ram = float(why.get("declared_ram_gib") or 0.0)
+    peaks = sorted(float(p) for p in (why.get("own_peaks_gib") or []) if p)
+    if declared_ram >= 2.0 and len(peaks) >= 3:
+        median = peaks[len(peaks) // 2]
+        if median > 1.5 * declared_ram or median < 0.35 * declared_ram:
+            word = "above" if median > declared_ram else "far below"
+            emit(
+                home,
+                "hint.ram_declared_off",
+                project,
+                task_id=task_id,
+                title=f"{task_id}: declared RAM {declared_ram:g} GiB vs typical peak {median:.1f} GiB",
+                summary=f"typical peak is {word} the declared value",
+                body="Declare resources.ram_gib close to the real peak: too low risks RAM stops, too high blocks other tasks.",
+                dedupe_key=f"hint.ram_declared_off:{task_id}:{round(declared_ram)}:{round(median)}",
+            )
+    dropped = why.get("dropped_outlier")
+    if not dropped:
+        return
+    emit(
+        home,
+        "hint.ram_outlier",
+        project,
+        task_id=task_id,
+        title=f"{task_id}: one RAM peak ({dropped:.1f} GiB) was ignored",
+        summary=f"scheduler hint is now {why['ram_gib']:.1f} GiB (source: {why['source']})",
+        body=(
+            f"Own peaks (GiB): {', '.join(f'{p:.1f}' for p in why['own_peaks_gib'])}. A peak more than 3x the next "
+            "one is treated as a measurement artefact. If it is real, declare resources.ram_gib in the task YAML; "
+            "`tq hint show` explains the estimate, `tq hint reset` clears it."
+        ),
+        dedupe_key=f"hint.ram_outlier:{task_id}:{round(float(dropped), 1)}",
+    )
+
+
+def check(home: Path, project: str, *, allow_remote: bool = False) -> dict[str, Any]:
+    """``tq messages check``: effective channels / subscriptions, which layer set them, warnings, reachability."""
+    eff = resolve(home, project, allow_remote=allow_remote)
+    report: dict[str, Any] = {"project": project, "root": str(eff.root) if eff.root else None, "channels": {}}
+    for name, ch in eff.channels.items():
+        entry: dict[str, Any] = {"type": ch["type"], "defined_by": eff.origin.get(name, "?")}
+        if ch["type"] == "dir":
+            base = expand_path(str(ch["path"]), Path(home), project, eff.root)
+            entry["path"] = str(base)
+            entry["exists"] = base.is_dir()
+        elif ch["type"] == "webhook":
+            from tqdaemon.notify import redact_notify_url
+
+            entry["url"] = redact_notify_url(ch["url"])
+        sub = eff.subs.get(name)
+        entry["mask"] = list(sub.mask) if sub else []
+        entry["min_severity"] = sub.min_severity if sub else None
+        entry["subscribed_by"] = sub.source if sub else None
+        report["channels"][name] = entry
+    report["warnings"] = list(eff.warnings)
+    report["limits"] = dict(eff.limits)
+    return report
+
+
+# ----------------------------------------------------------------------- helpers for producers / surfaces
+
+
+def home_of_conn(conn: Any) -> Path | None:
+    """The tq home a connection belongs to (its queue.db's folder), so setters that only have a conn can emit."""
+    try:
+        for row in conn.execute("PRAGMA database_list").fetchall():
+            if row[1] == "main" and row[2]:
+                return Path(row[2]).parent
+    except Exception:  # noqa: BLE001 - best effort
+        return None
+    return None
+
+
+def emit_for_conn(conn: Any, kind: str, project: str, **kw: Any) -> dict[str, Any] | None:
+    """``emit`` for code that holds a DB connection but not the home. The connection must not be mid-transaction."""
+    home = home_of_conn(conn)
+    return emit(home, kind, project, **kw) if home else None
+
+
+def registered_projects(home: Path) -> list[str]:
+    from tqdaemon.config import registry_path
+
+    data = _load_yaml(registry_path(Path(home)))
+    projects = (data or {}).get("projects") if isinstance(data, dict) else None
+    return sorted(str(p) for p in (projects or {}))
+
+
+def broadcast(
+    home: Path,
+    kind: str,
+    *,
+    title: str,
+    summary: str = "",
+    body: str = "",
+    projects: list[str] | None = None,
+    severity: str | None = None,
+    needs_reply: bool = False,
+) -> list[str]:
+    """Send one message to several projects (default: all registered); returns the project names reached."""
+    names = projects if projects else registered_projects(home)
+    key = f"{kind}:{title}:{date.today().isoformat()}"
+    sent = []
+    for p in names:
+        if emit(
+            home, kind, p, title=title, summary=summary, body=body, severity=severity, dedupe_key=key,
+            needs_reply=needs_reply,
+        ):  # fmt: skip
+            sent.append(p)
+    return sent
+
+
+def set_subscription(
+    home: Path,
+    project: str,
+    channel: str,
+    mask: list[str],
+    *,
+    min_severity: str = "info",
+    channel_def: dict[str, Any] | None = None,
+) -> Effective:
+    """Persist one subscription (and optionally a channel definition) for ``project`` in the operator's
+    ``messaging.yaml`` under ``projects:``. Keeps the file's leading comment block. Raises ValueError."""
+    import yaml
+
+    if not _NAME_RE.match(project) or not _NAME_RE.match(channel):
+        raise ValueError("project and channel must match [A-Za-z0-9_.-]")
+    if min_severity not in _SEV_RANK:
+        raise ValueError(f"min_severity must be one of {SEVERITIES}")
+    path = operator_config_path(home)
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    header = []
+    for line in text.splitlines():
+        if line.startswith("#") or not line.strip():
+            header.append(line)
+        else:
+            break
+    doc = yaml.safe_load(text) or {}
+    if not isinstance(doc, dict):
+        raise ValueError("messaging.yaml is not a mapping")
+    sec = doc.setdefault("messages", {}) if "messages" in doc or not doc else doc
+    entry = sec.setdefault("projects", {}).setdefault(project, {})
+    if channel_def is not None:
+        entry.setdefault("channels", {})[channel] = channel_def
+    subs = [s for s in entry.get("subscribe", []) if s.get("channel") != channel]
+    subs.append({"channel": channel, "mask": list(mask), "min_severity": min_severity})
+    entry["subscribe"] = subs
+    # Validate the result before touching the file.
+    tmp_eff = Effective(project=project, root=None)
+    tmp_eff.channels = {"ui": {"type": "ui"}, "mcp": {"type": "mcp"}}
+    for name, cd in {**(sec.get("channels") or {}), **(entry.get("channels") or {})}.items():
+        clean, why = validate_channel(
+            str(name), cd, trusted=True, home=Path(home), project=project, root=None, allow_remote=True
+        )
+        if clean is None:
+            raise ValueError(why or "invalid channel")
+        tmp_eff.channels[str(name)] = clean
+    if channel not in tmp_eff.channels:
+        raise ValueError(f"unknown channel {channel!r}: define it first (messaging.yaml channels) or pass channel_def")
+    out = "\n".join(header).rstrip("\n") + ("\n" if header else "") + yaml.safe_dump(doc, sort_keys=False)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(out, encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+    _YAML_CACHE.pop(str(path), None)
+    return resolve(home, project)
+
+
+def atom_feed(items: list[dict[str, Any]], *, title: str, feed_id: str) -> str:
+    """Atom 1.0 document for ``list_messages`` rows (newest first)."""
+    from xml.sax.saxutils import escape
+
+    updated = items[0]["last_ts"] if items else _now()
+    parts = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<feed xmlns="http://www.w3.org/2005/Atom">',
+        f"<title>{escape(title)}</title>",
+        f"<id>{escape(feed_id)}</id>",
+        f"<updated>{escape(str(updated))}</updated>",
+    ]
+    for m in items:
+        text = (m.get("summary") or "") + ("\n\n" + m["body"] if m.get("body") else "")
+        parts += [
+            "<entry>",
+            f"<title>{escape('[' + m['severity'] + '] ' + m['title'])}</title>",
+            f"<id>{escape(feed_id + '/' + str(m['id']))}</id>",
+            f"<updated>{escape(str(m['last_ts']))}</updated>",
+            f'<category term="{escape(m["kind"], {chr(34): "&quot;"})}"/>',
+            f'<content type="text">{escape(text)}</content>',
+            "</entry>",
+        ]
+    parts.append("</feed>")
+    return "\n".join(parts) + "\n"

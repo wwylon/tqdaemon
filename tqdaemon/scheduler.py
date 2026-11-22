@@ -781,11 +781,14 @@ def _p6_reserve_top(
     _vram_ps_models: Any,
     _default_ram: float,
     _predict_runs: int,
+    last_runs: dict | None = None,
 ) -> tuple:
     """P6 EASY backfill: pre-reserve headroom for the top blocked task.
 
     Returns ``(top_row, hold_key, hold_ram_gib, hold_vram_gib)``; mutates
     ``budget`` and ``reservation_state``.
+    ``last_runs`` is the tick-wide ``get_last_runs_for_tasks`` map (avoids a
+    second per-top SQL round-trip).
     """
     _p6_hold_key: tuple | None = None
     _p6_hold_ram = 0.0
@@ -815,7 +818,10 @@ def _p6_reserve_top(
         # Do not P6-hold for a top task anti-flap would refuse: that phantom
         # RAM can never be claimed until live RSS drops, and it inflates
         # soft-gate messages past physical total (live + hold > installed).
-        _top_last = get_last_run_for_task(conn, *_top_key)
+        if last_runs is not None:
+            _top_last = last_runs.get(_top_key)
+        else:
+            _top_last = get_last_run_for_task(conn, *_top_key)
         _top_peak = float(_top_last["peak_ram_gib"] or 0.0) if _top_last else 0.0
         _top_flap, _ = budget.antiflap_ram(
             _top_est["ram_gib"], capped_last_peak(_top_peak, float(_top_res.get("ram_gib", 0.0) or 0.0))
@@ -1326,7 +1332,7 @@ def _seed_budget_from_running(
         reserved_vram_total += unsettled_vram
         cpu_charge = float(res_r.get("cpu_cores", 1))
         if charge_measured_cpu:
-            # omnicard3 request: a task that declares 1 core but runs `cl /MP` is charged what it
+            # demo-svc request: a task that declares 1 core but runs `cl /MP` is charged what it
             # actually uses (current_cpu_pct is host-percent over the last sample window).
             pct = getattr(run, "cpu_pct_ema", 0.0) or getattr(run, "current_cpu_pct", 0.0) or 0.0
             measured = float(pct) / 100.0 * _host_cpu_count()
@@ -1355,7 +1361,7 @@ def _resettle_budget(budget: Any, live: float, *, admitted_ram: float) -> None:
     budget.ram_live = live
 
 
-def _local_admit_queued_body(
+def _local_admit_queued_body(  # noqa: C901 - D3 residual (prefetch folded; per-candidate loop still dense)
     conn: sqlite3.Connection,
     home: Path,
     projects: dict,
@@ -1483,6 +1489,9 @@ def _local_admit_queued_body(
 
     max_conc = int(cfg.get("max_concurrent_tasks", 0))
 
+    # One last-run prefetch for P6 anti-flap and the main admit loop (Wave 2).
+    _last_runs = get_last_runs_for_tasks(conn, [(r["project"], r["task_id"]) for r in queued])
+
     # P6: EASY backfill — if the top-priority queued task is blocked only on
     # resources, pre-reserve its estimated footprint so lower-priority small
     # tasks cannot drain the headroom it needs.
@@ -1503,6 +1512,7 @@ def _local_admit_queued_body(
         _vram_ps_models,
         _default_ram,
         _predict_runs,
+        last_runs=_last_runs,
     )
 
     _enforce_excess_running(
@@ -1545,7 +1555,6 @@ def _local_admit_queued_body(
         occ.n_running,
         occ.n_running_by_proj,
     )
-    _last_runs = get_last_runs_for_tasks(conn, [(r["project"], r["task_id"]) for r in queued])
     # Wave C: one GROUP BY for max_attempts candidates instead of per-row COUNT.
     _attempt_keys = [
         (r["project"], r["task_id"]) for r in queued if has_col(r, "max_attempts") and int(r["max_attempts"] or 0) > 0

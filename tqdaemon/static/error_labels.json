@@ -9,6 +9,10 @@
   "tq.block.mutex": "Waiting on named lock",
   "tq.block.scavenger": "Waiting — capacity contended",
   "tq.block.backoff": "Waiting — retry backoff",
+  "tq.block.max_attempts": "Blocked — max attempts used",
+  "tq.block.service_down": "Waiting — required service down",
+  "tq.block.service_vram": "Waiting — not enough VRAM for service",
+  "tq.block.vram_exceeds_system": "Blocked — VRAM need exceeds the GPU",
   "tq.run.nonzero": "Non-zero exit",
   "tq.run.cap": "Hit wall-clock cap",
   "tq.run.preflight": "Preflight failed",
@@ -18,6 +22,7 @@
   "tq.run.negative": "Completed — negative result",
   "tq.stop.ram": "Stopped — host RAM hard limit",
   "tq.stop.vram": "Stopped — GPU VRAM hard limit",
+  "tq.stop.killed": "Killed by operator",
   "tq.stop.scavenger": "Suspended — preempted for other work",
   "tq.dep.cancelled": "Cancelled — dependency failed",
   "tq.dep.negative": "Cancelled — dependency negative",
@@ -27,6 +32,7 @@
   "tq.infra.clock_jump": "Host slept/woke — re-queued",
   "tq.infra.clock_jump_flap": "Clock-jump flap — use tq retry",
   "tq.infra.orphan": "Orphan run — re-queued",
+  "tq.infra.orphan_alive": "Orphan run — process still alive",
   "tq.infra.hung": "Hung task — re-queued",
   "tq.wait.removed": "Removed while waiting"
 }

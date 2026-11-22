@@ -82,7 +82,7 @@ def test_retry_new_and_enable_use_ok_flag_and_alert_on_failure():
             "{}",
             """
 let mode = 'ok'; const seen = [];
-g.fetch = async (url, opts) => (seen.push(url), { ok: mode === 'ok', status: 200, json: async () => (mode === 'ok' ? { ok: true } : { error: 'nope' }) });
+g.fetch = async (url, opts) => (seen.push(url), { ok: mode === 'ok', status: mode === 'ok' ? 200 : 403, json: async () => (mode === 'ok' ? { ok: true } : { error: 'nope' }) });
 const row = doc.add('qrow-1-p-t1'); const badge = doc.createElement('span'); badge.className = 'badge badge-failed'; badge.textContent = 'failed';
 row.appendChild(badge);
 let b = btn();
@@ -103,6 +103,94 @@ r.prio = seen.filter(u => u.startsWith('/api/priority/')).pop();
     assert out["badge"] == ["badge badge-queued", "queued", False, 0]
     assert out["alerts"] == ["nope", "nope"] and out["enableOk"] == 2
     assert out["prio"] == "/api/priority/p/t%201/7"
+
+
+def test_ownership_url_and_retry_force_confirm():
+    out = run_js(
+        _js(
+            "{}",
+            """
+S.operator = 'web-user';
+r.withOp = g.ownershipUrl('/api/tasks/p/t/retry');
+r.forced = g.ownershipUrl('/api/stop/p/t?reason=x', { force: true });
+r.keeps = g.ownershipUrl('/api/stop/p/t?operator=alice');
+S.operator = '';
+r.bare = g.ownershipUrl('/api/retry/p/t');
+
+const seen = [];
+let n = 0;
+g.fetch = async (url, opts) => {
+  seen.push(url);
+  n += 1;
+  if (n === 1) {
+    return { ok: false, status: 403, json: async () => ({
+      error: "owned by operator 'cursor-agent' (you are '(unset TQ_OPERATOR)') -- pass --force to override"
+    }) };
+  }
+  return { ok: true, status: 200, json: async () => ({ ok: true }) };
+};
+let confirm = null;
+g.openConfirm = (msg, cb, opts) => { confirm = { msg, cb, opts }; };
+const row = doc.add('qrow-1-p-t2');
+const badge = doc.createElement('span'); badge.className = 'badge badge-failed'; badge.textContent = 'failed';
+row.appendChild(badge);
+const p = g.retryTaskNew('p', 't2', btn());
+for (let i = 0; i < 30 && !confirm; i++) await g.flush();
+r.asked = !!confirm;
+r.msg = confirm ? String(confirm.msg) : null;
+r.label = confirm && confirm.opts && confirm.opts.confirmLabel;
+if (confirm) await confirm.cb();
+await p;
+r.urls = seen;
+r.badge = [badge.className, badge.textContent];
+""",
+        )
+    )
+    assert out["withOp"] == "/api/tasks/p/t/retry?operator=web-user"
+    assert out["forced"] in (
+        "/api/stop/p/t?reason=x&operator=web-user&force=1",
+        "/api/stop/p/t?reason=x&force=1&operator=web-user",
+    )
+    assert out["keeps"] == "/api/stop/p/t?operator=alice"
+    assert out["bare"] == "/api/retry/p/t"
+    assert out["asked"] is True
+    assert out["msg"] and ("cursor-agent" in out["msg"] or "ownershipForce" in out["msg"] or "owned by" in out["msg"])
+    assert out["label"] in ("btn.forceOverride", "Override")
+    assert out["urls"][0] == "/api/tasks/p/t2/retry"
+    assert "force=1" in out["urls"][1]
+    assert out["badge"] == ["badge badge-queued", "queued"]
+
+
+def test_ownership_cancel_does_not_alert_retry_failed():
+    out = run_js(
+        _js(
+            "{}",
+            """
+const seen = [];
+g.fetch = async (url) => {
+  seen.push(url);
+  return { ok: false, status: 403, json: async () => ({
+    error: "owned by operator 'cursor-agent' (you are '(unset TQ_OPERATOR)') -- pass --force to override"
+  }) };
+};
+let confirm = null;
+g.openConfirm = (msg, cb, opts) => { confirm = { cb, opts }; };
+const row = doc.add('qrow-1-p-t3');
+const badge = doc.createElement('span'); badge.className = 'badge badge-failed'; badge.textContent = 'failed';
+row.appendChild(badge);
+const p = g.retryTaskNew('p', 't3', btn());
+for (let i = 0; i < 30 && !confirm; i++) await g.flush();
+confirm.opts.onCancel();
+await p;
+r.urls = seen;
+r.alerts = alerts.length;
+r.badge = [badge.className, badge.textContent];
+""",
+        )
+    )
+    assert out["urls"] == ["/api/tasks/p/t3/retry"]
+    assert out["alerts"] == 0
+    assert out["badge"] == ["badge badge-failed", "failed"]
 
 
 def test_force_asks_for_confirmation_posts_on_confirm_and_releases_on_cancel():

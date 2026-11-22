@@ -114,7 +114,7 @@ def build_plan(
         entries.append(entry)
     for n, e in enumerate((e for e in entries if e["verdict"] == "start"), 1):
         e["start_order"] = n
-    return {
+    out: dict[str, Any] = {
         "running": len(running),
         "paused_projects": sorted(paused),
         "would_start": sum(1 for e in entries if e["verdict"] == "start"),
@@ -123,3 +123,11 @@ def build_plan(
         "headroom": headroom_now,
         "tasks": entries,
     }
+    # Host measured CPU EMA when the caller passed live system_info (Why? / Plan UI).
+    if system is not None:
+        ema = system.get("cpu_used_cores_ema")
+        if ema is None:
+            ema = system.get("cpu_used_cores")
+        if ema is not None:
+            out["measured_cpu_cores"] = round(float(ema), 2)
+    return out

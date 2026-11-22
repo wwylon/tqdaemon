@@ -1,0 +1,7 @@
+# experiments/operator_queue/sweep.yaml -- per-task override. Channels must already exist at project/operator level.
+id: sweep
+command: python
+args: [scripts/sweep.py]
+notify:
+  - {channel: team, mask: [task.completed]}   # also tell the team when this one finishes
+  - {channel: inbox, mask: []}                # no inbox files for this noisy sweep

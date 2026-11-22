@@ -127,6 +127,7 @@ A task can have both fields set. Use `suite` when you need to pause or re-arm an
 | Field | Default | Notes |
 |-------|---------|-------|
 | `notify_url` | unset | Opt-in end-of-task notify. When set, after a successful terminal finalize (`completed` / `failed` / `interrupted` / `suspended` / `stopped`) the master appends one JSON line to `{TQDAEMON_HOME}/notify.jsonl` and best-effort `POST`s the same payload to this URL (4s timeout, never blocks or fails the run). **Loopback hosts only** by default (`127.0.0.1`, `localhost`, `::1`); remote hosts require `tq config set notify_allow_remote=1`. Omit the field for no notify. A global fallback URL can be set via `tq config set notify_url=http://…` — any task without its own field uses it. |
+| `notify` | unset | Per-task **message subscriptions** ([messaging.md](messaging.md)): a list of `{channel, mask, min_severity}` that overrides the project's subscription for the named channels (`mask: []` = off for that channel); `notify: false` stops pushed messages for the task. Only channels already defined at project/operator level can be named. `notify_url` above is separate (terminal webhook + `notify.jsonl`). |
 | `artifacts` | `[]` | Paths (relative to project root) that must exist after the run completes. Finalize checks presence; missing paths mark the run as `failed` with `tq.run.artifacts_missing`. |
 | `artifacts_required` | `false` | Set `true` to fail (not just warn) when declared artifact paths are missing after the run. |
 

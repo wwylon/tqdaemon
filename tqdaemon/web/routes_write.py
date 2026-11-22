@@ -65,12 +65,14 @@ def _qs_flag(qs: dict | None, key: str) -> bool:
 class WriteRoutes:
     def _ownership_gate(self, proj: str, task_id: str, qs: dict) -> str | None:
         """Return an error string if this mutation should be blocked for
-        cross-operator ownership, or None to proceed. `operator`/`force`
-        come from the query string (?operator=NAME&force=1) -- this is
-        self-reported like TQ_OPERATOR on the CLI, not real auth."""
+        cross-operator ownership, or None to proceed.
+
+        Identity: ``?operator=`` or ``X-TQ-Operator`` (web prefs). Override:
+        ``?force=1``. Self-reported like CLI ``TQ_OPERATOR``, not real auth.
+        """
         from tqdaemon.ownership import ownership_from_qs
 
-        return ownership_from_qs(self._wconn(), proj, task_id, qs)
+        return ownership_from_qs(self._wconn(), proj, task_id, qs, headers=self.headers)
 
     def _post_config(self) -> None:
         from tqdaemon.config import VALID_CONFIG_KEYS
@@ -596,6 +598,16 @@ class WriteRoutes:
                 {"ok": False, "error": "relocate requires a running daemon"},
                 status=503,
             )
+            return
+        if data.get("async"):
+            from tqdaemon import jobs
+
+            def _job() -> dict:
+                return fn(project, new_root)
+
+            job_id = jobs.submit("relocate", _job)
+            self._audit("relocate", project, project, f"async job {job_id} → {new_root}")
+            self._json({"ok": True, "job": job_id}, status=202)
             return
         result = fn(project, new_root)
         status = 200
@@ -1164,6 +1176,55 @@ class WriteRoutes:
             return
         self._json({"ok": True, "run_number_before": runs_before})
 
+    def _task_hint_reset(self, project: str, task_id: str) -> None:
+        """POST /api/tasks/<project>/<task_id>/hint-reset — clear peak samples feeding RAM hints."""
+        from tqdaemon._cli_task import reset_task_peaks
+
+        data = self._read_json() or {}
+        run_id = data.get("run_id")
+        if run_id is not None:
+            try:
+                run_id = int(run_id)
+            except (TypeError, ValueError):
+                self._json({"ok": False, "error": "run_id must be an integer"}, status=400)
+                return
+        n = reset_task_peaks(self._wconn(), project, task_id, run_id=run_id)
+        if n == 0:
+            self._json({"ok": False, "error": "no finished runs to reset"}, status=404)
+            return
+        self._audit("hint-reset", project, task_id, f"n={n}")
+        self._json({"ok": True, "cleared": n})
+
+    def _task_claim(self, project: str, task_id: str) -> None:
+        """F-261: POST /api/tasks/<project>/<task_id>/claim — set started_by from operator."""
+        data = self._read_json()
+        if data is None:
+            return
+        qs = self._query()
+        from tqdaemon.ownership import _qs_first
+
+        operator = _qs_first(qs, "operator")
+        if not operator:
+            raw = self.headers.get("X-TQ-Operator") if self.headers else None
+            operator = (str(raw).strip() if raw else "") or None
+        if not operator:
+            self._json(
+                {"ok": False, "error": "operator required (TQ_OPERATOR / ?operator= / X-TQ-Operator)"},
+                status=400,
+            )
+            return
+        conn = self._wconn()
+        row = get_task(conn, project, task_id)
+        if row is None:
+            self._json({"ok": False, "error": "task not found"}, status=404)
+            return
+        prev = row["started_by"] if "started_by" in row.keys() else None
+        from tqdaemon.db import set_started_by
+
+        set_started_by(conn, project, task_id, operator, overwrite=True)
+        self._audit("claim", project, task_id, f"from={prev or ''} to={operator}")
+        self._json({"ok": True, "previous": prev or "", "started_by": operator})
+
     def _task_retry_batch(self) -> None:
         """POST /api/tasks/retry-batch — batch re-queue in one SQLite transaction.
 
@@ -1224,6 +1285,25 @@ class WriteRoutes:
                 for row in get_all_tasks(conn, project=str(project))
                 if row["status"] in statuses
             ]
+        if data.get("async") and len(keys) > 20:
+            # Bulk retry can outlast client timeouts; poll GET /api/jobs/<id>.
+            from tqdaemon import jobs
+            from tqdaemon.db import open_write_conn
+
+            db_path = Path(self._db_path)
+            key_list = list(keys)
+
+            def _job() -> dict:
+                conn = open_write_conn(db_path)
+                try:
+                    return retry_tasks_batch(conn, key_list)
+                finally:
+                    conn.close()
+
+            job_id = jobs.submit("retry-batch", _job)
+            self._audit("retry-batch", detail=f"async job {job_id} n={len(key_list)}")
+            self._json({"ok": True, "job": job_id}, status=202)
+            return
         result = retry_tasks_batch(self._wconn(), keys)
         if result["requeued"]:
             self._audit("retry-batch", "", "", f"n={len(result['requeued'])}")
@@ -1409,14 +1489,23 @@ class WriteRoutes:
                 "task_glob": task_glob or None,
             }
 
+            progress_box: dict[str, str] = {}
+
             def _job() -> dict:
                 conn = open_write_conn(db_path)
                 try:
-                    return archive_tasks(conn, known, **kwargs)
+
+                    def _progress(p: dict) -> None:
+                        jid = progress_box.get("id")
+                        if jid:
+                            jobs.set_progress(jid, p)
+
+                    return archive_tasks(conn, known, on_progress=_progress, **kwargs)
                 finally:
                     conn.close()
 
             job_id = jobs.submit("archive", _job)
+            progress_box["id"] = job_id
             self._audit("archive", detail=f"async job {job_id} started")
             self._json({"ok": True, "job": job_id}, status=202)
             return

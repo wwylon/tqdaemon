@@ -11,6 +11,8 @@ import sqlite3
 import sys
 import threading
 import time
+import warnings
+import zlib
 from pathlib import Path
 
 from tqdaemon._db_tasks import _upsert_task_no_commit, stamp_provenance
@@ -20,11 +22,14 @@ from tqdaemon.db import parse_task_yaml_many
 from tqdaemon.project_rename import alias_map, canonical_dep_refs
 
 # W4.3: mtime cache — skip re-parsing YAML files that haven't changed.
-# Key: absolute path string; value: (mtime_ns, YAML_PARSER_GEN, task_ids, file_bytes).
+# Key: absolute path string; value:
+#   (mtime_ns, YAML_PARSER_GEN, task_ids, file_bytes, enabled_flags).
+# enabled_flags (F-261): parallel 0/1 tuple so a cache hit can still reconcile
+# DB ``enabled`` drift (e.g. after a buggy retry flipped it) without re-parse.
 # Bump YAML_PARSER_GEN when parse_task_yaml_many's field set changes so a
 # deploy is not invisible until every file's mtime changes (F-077).
-YAML_PARSER_GEN = 1
-_yaml_mtime_cache: dict[str, tuple[int, int, tuple[str, ...] | None, int]] = {}
+YAML_PARSER_GEN = 2
+_yaml_mtime_cache: dict[str, tuple[int, int, tuple[str, ...] | None, int, tuple[int, ...] | None]] = {}
 # O1: cap to prevent unbounded memory growth on large repos.
 _YAML_CACHE_MAX = 5000
 _YAML_CACHE_MAX_BYTES = 64 * 1024 * 1024
@@ -112,7 +117,86 @@ def _sync_project(*args, **kwargs) -> dict:
         return _sync_project_unlocked(*args, **kwargs)
 
 
-def _sync_project_unlocked(
+_SYNC_ERRORS_SEEN: set[tuple[str, str]] = set()
+
+
+def _note_sync_error(home: Path | None, project: str, what: str, hint: str) -> None:
+    """One ``sync.error`` message per process and problem (a missing root would otherwise repeat every cycle)."""
+    if home is None or (project, what) in _SYNC_ERRORS_SEEN:
+        return
+    _SYNC_ERRORS_SEEN.add((project, what))
+    from tqdaemon.messages import emit
+
+    emit(
+        home,
+        "sync.error",
+        project,
+        title=f"{project}: queue folder cannot be synced",
+        summary=what,
+        body=hint,
+        dedupe_key=f"sync.error:{what}",
+    )
+
+
+def _check_broken_deps(conn, home: Path, project: str) -> None:
+    """``dep.broken``: queued tasks whose depends_on / depends_on_any names a task that does not exist."""
+    import json
+
+    from tqdaemon.messages import emit
+
+    rows = conn.execute(
+        "SELECT task_id, depends_on, depends_on_any FROM tasks WHERE project = ? AND status = 'queued' AND enabled = 1",
+        (project,),
+    ).fetchall()
+    for r in rows:
+        missing = []
+        for col in ("depends_on", "depends_on_any"):
+            try:
+                refs = json.loads(r[col] or "[]")
+            except ValueError:
+                continue
+            for ref in refs:
+                proj, _, tid = str(ref).rpartition("/")
+                if not conn.execute(
+                    "SELECT 1 FROM tasks WHERE project = ? AND task_id = ?", (proj or project, tid)
+                ).fetchone():
+                    missing.append(str(ref))
+        if missing:
+            emit(
+                home,
+                "dep.broken",
+                project,
+                task_id=r["task_id"],
+                title=f"{r['task_id']}: depends on a task that does not exist",
+                summary=", ".join(missing)[:200],
+                body="The task waits forever. Fix the id in depends_on or add the missing YAML.",
+                dedupe_key=f"dep.broken:{r['task_id']}:{','.join(sorted(missing))}",
+            )
+
+
+def _emit_spec_messages(home: Path, project: str, items: list[tuple[str, str, str]]) -> None:
+    """Tell the project about YAML problems (after the sync transaction committed; subscriptions decide delivery)."""
+    from tqdaemon.messages import emit
+
+    grouped: dict[tuple[str, str], list[str]] = {}
+    for kind, filename, text in items:  # one message per file and kind, however many warnings it has
+        grouped.setdefault((kind, filename), []).append(text)
+    for (kind, filename), texts in grouped.items():
+        joined = "\n".join(f"- {t}" for t in texts)
+        emit(
+            home,
+            kind,
+            project,
+            title=f"{filename}: {'rejected' if kind == 'spec.invalid' else str(len(texts)) + ' warning(s)'}",
+            summary=texts[0][:300],
+            body=f"File: {filename}\n\n{joined[:1500]}",
+            dedupe_key=f"{kind}:{filename}:{zlib.crc32(joined.encode()):08x}",
+            refs=[filename],
+            data={"slug": filename.rsplit(".", 1)[0]},
+        )
+
+
+def _sync_project_unlocked(  # noqa: C901 - D3 residual (touch when next changing YAML sync)
     conn,
     project: Project,
     *,
@@ -134,6 +218,12 @@ def _sync_project_unlocked(
             f"[queue] {_ts()} warn: {project.name}: root directory missing ({project.root}) — skipping",
             file=sys.stderr,
         )
+        _note_sync_error(
+            home,
+            project.name,
+            f"root directory missing: {project.root}",
+            "Fix `root:` in projects.yaml or run `tq relocate <project> <new_root>`.",
+        )
         return empty
     if not project.queue_dir.is_dir():
         return empty
@@ -145,6 +235,7 @@ def _sync_project_unlocked(
     _max_queued = int(cfg.get("max_queued_tasks_per_project", 500))
     found_task_ids: set[str] = set()
     _aliases = alias_map(conn)  # {old project id: new} from `tq project rename`
+    pending_msgs: list[tuple[str, str, str]] = []  # (kind, file, text) -> project messages after the commit
     dirty = False  # W4.3: only commit if at least one upsert was needed
     upserted = 0
     deleted = 0
@@ -211,18 +302,35 @@ def _sync_project_unlocked(
                 not force
                 and mtime_ns is not None
                 and _cached is not None
-                and len(_cached) >= 3
+                and len(_cached) >= 5
                 and _cached[0] == mtime_ns
                 and _cached[1] == YAML_PARSER_GEN
                 and _cached[2] is not None
+                and _cached[4] is not None
             ):
                 _yaml_cache_hits += 1
-                # F-040: file unchanged — skip upsert to avoid constant WAL churn
+                # F-040: file unchanged — skip full upsert to avoid constant WAL churn
                 found_task_ids.update(_cached[2])
+                # F-261: still push YAML enabled flags into DB when they drifted.
+                for tid, en in zip(_cached[2], _cached[4], strict=True):
+                    cur = conn.execute(
+                        "UPDATE tasks SET enabled = ?, updated_at = ? "
+                        "WHERE project = ? AND task_id = ? AND enabled != ?",
+                        (int(en), _now(), project.name, tid, int(en)),
+                    )
+                    if (cur.rowcount or 0) > 0:
+                        dirty = True
+                        upserted += 1
                 continue
             _yaml_cache_misses += 1
+
             # R10: parse_task_yaml_many returns >=1 tasks (>1 for matrix: YAMLs)
-            task_list = parse_task_yaml_many(yaml_path, project, allow_remote_notify=allow_remote)
+            with warnings.catch_warnings(record=True) as _caught:
+                warnings.simplefilter("always")
+                task_list = parse_task_yaml_many(yaml_path, project, allow_remote_notify=allow_remote)
+            for _w in _caught:
+                if issubclass(_w.category, UserWarning):
+                    pending_msgs.append(("spec.warning", yaml_path.name, str(_w.message)))
             _file_skipped = False
             for task in task_list:
                 if _aliases and (task.depends_on or task.depends_on_any):
@@ -264,9 +372,16 @@ def _sync_project_unlocked(
             # Only remember the file once every task was upserted (and, below, the batch
             # committed); a failed/skipped upsert must be retried on the next sync.
             if mtime_ns is not None and not _file_skipped:
-                # F-235: a cache hit only needs the ids — do not pin parsed QueueTask objects.
-                pending_cache[key] = (mtime_ns, YAML_PARSER_GEN, tuple(t.task_id for t in task_list), int(yaml_size))
+                # F-235/F-261: cache ids + enabled flags only — never pin QueueTask objects.
+                pending_cache[key] = (
+                    mtime_ns,
+                    YAML_PARSER_GEN,
+                    tuple(t.task_id for t in task_list),
+                    int(yaml_size),
+                    tuple(1 if t.enabled else 0 for t in task_list),
+                )
         except Exception as exc:  # noqa: BLE001 - a bad YAML file is disabled, not the whole sync
+            pending_msgs.append(("spec.invalid", yaml_path.name, str(exc)))
             print(
                 f"[queue] {_ts()} warn: {project.name}: failed to parse {yaml_path.name}: {exc}",
                 file=sys.stderr,
@@ -340,6 +455,10 @@ def _sync_project_unlocked(
                 pass
             pending_cache.clear()
             print(f"[queue] {_ts()} warn: {project.name}: batch upsert commit failed: {exc}", file=sys.stderr)
+    if pending_msgs and home is not None:
+        _emit_spec_messages(home, project.name, pending_msgs)
+    if dirty and home is not None:
+        _check_broken_deps(conn, home, project.name)
     for _k, _v in pending_cache.items():
         old = cache.pop(_k, None)
         if cache is _yaml_mtime_cache and old is not None:

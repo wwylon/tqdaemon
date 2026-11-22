@@ -230,12 +230,34 @@ def _register_api_docs() -> None:
         "Clear cooperative hold (resume from in-process idle)",
         params={"operator": "Caller identity"},
     )
-    _e("POST", "/api/tasks/<project>/<task_id>/retry", "Re-queue a single retryable task")
-    _e("POST", "/api/retry/<project>/<task_id>", "Re-queue a single retryable task (legacy alias)")
+    _e(
+        "POST",
+        "/api/tasks/<project>/<task_id>/retry",
+        "Re-queue a single retryable task",
+        params={"operator": "Caller identity (else X-TQ-Operator)", "force": "1 to override ownership"},
+    )
+    _e(
+        "POST",
+        "/api/tasks/<project>/<task_id>/claim",
+        "Take ownership (sets started_by from ?operator= / X-TQ-Operator / TQ_OPERATOR)",
+        params={"operator": "New owner (required)"},
+    )
+    _e(
+        "POST",
+        "/api/tasks/<project>/<task_id>/hint-reset",
+        "Clear finished-run peak RAM/VRAM samples feeding admission hints (body optional {run_id})",
+    )
+    _e(
+        "POST",
+        "/api/retry/<project>/<task_id>",
+        "Re-queue a single retryable task (legacy alias)",
+        params={"operator": "Caller identity (else X-TQ-Operator)", "force": "1 to override ownership"},
+    )
     _e(
         "POST",
         "/api/runs/<run_id>/rerun",
         "Re-queue the run's task with that run's recorded args (must satisfy overridable_args)",
+        params={"operator": "Caller identity (else X-TQ-Operator)", "force": "1 to override ownership"},
     )
     _e(
         "POST",
@@ -246,8 +268,8 @@ def _register_api_docs() -> None:
     _e(
         "POST",
         "/api/tasks/retry-batch",
-        "Batch re-queue tasks",
-        body='{project?, status?: [...], task_ids?: ["p/t",…]}',
+        "Batch re-queue tasks (async=true when >20 keys → 202 {job}, poll GET /api/jobs/<id>)",
+        body='{project?, status?: [...], task_ids?: ["p/t",…], async?}',
     )
     _e("POST", "/api/enable/<project>/<task_id>", "Enable or disable a task", params={"enabled": "1 or 0"})
     _e("POST", "/api/priority/<project>/<task_id>/<N>", "Set task priority (0–100)")
@@ -318,7 +340,7 @@ def _register_api_docs() -> None:
         "POST",
         "/api/project-sets/node",
         "Create or remove an explicit set node (limits may live on an empty node)",
-        body='{"action":"add","path":"bots/bridge2"}',
+        body='{"action":"add","path":"bots/demo"}',
     )
     _e("POST", "/api/force/<project>/<task_id>", "Force-run a task immediately")
     _e("POST", "/api/start-now/<project>/<task_id>", "Start first in line, ignoring RAM/VRAM held for other tasks")
@@ -444,8 +466,8 @@ def _register_api_docs() -> None:
     _e(
         "POST",
         "/api/project/relocate/<project>",
-        "Rewrite projects.yaml root + yaml_source after a folder move (F-240; audited)",
-        body="JSON {new_root}",
+        "Rewrite projects.yaml root + yaml_source after a folder move (F-240; audited; async=true → 202 {job})",
+        body="JSON {new_root, async?}",
     )
     _e(
         "POST",
@@ -519,7 +541,28 @@ def _register_api_docs() -> None:
     _e("GET", "/api/leases", "Waiting and active GPU leases")
     _e("GET", "/api/leases/<id>", "One GPU lease: status waiting | active | released | expired")
     _e("POST", "/api/leases/<id>/release", "Release a GPU lease (also ends on TTL expiry or holder pid death)")
-    _e("GET", "/api/jobs/<id>", "State of a background job (archive with async=true): running | done | error + result")
+    _e(
+        "GET",
+        "/api/messages",
+        "Project messages (tqdaemon.messages): ?project=, ?channel=mcp|ui, ?since_id= cursor, ?all=1 (include acknowledged), ?newest=1 (the latest N instead of the oldest after since_id), ?limit=",
+    )
+    _e(
+        "GET",
+        "/api/messages/config",
+        "Effective message channels and subscriptions of ?project= (what tq messages check prints)",
+    )
+    _e("GET", "/api/messages.atom", "Atom feed of the latest messages (?project= optional)")
+    _e(
+        "POST",
+        "/api/message-subscriptions",
+        "Set one message subscription (admin; body project, channel, mask[], min_severity) in messaging.yaml",
+    )
+    _e("POST", "/api/messages/<id>/ack", "Acknowledge a project message (closes a needs_reply request)")
+    _e(
+        "GET",
+        "/api/jobs/<id>",
+        "State of a background job (archive / retry-batch / relocate with async=true): running | done | error + result",
+    )
     _e(
         "POST",
         "/api/cli/sync",

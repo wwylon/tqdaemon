@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -276,7 +277,7 @@ class WorkerSlot:
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
                 dest_path.write_bytes(data)
                 print(f"[worker] transfer push: {src} → {dest_path} ({len(data)} bytes)")
-            except Exception as te:
+            except (OSError, urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as te:
                 print(f"[worker] transfer push failed for {src}: {te}", file=sys.stderr)
                 raise RuntimeError(f"transfer push failed for {src}: {te}") from te
         return transfer_specs

@@ -4,6 +4,7 @@ Daemon
   tq start                          Start the daemon (background, detached)
   tq stop-daemon [--force] [--keep-runs]  Ask daemon to shut down gracefully (--keep-runs: adoptable runs keep running)
   tq drain [on | off | status]      Stop starting new tasks (running ones finish); for a slow restart
+  tq messages list|check|test|ack   Project messages: what tqdaemon tells projects, and where (docs/messaging.md)
   tq restart [--force]              Stop (wait for exit) then start; refuses while tasks run (adoptable runs survive)
   tq doctor [--json] [--torch] [--fix|--dry-run]     Health; --fix/--dry-run list remediations (no writes)
   tq log [--bytes N] [--grep PAT]   Tail daemon.log (scheduler stdout; not task logs)
@@ -55,7 +56,9 @@ Tasks
   tq limits [NODE [field=val …]]    Limits tree all > sets > projects (NODE: all | set path | project)
   tq remove <project/task_id> [--force]  Unregister from DB
   tq remove --project P [--force]        Purge all tasks+runs for project P from DB
-  tq patch <project/task_id> k=v…   Patch priority|enabled|wall_clock_cap_sec|max_attempts
+  tq patch <project/task_id> k=v… [--force]  Patch priority|enabled|wall_clock_cap_sec|max_attempts
+  tq claim <project/task_id>        Take ownership (sets started_by from TQ_OPERATOR)
+  tq version | tq --version         Print package version
   tq clone <project/task_id> <new_id> [--set k=v]  New task YAML copied from an existing task
   tq diff <run_a> <run_b> [--json] Compare two runs (status, exit, duration, peak RAM/VRAM/CPU)
   tq why <project/task_id> [--json] Why a task is (not) running: block reason, deps, pause, dry-run verdict
@@ -112,7 +115,8 @@ Config / maintenance
   tq mcp                            Stdio MCP server
 
 Notes
-  --force on stop/remove/priority overrides started_by vs TQ_OPERATOR ownership.
+  --force on stop/remove/priority/retry/patch/hold/unhold overrides started_by vs TQ_OPERATOR
+  ownership (and claims or clears started_by). tq claim is the explicit handover.
   Daemon stdout is {TQDAEMON_HOME}/daemon.log — use `tq log`, not `tq logs`.
 """
 
@@ -229,6 +233,12 @@ def _cmd_drain(home: Path, rest: list[str]) -> int:
         print("Usage: tq drain [on | off | status]")
         return 1
     return cmd_drain(home, rest[0] if rest else "status")
+
+
+def _cmd_messages(home: Path, rest: list[str]) -> int:
+    from tqdaemon._cli_messages import cmd_messages
+
+    return cmd_messages(home, rest)
 
 
 def _cmd_restart(home: Path, rest: list[str]) -> int:
@@ -361,55 +371,53 @@ def _cmd_sync(home: Path, rest: list[str]) -> int:
 
 def _cmd_archive(home: Path, rest: list[str]) -> int:
     from tqdaemon._cli_project import cmd_archive
+    from tqdaemon.flagparse import FlagError, parse_flags
 
     usage = (
         "Usage: tq archive [PROJECT ...] [--older-than 30d] [--status completed,failed] "
         "[--max-completed-runs N] [--task-glob PATTERN] [--dry-run]"
     )
-    dry_run, rest = _pop_flag(rest, "--dry-run")
+    try:
+        opts, pos = parse_flags(
+            rest,
+            bools=["dry-run"],
+            values=["older-than", "status", "max-completed-runs", "task-glob"],
+            repeat=["project"],
+        )
+    except FlagError:
+        print(usage)
+        return 1
+    if any(a.startswith("-") for a in pos):
+        print(usage)
+        return 1
     days = 30.0
-    statuses: list[str] | None = None
-    max_completed_runs: int | None = None
-    task_glob: str | None = None
-    projects: list[str] = []
-    i = 0
-    while i < len(rest):
-        a = rest[i]
-        if a in ("--older-than", "--status", "--project", "--max-completed-runs", "--task-glob") and i + 1 < len(rest):
-            v = rest[i + 1]
-            i += 2
-            if a == "--project":
-                projects.append(v)
-            elif a == "--task-glob":
-                task_glob = v
-            elif a == "--status":
-                statuses = [x for x in v.split(",") if x]
-            elif a == "--max-completed-runs":
-                try:
-                    max_completed_runs = int(v)
-                except ValueError:
-                    print(usage)
-                    return 1
-            else:
-                try:
-                    days = float(v[:-1]) if v.endswith("d") else float(v)
-                except ValueError:
-                    print(usage)
-                    return 1
-            continue
-        if a.startswith("-"):
+    older = opts["older-than"]
+    if older is not None:
+        v = str(older)
+        try:
+            days = float(v[:-1]) if v.endswith("d") else float(v)
+        except ValueError:
             print(usage)
             return 1
-        projects.append(a)
-        i += 1
+    statuses: list[str] | None = None
+    if opts["status"] is not None:
+        statuses = [x for x in str(opts["status"]).split(",") if x]
+    max_completed_runs: int | None = None
+    if opts["max-completed-runs"] is not None:
+        try:
+            max_completed_runs = int(str(opts["max-completed-runs"]))
+        except ValueError:
+            print(usage)
+            return 1
+    projects = [*opts["project"], *pos]  # type: ignore[misc]
     return cmd_archive(
         home,
         projects=projects or None,
         older_than_days=days,
         statuses=statuses,
-        dry_run=dry_run,
+        dry_run=bool(opts["dry-run"]),
         max_completed_runs=max_completed_runs,
-        task_glob=task_glob,
+        task_glob=str(opts["task-glob"]) if opts["task-glob"] is not None else None,
     )
 
 
@@ -608,10 +616,27 @@ def _cmd_relocate(home: Path, rest: list[str]) -> int:
 
 
 def _cmd_patch(home: Path, rest: list[str]) -> int:
+    force, rest = _pop_flag(rest, "--force")
     if len(rest) < 2:
-        print("Usage: tq patch <project/task_id> k=v [k=v ...]")
+        print("Usage: tq patch <project/task_id> k=v [k=v ...] [--force]")
         return 1
-    return cmd_patch(home, rest[0], rest[1:])
+    return cmd_patch(home, rest[0], rest[1:], force=force)
+
+
+def _cmd_claim(home: Path, rest: list[str]) -> int:
+    if len(rest) != 1 or rest[0].startswith("-"):
+        print("Usage: tq claim <project/task_id>   (requires TQ_OPERATOR)")
+        return 1
+    from tqdaemon._cli_task import cmd_claim
+
+    return cmd_claim(home, rest[0])
+
+
+def _cmd_version(_home: Path, _rest: list[str]) -> int:
+    from tqdaemon import __version__
+
+    print(__version__)
+    return 0
 
 
 def _cmd_force(home: Path, rest: list[str]) -> int:
@@ -701,44 +726,32 @@ def _cmd_config(home: Path, rest: list[str]) -> int:
 
 
 def _cmd_logs(home: Path, rest: list[str]) -> int:
+    from tqdaemon.flagparse import FlagError, parse_flags
+
     if not rest:
         print("Usage: tq logs <project/task_id> [--bytes N] [--grep PATTERN] [--jsonl] [-f]")
         return 1
     key = rest[0]
+    try:
+        opts, _extra = parse_flags(
+            rest[1:],
+            bools=["jsonl", "follow"],
+            values=["bytes", "grep"],
+            aliases={"-f": "--follow"},
+        )
+    except FlagError:
+        print("Usage: tq logs <project/task_id> [--bytes N] [--grep PATTERN] [--jsonl] [-f]")
+        return 1
     max_bytes = None
-    grep_pat = None
-    use_jsonl = False
-    follow = False
-    i = 1
-    while i < len(rest):
-        if rest[i] == "--bytes" and i + 1 < len(rest):
-            try:
-                max_bytes = int(rest[i + 1])
-            except ValueError:
-                print("Usage: tq logs <project/task_id> [--bytes N]")
-                return 1
-            i += 2
-        elif rest[i].startswith("--bytes="):
-            try:
-                max_bytes = int(rest[i].split("=", 1)[1])
-            except ValueError:
-                print("Usage: tq logs <project/task_id> [--bytes N]")
-                return 1
-            i += 1
-        elif rest[i] == "--grep" and i + 1 < len(rest):
-            grep_pat = rest[i + 1]
-            i += 2
-        elif rest[i].startswith("--grep="):
-            grep_pat = rest[i].split("=", 1)[1]
-            i += 1
-        elif rest[i] == "--jsonl":
-            use_jsonl = True
-            i += 1
-        elif rest[i] in ("-f", "--follow"):
-            follow = True
-            i += 1
-        else:
-            i += 1
+    if opts["bytes"] is not None:
+        try:
+            max_bytes = int(str(opts["bytes"]))
+        except ValueError:
+            print("Usage: tq logs <project/task_id> [--bytes N]")
+            return 1
+    grep_pat = str(opts["grep"]) if opts["grep"] is not None else None
+    use_jsonl = bool(opts["jsonl"])
+    follow = bool(opts["follow"])
     if follow:
         if grep_pat or use_jsonl:
             print("tq logs: -f cannot be combined with --grep / --jsonl", file=sys.stderr)
@@ -867,39 +880,37 @@ def _cmd_plan(home: Path, rest: list[str]) -> int:
 
 
 def _cmd_report(home: Path, rest: list[str]) -> int:
-    project = None
+    from tqdaemon.flagparse import FlagError, parse_flags
+
+    usage = "Usage: tq report [--hygiene] [--days N] [--older-than 30d] [--project P] [--json]"
+    try:
+        opts, _pos = parse_flags(
+            rest,
+            bools=["audit-projects", "hygiene", "json"],
+            values=["project", "days", "older-than"],
+        )
+    except FlagError:
+        print(usage)
+        return 1
+    project = str(opts["project"]) if opts["project"] is not None else None
     days = 7
-    audit = False
-    hygiene = False
-    as_json = False
+    if opts["days"] is not None:
+        try:
+            days = int(str(opts["days"]))
+        except ValueError:
+            print(usage)
+            return 1
     older_than = 30.0
-    i = 0
-    while i < len(rest):
-        if rest[i] == "--project" and i + 1 < len(rest):
-            project = rest[i + 1]
-            i += 2
-        elif rest[i] == "--days" and i + 1 < len(rest):
-            days = int(rest[i + 1])
-            i += 2
-        elif rest[i] == "--older-than" and i + 1 < len(rest):
-            v = rest[i + 1]
-            try:
-                older_than = float(v[:-1]) if v.endswith("d") else float(v)
-            except ValueError:
-                print("Usage: tq report [--hygiene] [--days N] [--older-than 30d] [--project P] [--json]")
-                return 1
-            i += 2
-        elif rest[i] == "--audit-projects":
-            audit = True
-            i += 1
-        elif rest[i] == "--hygiene":
-            hygiene = True
-            i += 1
-        elif rest[i] == "--json":
-            as_json = True
-            i += 1
-        else:
-            i += 1
+    if opts["older-than"] is not None:
+        v = str(opts["older-than"])
+        try:
+            older_than = float(v[:-1]) if v.endswith("d") else float(v)
+        except ValueError:
+            print(usage)
+            return 1
+    audit = bool(opts["audit-projects"])
+    hygiene = bool(opts["hygiene"])
+    as_json = bool(opts["json"])
     if audit:
         return cmd_audit_projects(home)
     if hygiene:
@@ -1370,39 +1381,31 @@ def _cmd_deps(home: Path, rest: list[str]) -> int:
 
 
 def _cmd_tail(home: Path, rest: list[str]) -> int:
+    from tqdaemon.flagparse import FlagError, parse_flags
+
+    usage = "Usage: tq tail <project/task_id> [--last N]"
     if not rest:
-        print("Usage: tq tail <project/task_id> [--last N]")
+        print(usage)
+        return 1
+    try:
+        opts, pos = parse_flags(rest, values=["last"])
+    except FlagError:
+        print(usage)
+        return 1
+    key = next((a for a in pos if not a.startswith("-")), None)
+    if not key:
+        print(usage)
         return 1
     last_n: int | None = None
-    key = None
-    i = 0
-    while i < len(rest):
-        a = rest[i]
-        if a == "--last" and i + 1 < len(rest):
-            try:
-                last_n = int(rest[i + 1])
-            except ValueError:
-                print("Usage: tq tail <project/task_id> [--last N]")
-                return 1
-            i += 2
-        elif a.startswith("--last="):
-            try:
-                last_n = int(a.split("=", 1)[1])
-            except ValueError:
-                print("Usage: tq tail <project/task_id> [--last N]")
-                return 1
-            i += 1
-        elif not a.startswith("-") and key is None:
-            key = a
-            i += 1
-        else:
-            i += 1
-    if not key:
-        print("Usage: tq tail <project/task_id> [--last N]")
-        return 1
-    if last_n is not None and last_n < 0:
-        print("Error: --last N must be >= 0")
-        return 1
+    if opts["last"] is not None:
+        try:
+            last_n = int(str(opts["last"]))
+        except ValueError:
+            print(usage)
+            return 1
+        if last_n < 0:
+            print("Error: --last N must be >= 0")
+            return 1
     return cmd_tail(home, key, last_n=last_n)
 
 
@@ -1461,80 +1464,59 @@ def _cmd_wake(home: Path, rest: list[str]) -> int:
 
 
 def _cmd_wait(home: Path, rest: list[str]) -> int:
+    from tqdaemon.flagparse import FlagError, parse_flags
+
     usage = (
         "Usage: tq wait [project/task_id ...] [--project P] [--suite S] [--group G] "
         "[--tag T]... [--mine | --started-by OP] [--downstream project/root] [--any] "
         "[--timeout SEC] [--poll SEC] [--json] [--raw-exit]"
     )
-    keys: list[str] = []
+    try:
+        opts, keys = parse_flags(
+            rest,
+            bools=["mine", "any", "json", "raw-exit"],
+            values=["timeout", "poll", "project", "suite", "group", "started-by", "downstream"],
+            repeat=["tag"],
+        )
+    except FlagError:
+        print(usage)
+        return 3
+    if any(a.startswith("--") for a in keys):
+        print(usage)
+        return 3
     sel: dict = {}
-    tags: list[str] = []
-    timeout_val: float | None = None
-    poll = 5.0
-    mode = "all"
-    as_json = raw_exit = False
-    i = 0
-
-    def _val(flag: str) -> str | None:
-        nonlocal i
-        a = rest[i]
-        if a.startswith(flag + "="):
-            return a.split("=", 1)[1]
-        if a == flag and i + 1 < len(rest):
-            i += 1
-            return rest[i]
-        return None
-
-    while i < len(rest):
-        a = rest[i]
-        name = a.split("=", 1)[0]
-        if name in ("--timeout", "--poll"):
-            v = _val(name)
-            try:
-                if name == "--timeout":
-                    timeout_val = float(v)  # type: ignore[arg-type]
-                else:
-                    poll = float(v)  # type: ignore[arg-type]
-            except (TypeError, ValueError):
-                print(usage)
-                return 3
-        elif name in ("--project", "--suite", "--group", "--started-by", "--downstream", "--tag"):
-            v = _val(name)
-            if v is None:
-                print(usage)
-                return 3
-            if name == "--tag":
-                tags.append(v)
-            else:
-                sel[
-                    {
-                        "--project": "project",
-                        "--suite": "suite",
-                        "--group": "group",
-                        "--started-by": "started_by",
-                        "--downstream": "downstream_of",
-                    }[name]
-                ] = v
-        elif a == "--mine":
-            op = (os.environ.get("TQ_OPERATOR") or "").strip()
-            if not op:
-                print("--mine requires TQ_OPERATOR", file=sys.stderr)
-                return 3
-            sel["started_by"] = op
-        elif a == "--any":
-            mode = "any"
-        elif a == "--json":
-            as_json = True
-        elif a == "--raw-exit":
-            raw_exit = True
-        elif a.startswith("--"):
-            print(usage)
-            return 3
-        else:
-            keys.append(a)
-        i += 1
+    for flag, key in (
+        ("project", "project"),
+        ("suite", "suite"),
+        ("group", "group"),
+        ("started-by", "started_by"),
+        ("downstream", "downstream_of"),
+    ):
+        if opts[flag] is not None:
+            sel[key] = str(opts[flag])
+    tags = list(opts["tag"])  # type: ignore[arg-type]
     if tags:
         sel["tags"] = tags
+    if opts["mine"]:
+        op = (os.environ.get("TQ_OPERATOR") or "").strip()
+        if not op:
+            print("--mine requires TQ_OPERATOR", file=sys.stderr)
+            return 3
+        sel["started_by"] = op
+    timeout_val: float | None = None
+    if opts["timeout"] is not None:
+        try:
+            timeout_val = float(str(opts["timeout"]))
+        except ValueError:
+            print(usage)
+            return 3
+    poll = 5.0
+    if opts["poll"] is not None:
+        try:
+            poll = float(str(opts["poll"]))
+        except ValueError:
+            print(usage)
+            return 3
     if not keys and not sel:
         print(usage)
         return 3
@@ -1542,10 +1524,10 @@ def _cmd_wait(home: Path, rest: list[str]) -> int:
         home,
         keys,
         timeout_sec=timeout_val,
-        mode=mode,
+        mode="any" if opts["any"] else "all",
         selectors=sel,
-        as_json=as_json,
-        raw_exit=raw_exit,
+        as_json=bool(opts["json"]),
+        raw_exit=bool(opts["raw-exit"]),
         poll_sec=poll,
     )
 
@@ -1565,22 +1547,26 @@ def _cmd_master_migrate(home: Path, rest: list[str]) -> int:
 
 def _wait_usage_project(rest: list[str]) -> str:
     """Project a ``tq wait`` targets: the single project of all keys/selectors, ``(multi)`` if several."""
+    from tqdaemon.flagparse import FlagError, parse_flags
+
+    try:
+        opts, keys = parse_flags(
+            rest,
+            bools=["mine", "any", "json", "raw-exit"],
+            values=["timeout", "poll", "project", "suite", "group", "started-by", "downstream"],
+            repeat=["tag"],
+        )
+    except FlagError:
+        return ""
     projects: set[str] = set()
-    i = 0
-    while i < len(rest):
-        a = rest[i]
-        name, eq, val = a.partition("=")
-        if name in ("--project", "--downstream", "--suite", "--group", "--started-by", "--tag", "--timeout", "--poll"):
-            if not eq:
-                i += 1
-                val = rest[i] if i < len(rest) else ""
-            if name == "--project" and val:
-                projects.add(val)
-            elif name == "--downstream" and "/" in val:
-                projects.add(val.split("/", 1)[0])
-        elif not a.startswith("--") and "/" in a:
+    if opts["project"] is not None:
+        projects.add(str(opts["project"]))
+    down = opts["downstream"]
+    if down is not None and "/" in str(down):
+        projects.add(str(down).split("/", 1)[0])
+    for a in keys:
+        if "/" in a:
             projects.add(a.split("/", 1)[0])
-        i += 1
     if len(projects) > 1:
         return "(multi)"
     return next(iter(projects), "")
@@ -1646,36 +1632,40 @@ def _cmd_agents(home: Path, rest: list[str]) -> int:
 
     from tqdaemon.agent_stats import agent_usage, format_table
     from tqdaemon.db import open_db
+    from tqdaemon.flagparse import FlagError, parse_flags
 
+    usage = (
+        "Usage: tq agents [--days N] [--by dims] [--task-by dims] [--project P] "
+        "[--channel C] [--operator O] [--limit N] [--json]"
+    )
+    try:
+        parsed, pos = parse_flags(
+            rest,
+            bools=["json"],
+            values=["days", "by", "task-by", "project", "channel", "operator", "limit"],
+        )
+    except FlagError:
+        print(usage)
+        return 1
+    if pos:
+        print(usage)
+        return 1
     opts: dict = {"days": 7}
-    as_json = False
-    i = 0
-    flags = {
-        "--days": "days",
-        "--by": "by",
-        "--task-by": "task_by",
-        "--project": "project",
-        "--channel": "channel",
-        "--operator": "operator",
-        "--limit": "limit",
-    }
-    while i < len(rest):
-        a = rest[i]
-        name, eq, val = a.partition("=")
-        if a == "--json":
-            as_json = True
-        elif name in flags:
-            if not eq:
-                i += 1
-                val = rest[i] if i < len(rest) else ""
-            opts[flags[name]] = int(val) if flags[name] in ("days", "limit") and val.isdigit() else val
-        else:
-            print(
-                "Usage: tq agents [--days N] [--by dims] [--task-by dims] [--project P] "
-                "[--channel C] [--operator O] [--limit N] [--json]"
-            )
-            return 1
-        i += 1
+    as_json = bool(parsed["json"])
+    for flag, key in (
+        ("days", "days"),
+        ("by", "by"),
+        ("task-by", "task_by"),
+        ("project", "project"),
+        ("channel", "channel"),
+        ("operator", "operator"),
+        ("limit", "limit"),
+    ):
+        val = parsed[flag]
+        if val is None:
+            continue
+        s = str(val)
+        opts[key] = int(s) if key in ("days", "limit") and s.isdigit() else s
     db_path = _db(home)
     if not db_path.exists():
         print("No queue DB.", file=sys.stderr)
@@ -1934,6 +1924,8 @@ COMMANDS: dict[str, Callable[[Path, list[str]], int]] = {
     "release": _cmd_release,
     "relocate": _cmd_relocate,
     "patch": _cmd_patch,
+    "claim": _cmd_claim,
+    "version": _cmd_version,
     "force": _cmd_force,
     "start-now": _cmd_start_now,
     "limits": _cmd_limits,
@@ -1957,6 +1949,7 @@ COMMANDS: dict[str, Callable[[Path, list[str]], int]] = {
     "lease": _cmd_lease,
     "project": _cmd_project,
     "drain": _cmd_drain,
+    "messages": _cmd_messages,
     "gpu": _cmd_gpu,
     "explain": _cmd_explain,
     "metrics": _cmd_metrics,
@@ -2022,6 +2015,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args or args[0] in ("--help", "-h", "help"):
         print(__doc__)
         return 0
+
+    if args[0] in ("--version", "-V", "version"):
+        return _cmd_version(home, args[1:])
 
     cmd, *rest = args
 

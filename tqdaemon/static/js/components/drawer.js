@@ -1,14 +1,16 @@
 // @ts-check
 // Task drawer (info / YAML / history tabs, retry/force/stop/log actions). State lives in S.drawerTask, S.drawerTab,
-// S.drawerYamlMtime. Uses app.js globals at call time: tqAct, i18n, badge, res, _fetchJson, _isRestartStatus,
+// S.drawerYamlMtime. Uses globals at call time: i18n, badge, res, _fetchJson, _isRestartStatus,
 // _progressPct, _lastRunProgressHtml, tqSetPriority, tqSetEnabled, retryTaskNew, forceTask, startNowTask, stopTask, killTask, tqQueueActive,
 // toggleCardLog, toggleQueueLog, toggleDashLog, toggleHistoryCardLog, toggleHistoryLog, tqOpenLogPanel.
+// tqAct is imported from core/actions.js.
 import { S } from '../core/state.js';
 import { latest } from '../core/api.js';
 import { _isRestartStatus, _requeueLabel } from '../core/nav.js';
 import { escHtml, dur, fmt, taskKey, etaText } from '../util/format.js';
-import { showToast, openAlert } from './modals.js';
+import { showToast, openModal } from './modals.js';
 import { _depMeta, _depTagsHtml } from '../views/queue.js';
+import { act as tqAct } from '../core/actions.js';
 
 export function tqFindTask(project, taskId) {
   const hit = (list) => (list || []).find(t => t.project === project && t.task_id === taskId);
@@ -50,6 +52,30 @@ export async function tqDrawerLoadPrevSeries() {
   if (S.drawerTab === 'info' && S.drawerSeries) tqPaintDrawerBody();
 }
 
+/** Peak RAM across recent runs for a cross-run sparkline (and anomaly flags when the runs API includes them). */
+export async function tqDrawerLoadPeakRam() {
+  const t = S.drawerTask;
+  if (!t) return;
+  const live = latest('drawer-peak-ram');
+  const data = await _fetchJson(
+    `/api/tasks/${encodeURIComponent(t.project)}/${encodeURIComponent(t.task_id)}/runs?limit=20`,
+    8000, true
+  );
+  if (!live() || !S.drawerTask || S.drawerTask.task_id !== t.task_id || S.drawerTask.project !== t.project) return;
+  const runs = ((data && data.runs) || []).slice().reverse();
+  const points = [];
+  const flags = [];
+  for (const r of runs) {
+    const v = Number(r.peak_ram_gib);
+    if (!Number.isFinite(v) || v <= 0) continue;
+    points.push([Number(r.run_id), v]);
+    const anom = (r.anomalies || []).some(a => a && (a.metric === 'ram' || a.metric === 'peak_ram_gib'));
+    if (anom) flags.push(Number(r.run_id));
+  }
+  S.drawerPeakRam = points.length >= 2 ? { points, flags } : null;
+  if (S.drawerTab === 'info') tqPaintDrawerBody();
+}
+
 /** Load TQ_METRIC series of the drawer task's latest run (at most every 10 s while it runs). */
 export async function tqDrawerLoadSeries(force) {
   const t = S.drawerTask;
@@ -71,12 +97,14 @@ export function tqOpenDrawer(project, taskId) {
   S.drawerSeries = null;
   S.drawerSeriesAt = 0;
   S.drawerPrevSeries = null;
+  S.drawerPeakRam = null;
   const back = document.getElementById('tq-drawer-back');
   if (back) back.hidden = false;
   tqPaintDrawerHead();
   tqPaintDrawerBody();
   tqDrawerLoadSeries(true);
   tqDrawerLoadPrevSeries();
+  tqDrawerLoadPeakRam();
   // If the task isn't in the live caches (e.g. opened from task-stats), fetch full task data.
   // Always refresh detail so stop_reason / stop_summary land for terminal tasks.
   _fetchJson(
@@ -210,6 +238,13 @@ export function tqPaintDrawerBody() {
       ${depCard}
       ${prog}
       ${etaCard}
+      ${S.drawerPeakRam ? `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.peakRamRuns'))}${
+        S.drawerPeakRam.flags && S.drawerPeakRam.flags.length
+          ? ` <span class="anomaly-badge" title="${escHtml(i18n.t('drawer.peakRamAnomaly'))}" style="font-size:10px;color:#f59e0b">⚠</span>`
+          : ''
+      }</div><div class="tq-metric-row">${metricSparkSvg(S.drawerPeakRam.points, 160, 28)}<span class="tq-metric-val">${escHtml(
+        (() => { const last = S.drawerPeakRam.points[S.drawerPeakRam.points.length - 1]; return last ? Number(last[1]).toFixed(1) + ' GiB' : ''; })()
+      )}</span></div></div>` : ''}
       ${S.drawerSeries ? `<div class="tq-info-card wide"><div class="k" style="display:flex;align-items:center;gap:6px">${escHtml(i18n.t('drawer.metrics'))}<button type="button" class="cfg-btn" style="font-size:10px;padding:1px 6px" title="${escHtml(i18n.t('drawer.metricsHelpTitle'))}" data-click="${tqAct([['tqOpenGuide', 'web-ui', 'tq-metric']])}">?</button></div>${
         Object.entries(S.drawerSeries).map(([k, pts]) => {
           const num = v => (v == null ? '' : String(+Number(v).toPrecision(4)));
@@ -253,7 +288,7 @@ export async function tqDrawerLoadYaml() {
     if (!live() || S.drawerTask !== t) return;
     if (!r.ok) {
       pre.textContent = '';
-      if (err) { err.style.display = 'block'; err.textContent = 'Error ' + r.status; }
+      if (err) { err.style.display = 'block'; err.textContent = i18n.t('drawer.httpError', { status: r.status }); }
       return;
     }
     const mtime = r.headers.get('X-File-Mtime-Ns');
@@ -363,6 +398,42 @@ export function _whyNeedFreeLines(plan) {
     .map(([k, label, unit]) => i18n.t('drawer.whyNeedFree', {res: label, need: n(plan.need[k]) + ' ' + unit, free: n(plan.free[k]) + ' ' + unit}));
 }
 
+/** Build RAM-hint provenance lines from explain_ram_hint / why JSON (no HTTP reset endpoint yet). */
+export function _whyRamHintLines(hint, key) {
+  if (!hint) return [];
+  const lines = [
+    i18n.t('drawer.whyRamHint', {
+      gib: Number(hint.ram_gib).toFixed(1),
+      src: hint.source || '—',
+      key,
+    }),
+  ];
+  if (hint.declared_ram_gib != null && Number(hint.declared_ram_gib) > 0) {
+    lines.push(i18n.t('drawer.whyRamDeclared', {gib: Number(hint.declared_ram_gib).toFixed(1)}));
+  }
+  const peaks = (hint.own_peaks_gib || []).filter(v => Number(v) > 0).map(v => Number(v).toFixed(1));
+  if (peaks.length) lines.push(i18n.t('drawer.whyRamPeaks', {peaks: peaks.join(', ')}));
+  if (hint.dropped_outlier != null && Number(hint.dropped_outlier) > 0) {
+    lines.push(i18n.t('drawer.whyRamOutlier', {gib: Number(hint.dropped_outlier).toFixed(1)}));
+  }
+  return lines;
+}
+
+/** Measured CPU cores when why/plan already carries them (Wave 7 field; shown only if present). */
+export function _whyMeasuredCpuLine(info) {
+  const plan = info && info.plan;
+  const measured = info && (
+    info.measured_cpu_cores ?? info.cpu_measured ?? info.measured_cpu
+    ?? (plan && (plan.measured_cpu_cores ?? plan.cpu_measured ?? plan.measured_cpu))
+  );
+  if (measured == null || !Number.isFinite(Number(measured))) return '';
+  const declared = plan && plan.need && plan.need.cpu_cores != null ? Number(plan.need.cpu_cores) : null;
+  return i18n.t('drawer.whyMeasuredCpu', {
+    measured: Number(measured).toFixed(1),
+    declared: declared != null ? Number(declared).toFixed(1) : '—',
+  });
+}
+
 /** "Why not running?": the scheduler's last decision plus a dry-run verdict (GET /api/tasks/<p>/<t>/why). */
 export async function tqDrawerWhy() {
   const t = S.drawerTask;
@@ -371,11 +442,39 @@ export async function tqDrawerWhy() {
     const r = await fetch('/api/tasks/' + encodeURIComponent(t.project) + '/' + encodeURIComponent(t.task_id) + '/why');
     const info = await r.json();
     if (!r.ok || !info.ok) throw new Error(info.error || ('HTTP ' + r.status));
+    const key = t.project + '/' + t.task_id;
     const lines = (info.reasons || []).map(x => '• ' + x);
-    if (info.plan && !(info.reasons || []).some(x => String(x).startsWith('dry run'))) lines.push(i18n.t('drawer.whyDryRun') + ': ' + info.plan.verdict + (info.plan.reason ? ' — ' + info.plan.reason : ''));
+    if (info.plan && !(info.reasons || []).some(x => String(x).startsWith('dry run'))) {
+      lines.push(i18n.t('drawer.whyDryRun') + ': ' + info.plan.verdict + (info.plan.reason ? ' — ' + info.plan.reason : ''));
+    }
     lines.push(..._whyNeedFreeLines(info.plan).map(x => '  ' + x));
-    if (info.ram_hint) lines.push(i18n.t('drawer.whyRamHint', {gib: Number(info.ram_hint.ram_gib).toFixed(1), src: info.ram_hint.source, key: t.project + '/' + t.task_id}));
-    openAlert(lines.join('\n'), i18n.t('drawer.whyTitle') + ' ' + t.project + '/' + t.task_id);
+    const measured = _whyMeasuredCpuLine(info);
+    if (measured) lines.push(measured);
+    lines.push(..._whyRamHintLines(info.ram_hint, key));
+    const actions = [{ label: i18n.t('btn.ok'), primary: true }];
+    if (info.ram_hint) {
+      actions.unshift({
+        label: i18n.t('drawer.whyResetHint'),
+        onClick: async () => {
+          try {
+            const rr = await fetch(
+              '/api/tasks/' + encodeURIComponent(t.project) + '/' + encodeURIComponent(t.task_id) + '/hint-reset',
+              { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+            );
+            const jj = await rr.json().catch(() => ({}));
+            if (!rr.ok || !jj.ok) throw new Error(jj.error || ('HTTP ' + rr.status));
+            showToast(i18n.t('drawer.whyResetHintDone', {n: jj.cleared || 0}), 'ok');
+          } catch (e) {
+            showToast(String(e.message || e), 'err');
+          }
+        },
+      });
+    }
+    openModal({
+      title: i18n.t('drawer.whyTitle') + ' ' + key,
+      body: `<div style="white-space:pre-line">${escHtml(lines.join('\n'))}</div>`,
+      actions,
+    });
   } catch (e) {
     showToast(String(e.message || e), 'err');
   }

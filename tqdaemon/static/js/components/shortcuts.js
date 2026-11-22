@@ -116,7 +116,9 @@ export function tqHandleKey(e) {
     if (e.key === 'r') {
       if (!['failed','interrupted','stopped','suspended','cancelled','completed'].includes(t.status)) return;
       if (!window.confirm(i18n.t('confirm.retryTask', { task: t.task_id }))) return;
-      toastResult(_postJson(`/api/retry/${encodeURIComponent(t.project)}/${encodeURIComponent(t.task_id)}`),
+      // F-260: ownership qs + force confirm (postWithOwnership from taskactions / window).
+      const post = (typeof postWithOwnership === 'function') ? postWithOwnership : _postJson;
+      toastResult(post(`/api/retry/${encodeURIComponent(t.project)}/${encodeURIComponent(t.task_id)}`),
         i18n.t('toast.retried'), refresh);
     } else if (t.status === 'running' || t.status === 'queued') {
       if (!window.confirm(i18n.t('confirm.stopTask', { task: t.task_id }))) return;
@@ -124,7 +126,8 @@ export function tqHandleKey(e) {
         ? String(/** @type {any} */ (window).tqStopReasonDefault)
         : 'owner_request';
       const q = reason ? `?reason=${encodeURIComponent(reason)}` : '';
-      toastResult(_postJson(`/api/stop/${encodeURIComponent(t.project)}/${encodeURIComponent(t.task_id)}${q}`),
+      const post = (typeof postWithOwnership === 'function') ? postWithOwnership : _postJson;
+      toastResult(post(`/api/stop/${encodeURIComponent(t.project)}/${encodeURIComponent(t.task_id)}${q}`),
         i18n.t('toast.stopped'), refresh);
     }
   }

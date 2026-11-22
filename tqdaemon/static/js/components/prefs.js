@@ -137,8 +137,13 @@ export function tqSyncTokenPrefs() {
 export function tqSetApiToken(el) {
   const v = (el && el.value || '').trim();
   try {
-    if (v) localStorage.setItem('tq_token', v);
-    else localStorage.removeItem('tq_token');
+    if (v) {
+      localStorage.setItem('tq_token', v);
+      try { sessionStorage.setItem('tq_token', v); } catch (_) {}
+    } else {
+      localStorage.removeItem('tq_token');
+      try { sessionStorage.removeItem('tq_token'); } catch (_) {}
+    }
   } catch (e) {}
   if (typeof showToast === 'function') showToast(v ? i18n.t('prefs.tokenSaved') : i18n.t('prefs.tokenCleared'), 'ok');
 }

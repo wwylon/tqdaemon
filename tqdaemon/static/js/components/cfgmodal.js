@@ -50,7 +50,7 @@ async function _getJson(url) {
   }
 }
 
-/** Open Settings; ``node`` (e.g. "project:med_xray") selects that node on the Limits tab. */
+/** Open Settings; ``node`` (e.g. "project:imaging-b") selects that node on the Limits tab. */
 export async function openCfg(node) {
   _reset();
   const [schema, tree] = await Promise.all([_getJson('/api/config/schema'), _getJson('/api/limits/tree')]);
@@ -378,12 +378,23 @@ export function tqLimDelSet(id) {
 
 export function _postJson(url, body) { return _sendJson('POST', url, body); }
 
-/** Poll GET /api/jobs/<id> until the background job finishes; resolves to its result, throws on error. */
+/** Poll GET /api/jobs/<id> until the background job finishes; resolves to its result, throws on error.
+ * Shows a short-lived progress toast while the job is running (archive / bulk retry). */
 export async function _pollJob(id, delayMs = 1500) {
+  const toast = (m, k, ms) => (typeof window !== 'undefined' && typeof window.showToast === 'function'
+    ? window.showToast(m, k, ms) : showToast(m, k, ms));
+  const tr = (k, a) => (globalThis.i18n ? globalThis.i18n.t(k, a) : k);
+  toast(tr('archive.running', { id }), 'info', 2500);
   for (let i = 0; i < 2400; i++) {
     const j = await _sendJson('GET', '/api/jobs/' + encodeURIComponent(id));
     if (j.state === 'done') return j.result || {};
-    if (j.state === 'error') throw new Error(j.error || 'job failed');
+    if (j.state === 'error') throw new Error(j.error || t('archive.jobFailed'));
+    const p = j.progress;
+    if (p && p.total != null) {
+      toast(tr('archive.progress', { id, done: p.done || 0, total: p.total }), 'info', 2000);
+    } else if (i > 0 && i % 4 === 0) {
+      toast(tr('archive.running', { id }), 'info', 2000);
+    }
     if (delayMs > 0) await new Promise(res => setTimeout(res, delayMs));
   }
   throw new Error('job still running: ' + id);
@@ -436,6 +447,6 @@ export async function _sendJson(method, url, body) {
   let data = {};
   try { data = await r.json(); } catch (e) {}
   if (!r.ok) throw new Error(data.error || (r.status + ' ' + url));
-  if (data.ok === false) throw new Error(data.error || 'request failed');
+  if (data.ok === false) throw new Error(data.error || t('common.requestFailed'));
   return data;
 }

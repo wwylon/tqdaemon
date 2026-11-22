@@ -489,7 +489,7 @@ def _global_task_cap(cfg: dict[str, Any]) -> int:
     return min(caps) if caps else 0
 
 
-def forecast_timeline(
+def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing forecast)
     conn: sqlite3.Connection,
     *,
     hours: int = 24,

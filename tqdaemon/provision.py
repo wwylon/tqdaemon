@@ -356,8 +356,6 @@ def gc_orphan_packages(home: Path, db_path: Path) -> int:
     Returns the number of files deleted.  Safe to call without holding any lock;
     only removes files whose patch_hash is absent from all non-terminal run rows.
     """
-    import sqlite3 as _sqlite3
-
     packages_root = home / "packages"
     if not packages_root.is_dir():
         return 0
@@ -366,14 +364,15 @@ def gc_orphan_packages(home: Path, db_path: Path) -> int:
     # We check package_hash column — overlay files are named <patch_hash>.tar.gz inside
     # home/packages/<project>/.  We join on code_package JSON to get the actual patch_hash.
     try:
-        conn = _sqlite3.connect(str(db_path), timeout=5.0)
-        conn.row_factory = _sqlite3.Row
+        from tqdaemon.db import open_ro
+
+        conn = open_ro(db_path, timeout=5.0)
         rows = conn.execute(
             "SELECT code_package FROM runs WHERE status IN ('running','queued','suspended')"
             " AND code_package IS NOT NULL"
         ).fetchall()
         conn.close()
-    except _sqlite3.Error:
+    except Exception:  # noqa: BLE001 - orphan GC must not fail the claim path
         return 0
 
     live_patch_hashes: set[str] = set()

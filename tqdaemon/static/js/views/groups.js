@@ -91,7 +91,7 @@ export async function groupRetry(btn, name, includeCompleted, project) {
       q.delete('dry_run');
       if (!pre.ok) { openAlert(pre.error || i18n.t('groups.restartRefused')); return; }
       if (!pre.would_retry) { openAlert(i18n.t('alert.retriedTasks', {n: 0})); return; }
-      const label = `${name || '(ungrouped)'}${project ? ` (project ${project})` : ''}`;
+      const label = `${name || i18n.t('groups.ungrouped')}${project ? ` ${i18n.t('groups.projectSuffix', { project })}` : ''}`;
       const go = await new Promise(resolve => openConfirm(
         i18n.t('groups.restartConfirm', {n: pre.would_retry, label, completed: pre.completed_included}),
         () => resolve(true),

@@ -269,7 +269,7 @@ export function _resourceModalBodyHtml(t) {
   const pct = t.progress_pct;
   if (elapsed != null) {
     const etaRem = _etaRemainingSec(t, elapsed, pct);
-    const etaPart = etaRem != null ? ` · ETA ${dur(etaRem)}` : '';
+    const etaPart = etaRem != null ? ` · ${i18n.t('task.etaDur', { dur: dur(etaRem) })}` : '';
     html += `<div style="margin-top:8px;font-size:11px;color:var(--muted)">${i18n.t('modal.elapsed')} ${dur(elapsed)}${etaPart}${pct != null ? ` · ${pct.toFixed(0)}%` : ''}</div>`;
   }
   if (isLive) html += `<div style="margin-top:4px;color:var(--muted);font-size:11px">${i18n.t('modal.autoUpdates')}</div>`;

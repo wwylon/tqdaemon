@@ -17,7 +17,7 @@ from typing import Any
 
 from tqdaemon.jsonutil import json_list
 
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 
 # Wave D6: keep-set for prune is _CORE_CONFIG_KEYS ∪ VALID_CONFIG_KEYS.
 # New tunables MUST be registered in tqdaemon.config.VALID_CONFIG_KEYS (and
@@ -335,6 +335,31 @@ CREATE TABLE IF NOT EXISTS project_aliases (
     created_at TEXT NOT NULL
 );
 
+-- Project messaging (schema 38): every message tqdaemon sends to a project; the `ui` / `mcp` channels read it.
+CREATE TABLE IF NOT EXISTS messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          TEXT NOT NULL,
+    last_ts     TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    severity    TEXT NOT NULL,
+    project     TEXT NOT NULL,
+    task_id     TEXT,
+    run_id      INTEGER,
+    title       TEXT NOT NULL,
+    summary     TEXT NOT NULL DEFAULT '',
+    body        TEXT NOT NULL DEFAULT '',
+    refs        TEXT NOT NULL DEFAULT '[]',
+    dedupe_key  TEXT NOT NULL,
+    count       INTEGER NOT NULL DEFAULT 1,
+    needs_reply INTEGER NOT NULL DEFAULT 0,
+    channels    TEXT NOT NULL DEFAULT '[]',
+    deliveries  TEXT NOT NULL DEFAULT '{}',
+    data        TEXT NOT NULL DEFAULT '{}',
+    acked_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_dedupe ON messages(project, dedupe_key, id DESC);
+
 -- T-208: ad-hoc GPU leases (interactive GPU work admitted by the scheduler).
 CREATE TABLE IF NOT EXISTS gpu_leases (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -585,6 +610,29 @@ def _ensure_col(conn: sqlite3.Connection, existing: Any, table: str, name: str, 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")  # noqa: S608 - fixed identifiers
 
 
+def _migrate_workers_columns(conn: sqlite3.Connection) -> None:
+    """Schema step: ensure workers table has fencing / load / trust columns (D3)."""
+    cursor = conn.execute("PRAGMA table_info(workers)")
+    worker_columns = [row["name"] for row in cursor.fetchall()]
+    if not worker_columns:
+        return
+    for name, definition in (
+        ("projects", "TEXT NOT NULL DEFAULT '[]'"),
+        ("gpus_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("version", "TEXT"),
+        ("schema_version", "INTEGER"),
+        ("registered_ip", "TEXT"),  # F-007
+        ("load_json", "TEXT NOT NULL DEFAULT '{}'"),  # R-008
+        ("session_id", "TEXT"),  # R-005
+        ("worker_epoch", "INTEGER NOT NULL DEFAULT 0"),
+        ("credential_hash", "TEXT"),  # C1
+        ("trust", "TEXT NOT NULL DEFAULT 'trusted'"),  # C2
+        ("instance_id", "TEXT"),  # C3
+    ):
+        if name not in worker_columns:
+            conn.execute(f"ALTER TABLE workers ADD COLUMN {name} {definition}")  # noqa: S608 - fixed identifiers
+
+
 def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
     """Open the queue DB.
 
@@ -667,6 +715,9 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         _ensure_col(conn, task_columns, "tasks", "artifacts_required", "INTEGER NOT NULL DEFAULT 0")
         _ensure_col(conn, task_columns, "tasks", "on_complete", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_col(conn, task_columns, "tasks", "on_fail", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_col(
+            conn, task_columns, "tasks", "notify", "TEXT NOT NULL DEFAULT '[]'"
+        )  # per-task message subscriptions
         _ensure_col(conn, task_columns, "tasks", "transfer", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_col(conn, task_columns, "tasks", "requires_services", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_col(conn, task_columns, "tasks", "overridable_args", "TEXT NOT NULL DEFAULT '[]'")
@@ -752,36 +803,7 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
 
         # resource_history already created in _SCHEMA above (W5.6: removed duplicate block)
 
-        cursor = conn.execute("PRAGMA table_info(workers)")
-        worker_columns = [row["name"] for row in cursor.fetchall()]
-        if "projects" not in worker_columns and len(worker_columns) > 0:
-            conn.execute("ALTER TABLE workers ADD COLUMN projects TEXT NOT NULL DEFAULT '[]'")
-        if "gpus_json" not in worker_columns and len(worker_columns) > 0:
-            conn.execute("ALTER TABLE workers ADD COLUMN gpus_json TEXT NOT NULL DEFAULT '[]'")
-        if "version" not in worker_columns and len(worker_columns) > 0:
-            conn.execute("ALTER TABLE workers ADD COLUMN version TEXT")
-        if "schema_version" not in worker_columns and len(worker_columns) > 0:
-            conn.execute("ALTER TABLE workers ADD COLUMN schema_version INTEGER")
-        if "registered_ip" not in worker_columns and len(worker_columns) > 0:
-            # F-007: track registration IP to detect worker impersonation
-            conn.execute("ALTER TABLE workers ADD COLUMN registered_ip TEXT")
-        if "load_json" not in worker_columns and len(worker_columns) > 0:
-            # R-008: last heartbeat live-load snapshot (RAM/VRAM/CPU used)
-            conn.execute("ALTER TABLE workers ADD COLUMN load_json TEXT NOT NULL DEFAULT '{}'")
-        if "session_id" not in worker_columns and len(worker_columns) > 0:
-            # R-005: per-agent-start session fencing
-            conn.execute("ALTER TABLE workers ADD COLUMN session_id TEXT")
-        if "worker_epoch" not in worker_columns and len(worker_columns) > 0:
-            conn.execute("ALTER TABLE workers ADD COLUMN worker_epoch INTEGER NOT NULL DEFAULT 0")
-        if "credential_hash" not in worker_columns and len(worker_columns) > 0:
-            # C1: per-worker credential hash (sha256 of worker_token)
-            conn.execute("ALTER TABLE workers ADD COLUMN credential_hash TEXT")
-        if "trust" not in worker_columns and len(worker_columns) > 0:
-            # C2: worker trust tier
-            conn.execute("ALTER TABLE workers ADD COLUMN trust TEXT NOT NULL DEFAULT 'trusted'")
-        if "instance_id" not in worker_columns and len(worker_columns) > 0:
-            # C3: worker instance fencing
-            conn.execute("ALTER TABLE workers ADD COLUMN instance_id TEXT")
+        _migrate_workers_columns(conn)
 
         # A1: Migrate requires_paths from absolute to relative (normalize separators)
         try:

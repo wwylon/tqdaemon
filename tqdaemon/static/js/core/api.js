@@ -11,6 +11,7 @@
     const urlTok = sp.get('tq_token');
     if (urlTok) {
       localStorage.setItem('tq_token', urlTok);
+      try { sessionStorage.setItem('tq_token', urlTok); } catch (_) {}
       sp.delete('tq_token');
       const qs = sp.toString();
       history.replaceState(history.state, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
@@ -20,7 +21,8 @@
   window.fetch = function (input, init) {
     init = init || {};
     const headers = new Headers(init.headers || {});
-    const t = localStorage.getItem('tq_token');
+    let t = null;
+    try { t = localStorage.getItem('tq_token') || sessionStorage.getItem('tq_token'); } catch (_) {}
     if (t && !headers.has('Authorization')) {
       headers.set('Authorization', 'Bearer ' + t);
     }
@@ -57,7 +59,8 @@ export function openStream(path, handlers = {}) {
   };
   const connect = async () => {
     if (h._closed) return;
-    const tok = localStorage.getItem('tq_token');
+    let tok = null;
+    try { tok = localStorage.getItem('tq_token') || sessionStorage.getItem('tq_token'); } catch (_) {}
     let qs = '';
     if (tok) {
       try {

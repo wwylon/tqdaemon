@@ -32,6 +32,7 @@ def archive_tasks(
     now: str | None = None,
     max_completed_runs: int | None = None,
     task_glob: str | None = None,
+    on_progress: Any | None = None,
 ) -> dict[str, Any]:
     """Archive tasks in ``statuses`` that finished more than ``older_than_days`` ago.
 
@@ -75,7 +76,13 @@ def archive_tasks(
             _move_yaml(src_, proj_obj)
         pending.clear()
 
-    for row in rows:
+    total = len(rows)
+    for i, row in enumerate(rows):
+        if on_progress is not None:
+            try:
+                on_progress({"done": i, "total": total, "message": f"{row['project']}/{row['task_id']}"})
+            except Exception:  # noqa: BLE001, S110 - progress callbacks must not abort archive
+                pass
         proj, tid = row["project"], row["task_id"]
         src = row["yaml_source"] if has_col(row, "yaml_source") else None
         if not _movable(src):

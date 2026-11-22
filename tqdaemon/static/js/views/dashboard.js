@@ -39,7 +39,7 @@ export async function renderDashboard() {
     <div class="gauge" data-gauge="queued">
       <div class="gauge-label">${i18n.t('gauge.queued')}</div>
       <div class="gauge-val" data-g="val">${S.status.queued_count||0}</div>
-      <div class="gauge-sub" data-g="sub">${(S.status.running||[]).length} running</div>
+      <div class="gauge-sub" data-g="sub">${i18n.t('status.nRunning', {n: (S.status.running||[]).length})}</div>
       <div class="gauge-bar"><div class="gauge-bar-fill bar-cpu" style="width:0%"></div></div>
       <svg class="spark" data-spark="queued running" viewBox="0 0 100 48" preserveAspectRatio="none" aria-hidden="true"></svg>
       <div class="spark-range" data-spark-cap="queued running"></div>

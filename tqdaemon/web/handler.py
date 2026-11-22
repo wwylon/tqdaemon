@@ -39,6 +39,7 @@ from .deps import (
     urlparse,
 )
 from .routes_leases import LeaseRoutes
+from .routes_messages import MessageRoutes
 from .routes_read import ReadRoutes
 from .routes_transfer import TransferRoutes
 from .routes_worker import WorkerRoutes
@@ -128,6 +129,7 @@ class Handler(
     WorkerRoutes,
     TransferRoutes,
     LeaseRoutes,
+    MessageRoutes,
     SSEMixin,
     BaseHTTPRequestHandler,
 ):
@@ -719,7 +721,6 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
     "/sw.js": lambda h: h._serve_service_worker(),
     "/manifest.webmanifest": lambda h: h._serve_file(_STATIC / "manifest.webmanifest", "application/manifest+json"),
     "/static/app.css": lambda h: h._serve_file(_STATIC / "app.css", "text/css"),
-    "/static/app.js": lambda h: h._serve_file(_STATIC / "app.js", "application/javascript"),
     "/static/i18n.js": lambda h: h._serve_file(_STATIC / "i18n.js", "application/javascript"),
     "/static/theme-boot.js": lambda h: h._serve_file(_STATIC / "theme-boot.js", "application/javascript"),
     "/static/error_labels.json": lambda h: h._serve_file(_STATIC / "error_labels.json", "application/json"),
@@ -747,6 +748,9 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/attention": lambda h: h._json(h._get_attention()),
     "/api/capacity": lambda h: h._json(build_capacity(h._rconn(), get_config(h._rconn()))),
     "/api/leases": lambda h: h._get_leases(),
+    "/api/messages": lambda h: h._get_messages(),
+    "/api/messages/config": lambda h: h._get_messages_config(),
+    "/api/messages.atom": lambda h: h._get_messages_atom(),
     "/api/plan": lambda h: h._json(h._get_plan()),
     "/api/report": lambda h: h._json(h._get_report()),
     "/api/hygiene": lambda h: h._json(h._get_hygiene()),
@@ -938,6 +942,7 @@ _POST_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/sse-ticket": lambda h: h._post_sse_ticket(),
     "/api/yield-master": lambda h: h._post_yield_master(),
     "/api/leases": lambda h: h._post_lease(),
+    "/api/message-subscriptions": lambda h: h._post_message_subscription(),
 }
 
 
@@ -945,6 +950,7 @@ _POST_EXACT: dict[str, Callable[[Any], None]] = {
 # First match wins, so specific routes come first (e.g. /api/project/freeze/ before /api/project/<p>/set).
 _POST_PREFIX: list[tuple[str, str, Callable[..., None]]] = [
     ("/api/leases/", "/release", lambda h, m, p, q: h._post_lease_release(m)),
+    ("/api/messages/", "/ack", lambda h, m, p, q: h._post_message_ack(m)),
     ("/api/groups/", "/stop", lambda h, m, p, q: h._bulk(lambda: h._group_stop(unquote(m), q))),
     ("/api/groups/", "/retry", lambda h, m, p, q: h._bulk(lambda: h._group_retry(unquote(m), q))),
     ("/api/suites/", "/retry", lambda h, m, p, q: h._bulk(lambda: h._suite_retry(unquote(m), q))),
@@ -976,6 +982,8 @@ _POST_PREFIX: list[tuple[str, str, Callable[..., None]]] = [
     ("/api/tasks/bulk", "", lambda h, m, p, q: h.send_error(404) if m else h._post_tasks_bulk(q)),
     ("/api/tasks/retry-batch", "", lambda h, m, p, q: h.send_error(404) if m else h._task_retry_batch()),
     ("/api/tasks/", "/retry", lambda h, m, p, q: h._post_task_pair(m, h._task_retry)),
+    ("/api/tasks/", "/claim", lambda h, m, p, q: h._post_task_pair(m, h._task_claim)),
+    ("/api/tasks/", "/hint-reset", lambda h, m, p, q: h._post_task_pair(m, h._task_hint_reset)),
     ("/api/tasks/", "/patch", lambda h, m, p, q: h._post_task_pair(m, h._task_patch)),
     ("/api/tasks/", "/priority", lambda h, m, p, q: h._post_task_pair(m, h._task_set_priority)),
     ("/api/project/freeze/", "", lambda h, m, p, q: h._post_project_flag(m, "frozen", True)),

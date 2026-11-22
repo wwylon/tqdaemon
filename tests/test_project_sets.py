@@ -51,7 +51,7 @@ def test_is_under_and_subtree(tmp_path: Path) -> None:
     _write_registry(
         tmp_path,
         {
-            "pokerbot": {"root": str(tmp_path / "pokerbot"), "set": "games/card"},
+            "cardgame": {"root": str(tmp_path / "cardgame"), "set": "games/card"},
             "whist": {"root": str(tmp_path / "whist"), "set": "games/card"},
             "board": {"root": str(tmp_path / "board"), "set": "games/board"},
             "sono": {"root": str(tmp_path / "sono"), "set": "med/imaging"},
@@ -59,23 +59,23 @@ def test_is_under_and_subtree(tmp_path: Path) -> None:
         },
     )
     projects = load_projects(tmp_path)
-    assert projects["pokerbot"].set_path == "games/card"
+    assert projects["cardgame"].set_path == "games/card"
     assert projects["lone"].set_path is None
-    assert projects_in_subtree(projects, "games") == ["board", "pokerbot", "whist"]
-    assert projects_in_subtree(projects, "games/card") == ["pokerbot", "whist"]
+    assert projects_in_subtree(projects, "games") == ["board", "cardgame", "whist"]
+    assert projects_in_subtree(projects, "games/card") == ["cardgame", "whist"]
     tree = build_tree(projects)
     root_names = [c["path"] for c in tree["children"]]
     assert root_names == ["games", "med"]
     flat = flat_nodes(projects)
     assert flat["games"]["subtree_count"] == 3
-    assert flat["games/card"]["direct_projects"] == ["pokerbot", "whist"]
+    assert flat["games/card"]["direct_projects"] == ["cardgame", "whist"]
 
 
 def test_set_project_set_and_rename_prefix(tmp_path: Path) -> None:
     _write_registry(
         tmp_path,
         {
-            "pokerbot": {"root": str(tmp_path / "a"), "set": "games/card"},
+            "cardgame": {"root": str(tmp_path / "a"), "set": "games/card"},
             "whist": {"root": str(tmp_path / "b"), "set": "games/card"},
             "board": {"root": str(tmp_path / "c"), "set": "games/board"},
         },
@@ -86,9 +86,9 @@ def test_set_project_set_and_rename_prefix(tmp_path: Path) -> None:
     assert projects["board"].set_path == "games/table"
 
     affected = rename_set_prefix(tmp_path, "games/card", "games/poker")
-    assert affected == ["pokerbot", "whist"]
+    assert affected == ["cardgame", "whist"]
     projects = load_projects(tmp_path)
-    assert projects["pokerbot"].set_path == "games/poker"
+    assert projects["cardgame"].set_path == "games/poker"
     assert projects["whist"].set_path == "games/poker"
 
     set_project_set(tmp_path, "board", None)
@@ -99,14 +99,14 @@ def test_resolve_set_scope(tmp_path: Path) -> None:
     _write_registry(
         tmp_path,
         {
-            "pokerbot": {"root": str(tmp_path / "a"), "set": "games/card"},
+            "cardgame": {"root": str(tmp_path / "a"), "set": "games/card"},
             "sono": {"root": str(tmp_path / "b"), "set": "med"},
             "lone": {"root": str(tmp_path / "c")},
         },
     )
     projects = load_projects(tmp_path)
     proj, plist, err = resolve_set_scope(projects, set_q="games", project_q=None)
-    assert err is None and proj is None and plist == ["pokerbot"]
+    assert err is None and proj is None and plist == ["cardgame"]
     proj, plist, err = resolve_set_scope(projects, set_q="games", project_q="sono")
     assert err and proj is None
     proj, plist, err = resolve_set_scope(projects, set_q=UNSET_SENTINEL, project_q=None)
@@ -124,13 +124,13 @@ def test_api_project_sets_and_bulk(tmp_path: Path) -> None:
     _write_registry(
         tmp_path,
         {
-            "pokerbot": {"root": str(root_a), "set": "games/card"},
+            "cardgame": {"root": str(root_a), "set": "games/card"},
             "whist": {"root": str(root_b), "set": "games/card"},
         },
     )
     projects = {
-        "pokerbot": Project(
-            name="pokerbot",
+        "cardgame": Project(
+            name="cardgame",
             root=root_a,
             queue_dir=root_a / "experiments" / "operator_queue",
             set_path="games/card",
@@ -143,7 +143,7 @@ def test_api_project_sets_and_bulk(tmp_path: Path) -> None:
         ),
     }
     HandlerClass, db, home = make_handler_env(tmp_path, projects=projects)
-    seed_queued_task(db, project="pokerbot", task_id="t1", dispatch="local")
+    seed_queued_task(db, project="cardgame", task_id="t1", dispatch="local")
     seed_queued_task(db, project="whist", task_id="t1", dispatch="local")
     db.commit()
 
@@ -155,9 +155,9 @@ def test_api_project_sets_and_bulk(tmp_path: Path) -> None:
     status, data = http_request(HandlerClass, "POST", "/api/project-set/freeze", {"set": "games"})
     assert status == 200
     assert data["ok"] is True
-    assert set(data["projects"]) == {"pokerbot", "whist"}
+    assert set(data["projects"]) == {"cardgame", "whist"}
 
-    assert is_project_frozen(db, "pokerbot")
+    assert is_project_frozen(db, "cardgame")
     assert is_project_frozen(db, "whist")
 
     status, q = http_request(HandlerClass, "GET", "/api/queue?set=games")
@@ -174,11 +174,11 @@ def test_cli_set_assign_tree_rename(tmp_path: Path, capsys) -> None:
 
     root = tmp_path / "p"
     root.mkdir()
-    _write_registry(tmp_path, {"pokerbot": {"root": str(root)}})
-    assert cmd_set(tmp_path, ["assign", "pokerbot", "games/card"]) == 0
-    assert load_projects(tmp_path)["pokerbot"].set_path == "games/card"
+    _write_registry(tmp_path, {"cardgame": {"root": str(root)}})
+    assert cmd_set(tmp_path, ["assign", "cardgame", "games/card"]) == 0
+    assert load_projects(tmp_path)["cardgame"].set_path == "games/card"
     assert cmd_set(tmp_path, ["tree"]) == 0
     out = capsys.readouterr().out
     assert "games/card" in out
     assert cmd_set(tmp_path, ["rename", "games", "play"]) == 0
-    assert load_projects(tmp_path)["pokerbot"].set_path == "play/card"
+    assert load_projects(tmp_path)["cardgame"].set_path == "play/card"

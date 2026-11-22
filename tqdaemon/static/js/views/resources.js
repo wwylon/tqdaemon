@@ -129,7 +129,7 @@ export function renderResourceBars(cap, hw) {
       <label style="font-size:12px;color:var(--text2);min-width:130px;margin-left:10px">${i18n.t('resources.maxRunningTasks')}</label>
       <input type="number" id="res-max-tasks" value="${cfg.max_running_tasks||0}" min="0" max="256"
         style="width:70px;background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:3px 6px;border-radius:5px;font-size:12px">
-      <button class="action-btn green" style="padding:4px 12px" data-click="${tqAct([['saveResLimits']])}">Save</button>
+      <button class="action-btn green" style="padding:4px 12px" data-click="${tqAct([['saveResLimits']])}">${i18n.t('btn.save')}</button>
     </div>
   </div>`;
 
@@ -238,7 +238,7 @@ export function renderHardware(hw) {
     for (let i = 0; i < hw.cpu_per_core_pct.length; i++) {
       const p = hw.cpu_per_core_pct[i];
       const bg = p > 90 ? 'var(--fail)' : p > 70 ? 'var(--warn)' : p > 40 ? 'var(--accent)' : 'var(--bg3)';
-      html += `<div title="Core ${i}: ${p}%" style="width:18px;height:18px;border-radius:3px;background:${bg};font-size:8px;color:#fff;display:flex;align-items:center;justify-content:center;opacity:0.9">${p>9?Math.round(p):'·'}</div>`;
+      html += `<div title="${i18n.t('res.core', { n: i })}: ${p}%" style="width:18px;height:18px;border-radius:3px;background:${bg};font-size:8px;color:#fff;display:flex;align-items:center;justify-content:center;opacity:0.9">${p>9?Math.round(p):'·'}</div>`;
     }
     html += '</div>';
   }

@@ -22,7 +22,7 @@ export function _populateProjectSelect(projects) {
   _syncProjSelect();
 }
 
-/** Header picker: project-set tree as indented `set:<path>` options (all > bots > bridge2 …). */
+/** Header picker: project-set tree as indented `set:<path>` options (all > bots > bot-b …). */
 function _setOptionsHtml() {
   const flat = (S.projectSets && S.projectSets.flat) || {};
   const paths = Object.keys(flat).sort();

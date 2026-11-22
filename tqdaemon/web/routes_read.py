@@ -1413,9 +1413,14 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         total = count_runs_for_task(conn, project, task_id)
         rows = get_runs_for_task(conn, project, task_id, limit=limit, offset=offset)
         # F-116: project via _history_row_dict — never serialize finalize_token / log_path.
+        # Annotate anomalies so the task drawer can flag peak-RAM outliers on its sparkline.
+        from tqdaemon.operator_features import annotate_run_anomalies
+
+        run_dicts = [_history_row_dict(r) for r in rows]
+        annotate_run_anomalies(conn, run_dicts)
         self._json(
             {
-                "runs": [_history_row_dict(r) for r in rows],
+                "runs": run_dicts,
                 "total": total,
                 "limit": limit,
                 "offset": offset,

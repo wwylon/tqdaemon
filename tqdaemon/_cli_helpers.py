@@ -166,14 +166,15 @@ def warn_enabled_terminal_summary(
     )
 
 
-def _check_ownership_or_print(row, key: str, *, force: bool) -> str | None:
+def _check_ownership_or_print(row, key: str, *, force: bool, conn=None) -> str | None:
     """Check task ownership; print error or force-override notice.
 
     Returns an error string if the caller should abort (return 1), else None.
+    When ``force`` wins and ``conn`` is provided, transfers attribution (F-261).
     """
     import os
 
-    from tqdaemon.db import check_ownership
+    from tqdaemon.db import check_ownership, transfer_ownership_after_force
 
     operator = os.environ.get("TQ_OPERATOR")
     started_by = row["started_by"] if row and has_col(row, "started_by") else None
@@ -181,8 +182,17 @@ def _check_ownership_or_print(row, key: str, *, force: bool) -> str | None:
     if err:
         print(f"Error: {key} {err}")
         return err
-    if force and started_by and started_by != operator:
-        print(f"[force] overriding ownership: {key} started_by='{started_by}', you are '{operator}'")
+    if force and started_by and started_by != (operator or ""):
+        note = "transfer-deferred"
+        if conn is not None:
+            try:
+                proj, _, tid = key.partition("/")
+                note = transfer_ownership_after_force(conn, proj, tid, operator)
+            except Exception:  # noqa: BLE001 - ownership transfer must not abort the mutation
+                note = "transfer-failed"
+        print(
+            f"[force] overriding ownership: {key} started_by='{started_by}', you are '{operator or '(unset)'}' ({note})"
+        )
     return None
 
 

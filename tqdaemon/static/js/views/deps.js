@@ -300,7 +300,7 @@ export function renderDag(data) {
     : null);
   if (capNote) {
     capNote.textContent = data.truncated
-      ? `Showing ${nodes.length} of ${data.total_nodes} tasks — pick a project, suite or focus task to see the rest.`
+      ? i18n.t('deps.truncatedNote', { shown: nodes.length, total: data.total_nodes })
       : '';
   }
 

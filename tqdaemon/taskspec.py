@@ -49,6 +49,7 @@ _KNOWN_YAML_KEYS = frozenset(
         "artifacts_required",
         "on_complete",
         "on_fail",
+        "notify",
         "transfer",
         "requires_services",
         "overridable_args",
@@ -310,6 +311,33 @@ def _parse_dependency_policy(raw: dict, path: Path) -> tuple[str, tuple, str]:
     return on_dep_failure, negative_exit_codes, on_dep_negative
 
 
+def _parse_notify(raw: dict, path: Path) -> tuple[dict, ...] | None:
+    """Per-task message subscriptions: ``notify: false`` (None) or a list of ``{channel, mask, min_severity}``."""
+    value = raw.get("notify")
+    if value is None:
+        return ()
+    if value is False:
+        return None
+    if not isinstance(value, list):
+        raise ValueError(f"{path.name}: notify must be a list of {{channel, mask}} or false")
+    from tqdaemon.messages import SEVERITIES
+
+    out: list[dict] = []
+    for item in value:
+        if not isinstance(item, dict) or not str(item.get("channel") or "").strip():
+            raise ValueError(f"{path.name}: each notify entry needs a 'channel'")
+        mask = item.get("mask", [])
+        if isinstance(mask, str):
+            mask = [mask]
+        if not isinstance(mask, list):
+            raise ValueError(f"{path.name}: notify mask must be a list")
+        sev = str(item.get("min_severity") or "info")
+        if sev not in SEVERITIES:
+            raise ValueError(f"{path.name}: notify min_severity must be one of {SEVERITIES}")
+        out.append({"channel": str(item["channel"]).strip(), "mask": [str(m) for m in mask], "min_severity": sev})
+    return tuple(out)
+
+
 def _parse_class_and_trust(raw: dict, path: Path, execution_semantics: str) -> tuple[str, str]:
     """(task_class, min_trust) with the scavenger/at_most_once conflict check."""
     # T-204: scheduling class
@@ -474,6 +502,7 @@ def _parse_raw_task_dict(
         artifacts_required=bool(raw.get("artifacts_required", False)),
         on_complete=tuple(str(t) for t in (raw.get("on_complete") or [])),
         on_fail=tuple(str(t) for t in (raw.get("on_fail") or [])),
+        notify=_parse_notify(raw, path),
         transfer=tuple(dict(e) for e in (raw.get("transfer") or [])),
         requires_services=tuple(_expand_service(s) for s in (raw.get("requires_services") or [])),
         overridable_args=tuple(str(a) for a in (raw.get("overridable_args") or [])),

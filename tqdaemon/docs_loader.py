@@ -45,6 +45,7 @@ UI_TABS = (
     "timeline",
     "schedule",
     "alerts",
+    "messages",
     "audit",
     "api",
     "docs",

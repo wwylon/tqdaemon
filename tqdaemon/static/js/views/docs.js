@@ -99,7 +99,7 @@ export async function openHelp() {
   m.className = 'tq-help-overlay';
   m.dataset.helpTab = tab;
   m.onclick = (e) => { if (e.target === m) closeHelp(); };
-  m.innerHTML = `<div class="tq-help-panel" role="dialog" aria-label="Help">
+  m.innerHTML = `<div class="tq-help-panel" role="dialog" aria-label="${escHtml(i18n.t('help.title'))}">
     <div class="tq-help-header">
       <strong>${i18n.t('help.title')}</strong>
       <button class="cfg-btn" data-click="${tqAct([['closeHelp']])}">✕</button>

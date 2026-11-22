@@ -63,7 +63,7 @@ r.read = {
   alias: g._readUiUrl('?tab=audit'), badTab: g._readUiUrl('?page=nope'), emptyQ: g._readUiUrl('?q='),
   docs: g._readUiUrl('?page=docs&doc=d&section=s'),
   set: g._readUiUrl('?set=games%2Fcard'),
-  projects: g._readUiUrl('?projects=pokerbot,whist'),
+  projects: g._readUiUrl('?projects=cardgame,whist'),
 };
 const tabs = g.UI_TABS;
 r.tabs = tabs.length;
@@ -99,8 +99,8 @@ console.log('RESULT:' + JSON.stringify(r));
     assert out["read"]["emptyQ"] == {"q": ""}
     assert out["read"]["docs"] == {"tab": "docs", "doc": "d", "section": "s"}
     assert out["read"]["set"] == {"set": "games/card"}
-    assert out["read"]["projects"] == {"projects": ["pokerbot", "whist"]}
-    assert out["tabs"] == 15 and out["missingNav"] == [] and out["missingPage"] == []
+    assert out["read"]["projects"] == {"projects": ["cardgame", "whist"]}
+    assert out["tabs"] == 16 and out["missingNav"] == [] and out["missingPage"] == []
     assert out["hasDocsJump"] == "function"
     assert out["pop"] == {
         "page": "alerts",

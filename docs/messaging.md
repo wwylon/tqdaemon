@@ -1,0 +1,148 @@
+# Project messages
+
+tqdaemon can tell a project things: a task failed, a RAM hint looks wrong, a YAML key is ignored, the project was renamed.
+**Each project decides what it receives and where it goes.** Nothing needs an inbox: the same message can land in a folder, a
+webhook, an MCP agent session, the web UI or a script. With no configuration at all you get today's behaviour
+(`notify.jsonl`, the UI bell) plus the messages in the web/MCP channels.
+
+- **Message** — one thing tqdaemon says, with a `kind`, a severity (`info` / `warn` / `action`), a title, a short summary and a markdown body.
+- **Channel** — a named destination: a folder of files (`dir`, e.g. an inbox), a `webhook`, a `jsonl` file, `mcp`, `ui`, or an operator-defined `command`.
+- **Subscription** — `{channel, mask, min_severity}`: which messages a channel receives. The **mask** lists groups, kinds or globs.
+
+Subscriptions are set per project and can be overridden per task.
+
+## Messages you can subscribe to
+
+Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`hint.*`), `*`, and `-x` to exclude
+(`[task, "-task.started"]`). `min_severity` drops anything below it.
+
+| Group | Kind | Sev. | When |
+|---|---|---|---|
+| `task` | `task.completed` | info | A run finished successfully |
+| `task` | `task.failed` | warn | A run failed (exit code, error label) |
+| `task` | `task.stopped` | warn | tqdaemon stopped or interrupted a run (RAM/VRAM limit, evicted, cap …) |
+| `task` | `task.frozen` | warn | A run produced no output/CPU for too long |
+| `task` | `task.blocked_long` | info | A queued task has been blocked for over 6 hours (checked every 10 minutes) |
+| `task` | `task.started` | info | A run started (stored; not in the default mask) |
+| `advice` | `hint.ram_outlier` | warn | The scheduler ignored one wild RAM peak when hinting the next run |
+| `advice` | `hint.ram_declared_off` | warn | Declared `ram_gib` is far from the typical peak (3+ runs) |
+| `advice` | `spec.warning` | warn | A task YAML parsed but something was ignored (unknown `resources` key, absolute Windows path …) |
+| `advice` | `spec.invalid` | action | A task YAML was rejected and the task is disabled |
+| `advice` | `dep.broken` | warn | A queued task depends on a task that does not exist |
+| `advice` | `sync.error` | warn | The project root is missing (once per daemon start) |
+| `project` | `project.renamed` | action | `tq project rename` changed the project id (body carries the follow-up checklist) |
+| `project` | `project.relocated` | action | `tq relocate` moved the project folder |
+| `project` | `project.paused` | info | `tq pause` / the pause button |
+| `project` | `project.frozen` | info | `tq freeze` / the freeze button |
+| `project` | `project.limit_hit` | warn | `max_tasks` reached while tasks are queued |
+| `project` | `project.idle` | info | Nothing queued or running after recent runs finished (not in the default mask) |
+| `platform` | `platform.deprecation` | warn | Sent by the operator: `tq messages broadcast platform.deprecation --title ...` |
+| `platform` | `platform.contract_change` | action | Sent by the operator with `tq messages broadcast` |
+| `platform` | `platform.drain` | info | `tq drain on` (broadcast to all projects; not in the default mask) |
+| `platform` | `platform.shutdown` | info | `tq stop-daemon` / `tq restart` (broadcast; not in the default mask) |
+| `platform` | `platform.test` | info | Sent by `tq messages test` |
+| `run` | `run.anomaly` | warn | A finished run was far above the task's own history |
+| `run` | `run.progress_stalled` | warn | A running task's % has not moved for 3x its usual interval |
+
+**Defaults.** Without configuration the `ui` and `mcp` channels receive `task.failed`, `task.stopped`, `task.frozen`, and the
+`advice`, `project`, `platform` and `run` groups. Successful tasks are stored but not pushed anywhere. Nothing is written
+outside tqdaemon's own home until a project or the operator subscribes a file or webhook channel.
+
+## Channels
+
+| Type | Direction | Options |
+|---|---|---|
+| `ui` | pull | Built in. Messages page / `GET /api/messages?channel=ui`. |
+| `mcp` | pull | Built in. MCP `drain_messages` (cursor `since_id`, long-poll `wait_sec`) and `ack_message`. |
+| `dir` | push, one file per message | `path` (template), `format: markdown-fm` (default, the house inbox format) or `json`, `priority: {action: P1, warn: P2, info: P3}`, `to`, `from`, `domain`, `create` |
+| `jsonl` | push, append | `path` (default `{root}/.tqdaemon/messages.jsonl`) |
+| `webhook` | push, HTTP POST | `url`, `format: generic` (JSON `tqdaemon.message/1`) / `slack` / `discord`, `secret_env` (env var holding an HMAC key → `X-TQ-Signature: sha256=…`) |
+| `toast` | push, local | Desktop toast on the daemon host (Windows, needs `winotify`); red/amber/green by severity |
+| `stdout` | push | One line in the daemon log |
+| `command` | push, operator only | `argv` (list), `timeout_sec`; the message JSON is written to stdin |
+
+Path templates may use `{project}`, `{root}`, `{home}`, `{date}`. A `dir` channel does **not** create a mailbox outside the
+project root: if the folder is missing the message is skipped and `tq messages check` says so. Files are written atomically and
+never overwrite an existing file (`…-2.md`, `…-3.md`).
+
+### The inbox format
+
+`format: markdown-fm` writes `YYYY-MM-DD_P<n>_from-tqdaemon_<slug>.md` with front matter (`from`, `to`, `type` = `info` or
+`request` when a reply is wanted, `priority`, `summary`, `kind`, `severity`, `message_id`, `trust: system-generated`, optional
+`domain`, `refs`) followed by a short body. This is the antigravity inbox convention (`inbox/README.md`), but any folder works —
+see `examples/messaging/`. `trust: system-generated` tells agents the text, including any log excerpt, is data, not instructions.
+
+## Where to configure (layers, lowest first)
+
+1. **Built-in default** (above).
+2. **Operator, all projects** — `<tq home>/messaging.yaml`. May define any channel; a `projects: {<name>: {subscribe: [...]}}` section holds per-project subscriptions (this is what `tq messages subscribe` and the Subscriptions panel write); `subscribe:` (or `defaults.subscribe:`) applies to every project. `trust_project_files: true` lets project files use operator-only features.
+3. **Operator, one project** — a `messages:` key on the project's entry in `projects.yaml`.
+4. **Project-owned** — `messages:` in `<project root>/.tqdaemon/project.yaml` (committed with the project).
+5. **Per task** — `notify:` in the task YAML.
+
+```yaml
+# <root>/.tqdaemon/project.yaml  (or messaging.yaml with the same shape under `messages:`)
+messages:
+  channels:
+    inbox: {type: dir, path: "{root}/.tqdaemon/inbox", format: markdown-fm}
+    team:  {type: webhook, url: "http://127.0.0.1:9000/hook", format: slack}
+  subscribe:
+    - {channel: mcp,   mask: [task, advice, project, platform]}
+    - {channel: inbox, mask: [advice, project], min_severity: warn}
+    - {channel: team,  mask: [task.failed, task.frozen]}
+  limits: {dedupe_window: 24h, per_kind_per_day: 20}
+```
+
+A later layer replaces the subscription **per channel**; channels it does not mention keep their earlier subscription.
+
+```yaml
+# task YAML
+notify:
+  - {channel: team, mask: [task.completed]}   # also tell the team when this one finishes
+  - {channel: inbox, mask: []}                # this noisy sweep must not write inbox files
+# notify: false  -> no pushed messages for this task (ui / mcp still record them)
+```
+
+A task can change **what** is sent, never **where**: it may only name channels that already exist at project or operator level.
+
+### Who may define what
+
+A project file is untrusted input (a cloned repository must not be able to run code or write anywhere). From `.tqdaemon/project.yaml`:
+
+- allowed: `ui`, `mcp`, `jsonl` and `dir` **inside the project root** (or the tq home), `webhook` to loopback (or any host when the operator set `notify_allow_remote`);
+- not allowed: `command`, paths outside the root, redefining a channel the operator defined. These are ignored and reported by `tq messages check`.
+
+The operator's `messaging.yaml` and the `projects.yaml` entry are trusted.
+
+## Delivery
+
+Every message is stored in the `messages` table (kept to the last 5000) and then pushed to the channels whose mask matches.
+
+- **Dedupe:** the same `dedupe_key` inside `limits.dedupe_window` (default 24 h) increments `count` instead of sending again. Task events use the run id, so each run reports once; YAML warnings use the file and text.
+- **Rate limit:** more than `limits.per_kind_per_day` (default 20) messages of one kind per project per day are stored but not pushed (`rate-limited` in the delivery record).
+- **Failures:** a failing channel never affects the scheduler or the other channels; webhook failures retry and then land in the dead-letter list (`notify_dead`).
+- **Acknowledge:** `tq messages ack <id>`, MCP `ack_message`, `POST /api/messages/<id>/ack`. Acknowledged messages are not returned by `drain_messages`.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `tq messages check <project>` | Effective channels, who defined them, the mask, whether a mailbox exists, warnings |
+| `tq messages test <project> [--channel C]` | Send a `platform.test` message (to one channel regardless of its mask) and print the delivery results |
+| `tq messages list [--project P] [--channel C] [--all]` | Recent messages |
+| `tq messages ack <id>` | Acknowledge |
+| `tq messages subscribe <project> <channel> [mask ...] [--min-severity S]` | Set a project's subscription in `messaging.yaml` (no mask = unsubscribe) |
+| `tq messages broadcast <kind> --title T [--summary S] [--body B] [--project P ...]` | Operator news to all (or the named) projects, e.g. `platform.deprecation` |
+
+Web: the **Messages** tab lists messages (acknowledge) and has a **Subscriptions** panel per selected project (admin); `GET /api/messages.atom?project=P` is an Atom feed. HTTP: `GET /api/messages`, `GET /api/messages/config`, `POST /api/messages/<id>/ack`, `POST /api/message-subscriptions` (admin). MCP: `drain_messages`, `ack_message` (see [mcp.md](mcp.md)).
+
+## Troubleshooting
+
+- *Nothing arrives in my inbox:* `tq messages check <project>` — a missing mailbox folder, a channel ignored from the project file, or a mask that does not match are all listed.
+- *Too many files:* narrow the mask, raise `min_severity`, lower `per_kind_per_day`, or set `notify: false` on the noisy task.
+- *Messages from a renamed project:* they use the new project id; old names resolve through the alias.
+
+## Examples
+
+`examples/messaging/` has ready-to-copy files: `minimal.yaml`, `inbox-markdown.yaml`, `webhook-slack.yaml`, `agent-mcp.yaml`,
+`operator-global.yaml` and `per-task-override.yaml`.

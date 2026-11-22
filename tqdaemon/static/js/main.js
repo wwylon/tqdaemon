@@ -6,6 +6,7 @@ import { act, installActions, registerActions, THIS, EVENT } from './core/action
 import { applyLogSearch, searchLog, logSearchNav, openLogStream, logTailText, toggleHistoryLog, toggleHistoryCardLog, tailHistoryCardLog, tailHistoryLog, toggleQueueLog, tailQueueLog, toggleDashLog, refreshDashLog, tailDashLog } from './components/logpanel.js';
 import { logLineHtml, classifyLogLine, trackLogSse, LOG_SSE_MAX } from './components/logview.js';
 import { loadAudit, tqRollbackConfig, tqExportAudit } from './views/audit.js';
+import { loadMessages, tqAckMessage, tqToggleMessagesAll, loadSubscriptions, tqSaveSubscription } from './views/messages.js';
 import { loadApiTokens, tqCreateToken, tqRevokeToken } from './views/tokens.js';
 import { loadSchedules, tqSelectSchedule, tqNewSchedule, tqSchedRun, tqSchedPause, tqSchedResume } from './views/schedule.js';
 import { loadAlerts, tqPatchSystemAlert, tqRequestNotifPermission } from './views/alerts.js';
@@ -31,7 +32,7 @@ import { openMobTaskPicker, closeMobTaskPicker, renderMobTaskList, mobForceTask 
 import { tqQueueActive, tqCloseShortcuts, tqToggleShortcuts, tqHeaderMark, tqSyncHeaderMark, tqHighlightedTask, tqMoveQueueRow, tqTypingTarget, tqHandleKey } from './components/shortcuts.js';
 import { tqLoadSavedFilters, tqFilterLabel, tqRenderSavedFilters, tqToggleSavedFilters, tqSyncStatusChips, tqApplySavedFilter, tqDeleteSavedFilter, tqSaveCurrentFilter, tqClearQueueFilter, tqRenderFilterSummary, tqSyncQueueChrome, tqSyncSelectAll, tqSetRowSelected, tqToggleSelectVisible, tqClearSelection, tqRenderBulkBar, tqBulkAction, tqSelectAllMatching, tqRetryAllFailed, _csvCell, tqExportQueue } from './components/queuefilters.js';
 import { openCfg, closeCfg, _postJson, _pollJob, saveCfg, _sendJson, toastResult, tqCfgFocusSet, openCfgAt, tqOpenProjectLimits, tqArchiveProject, tqRenameProject, tqCfgDiscard, tqCfgTab, tqCfgFilter, tqCfgSet, tqLimSelect, tqLimSet, tqLimParent, tqLimAddSet, tqLimDelSet } from './components/cfgmodal.js';
-import { retryTaskNew, startPrioEdit, _btnPending, _btnDone, _optimisticQueueStatus, stopTask, killTask, holdTask, unholdTask, retryTask, forceTask, startNowTask, markProcessed, enableTask, setPriority, _updateFreezeBtn, _showProjectRoot, toggleProjectFreeze, toggleProjectPause, tqRerunRun, stopAllProject, workerSync, tqSetPriority, tqPromptPriority, tqSetEnabled } from './components/taskactions.js';
+import { retryTaskNew, startPrioEdit, _btnPending, _btnDone, _optimisticQueueStatus, stopTask, killTask, holdTask, unholdTask, retryTask, forceTask, startNowTask, markProcessed, enableTask, setPriority, _updateFreezeBtn, _showProjectRoot, toggleProjectFreeze, toggleProjectPause, tqRerunRun, stopAllProject, workerSync, tqSetPriority, tqPromptPriority, tqSetEnabled, ownershipUrl, postWithOwnership } from './components/taskactions.js';
 import { tqLoadTabBusy, _updateStatusPill, _updatePageTitle, _statusScopeProject, _scopeStatusPayload, refresh, startLiveUpdates, _dataVersionChanged, _queueStructuralKey, _patchQueueLiveFromRunning } from './core/refresh.js';
 import { UI_TABS, _readUiUrl, _mergedUiState, _buildUiSearchParams, _syncUrl, _activateTabFromUrl, _applyUiVars, setProject, toggleProjectChip, _syncProjSelect, setProjectAndWait } from './core/url.js';
 import { _sparkScale, _sparkUnit, _sparkFmt, _sparkCaption, tqClearSparks, tqRecordSparks, _sparkPoints, _drawSparklineOnCanvas, _drawSparkline } from './components/sparks.js';
@@ -65,7 +66,7 @@ const _exports = {
   tqQueueActive, tqCloseShortcuts, tqToggleShortcuts, tqHeaderMark, tqSyncHeaderMark, tqHighlightedTask, tqMoveQueueRow, tqTypingTarget, tqHandleKey,
   tqLoadSavedFilters, tqFilterLabel, tqRenderSavedFilters, tqToggleSavedFilters, tqSyncStatusChips, tqApplySavedFilter, tqDeleteSavedFilter, tqSaveCurrentFilter, tqClearQueueFilter, tqRenderFilterSummary, tqSyncQueueChrome, tqSyncSelectAll, tqSetRowSelected, tqToggleSelectVisible, tqClearSelection, tqRenderBulkBar, tqBulkAction, tqSelectAllMatching, tqRetryAllFailed, _csvCell, tqExportQueue,
   openCfg, closeCfg, _postJson, _pollJob, saveCfg, _sendJson, toastResult, tqCfgFocusSet, openCfgAt, tqOpenProjectLimits, tqArchiveProject, tqRenameProject, tqCfgDiscard, tqCfgTab, tqCfgFilter, tqCfgSet, tqLimSelect, tqLimSet, tqLimParent, tqLimAddSet, tqLimDelSet,
-  retryTaskNew, startPrioEdit, _btnPending, _btnDone, _optimisticQueueStatus, stopTask, killTask, holdTask, unholdTask, retryTask, forceTask, startNowTask, markProcessed, enableTask, setPriority, _updateFreezeBtn, _showProjectRoot, toggleProjectFreeze, toggleProjectPause, tqRerunRun, stopAllProject, workerSync, tqSetPriority, tqPromptPriority, tqSetEnabled,
+  retryTaskNew, startPrioEdit, _btnPending, _btnDone, _optimisticQueueStatus, stopTask, killTask, holdTask, unholdTask, retryTask, forceTask, startNowTask, markProcessed, enableTask, setPriority, _updateFreezeBtn, _showProjectRoot, toggleProjectFreeze, toggleProjectPause, tqRerunRun, stopAllProject, workerSync, tqSetPriority, tqPromptPriority, tqSetEnabled, ownershipUrl, postWithOwnership,
   tqLoadTabBusy, _updateStatusPill, _updatePageTitle, _statusScopeProject, _scopeStatusPayload, refresh, startLiveUpdates,
   UI_TABS, _readUiUrl, _mergedUiState, _buildUiSearchParams, _syncUrl, _activateTabFromUrl, _applyUiVars, setProject, toggleProjectChip, _syncProjSelect, setProjectAndWait,
   _sparkScale, _sparkUnit, _sparkFmt, _sparkCaption, tqClearSparks, tqRecordSparks, _sparkPoints, _drawSparklineOnCanvas, _drawSparkline,
@@ -85,6 +86,7 @@ const _exports = {
   toggleHistoryPageHist, toggleHistoryCardHist, searchAllLogs, openLogSearchRun,
   loadUsage, setUsageRange, setUsageType, tqToggleUsageSeries,
   loadAudit, tqRollbackConfig, tqExportAudit,
+  loadMessages, tqAckMessage, tqToggleMessagesAll, loadSubscriptions, tqSaveSubscription,
   loadApiTokens, tqCreateToken, tqRevokeToken,
   loadSchedules, tqSelectSchedule, tqNewSchedule, tqSchedRun, tqSchedPause, tqSchedResume,
   loadAlerts, tqPatchSystemAlert, tqRequestNotifPermission,

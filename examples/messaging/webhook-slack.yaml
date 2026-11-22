@@ -1,0 +1,11 @@
+# <tq home>/messaging.yaml -- failures to a Slack-compatible incoming webhook.
+# secret_env names an environment variable holding an HMAC key; the request carries X-TQ-Signature: sha256=<hex>.
+messages:
+  channels:
+    team:
+      type: webhook
+      url: "https://hooks.example.com/services/T000/B000/XXXX"
+      format: slack
+      secret_env: TQ_TEAM_HOOK_SECRET
+  subscribe:
+    - {channel: team, mask: [task.failed, task.frozen, project.limit_hit]}

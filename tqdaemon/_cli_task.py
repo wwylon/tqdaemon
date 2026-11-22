@@ -373,7 +373,7 @@ def cmd_stop(home: Path, key: str, *, force: bool = False, reason: str | None = 
         db.close()
         print(f"Error: task {key} not found.")
         return 1
-    if _check_ownership_or_print(row, key, force=force):
+    if _check_ownership_or_print(row, key, force=force, conn=db):
         db.close()
         return 1
     if reason:
@@ -466,7 +466,7 @@ def _report_patch(key: str, updates: dict, before: dict, after: dict) -> int:
     return 0
 
 
-def cmd_patch(home: Path, key: str, pairs: list[str]) -> int:
+def cmd_patch(home: Path, key: str, pairs: list[str], *, force: bool = False) -> int:
     from tqdaemon.config import load_projects
     from tqdaemon.db import get_config, get_task, open_db, parse_task_yaml, upsert_task
     from tqdaemon.yaml_patch import patch_task_yaml
@@ -500,12 +500,16 @@ def cmd_patch(home: Path, key: str, pairs: list[str]) -> int:
         db.close()
         print(f"Error: {key} not found or has no yaml_source.")
         return 1
+    if _check_ownership_or_print(row, key, force=force, conn=db):
+        db.close()
+        return 1
     prior_status = str(row["status"] or "")
     db.close()
     before = _patch_snapshot(home, project, task_id)
     from tqdaemon.master_client import via_master
 
-    resp = via_master(home, "POST", f"/api/tasks/{project}/{task_id}/patch", body={"updates": updates})
+    patch_path = f"/api/tasks/{project}/{task_id}/patch" + ("?force=1" if force else "")
+    resp = via_master(home, "POST", patch_path, body={"updates": updates})
     if resp is not None:
         if not resp.get("ok"):
             print(f"Error: {resp.get('error', resp)}")
@@ -525,6 +529,10 @@ def cmd_patch(home: Path, key: str, pairs: list[str]) -> int:
     if row is None or not row["yaml_source"]:
         db.close()
         print(f"Error: {key} not found or has no yaml_source.")
+        return 1
+    # Ownership already checked above; re-check in case the row changed offline.
+    if _check_ownership_or_print(row, key, force=force, conn=db):
+        db.close()
         return 1
     prior_status = str(row["status"] or "")
     path = Path(row["yaml_source"])
@@ -969,6 +977,41 @@ def cmd_force(home: Path, key: str, *, start_now: bool = False) -> int:
     return 0
 
 
+def cmd_claim(home: Path, key: str) -> int:
+    """F-261: explicit ownership handover — sets started_by from TQ_OPERATOR."""
+    import os
+
+    from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
+
+    op = (os.environ.get("TQ_OPERATOR") or "").strip()
+    if not op:
+        print("Error: TQ_OPERATOR must be set to claim a task", file=sys.stderr)
+        return 1
+    project, task_id = _split_key(key)
+    resp, mode = master_mutation(home, f"/api/tasks/{project}/{task_id}/claim")
+    if mode == "unreachable":
+        return EXIT_UNREACHABLE
+    if mode == "master":
+        if not resp.get("ok"):
+            print(f"Error: {resp.get('error', resp)}", file=sys.stderr)
+            return 1
+        print(f"Claimed {key} as '{op}' (was '{resp.get('previous') or ''}').")
+        return 0
+    from tqdaemon.db import get_task, open_db, set_started_by
+
+    db = open_db(_db(home))
+    row = get_task(db, project, task_id)
+    if row is None:
+        db.close()
+        print(f"Error: task {key} not found.", file=sys.stderr)
+        return 1
+    prev = row["started_by"] if "started_by" in row.keys() else None
+    set_started_by(db, project, task_id, op, overwrite=True)
+    db.close()
+    print(f"Claimed {key} as '{op}' (was '{prev or ''}').")
+    return 0
+
+
 def cmd_remove(home: Path, key: str, *, force: bool = False) -> int:
     from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
 
@@ -983,7 +1026,7 @@ def cmd_remove(home: Path, key: str, *, force: bool = False) -> int:
 
         db = open_db(_db(home))
         row = get_task(db, project, task_id)
-        if _check_ownership_or_print(row, key, force=force):
+        if _check_ownership_or_print(row, key, force=force, conn=db):
             db.close()
             return 1
         err = remove_task(db, project, task_id)
@@ -1077,6 +1120,21 @@ def cmd_hint_show(home: Path, key: str) -> int:
     return 0
 
 
+def reset_task_peaks(conn, project: str, task_id: str, *, run_id: int | None = None) -> int:
+    """Null out finished-run peak RAM/VRAM so they stop feeding admission hints. Returns rows cleared."""
+    sql = (
+        "UPDATE runs SET peak_ram_gib = NULL, peak_vram_gib = NULL "
+        "WHERE project = ? AND task_id = ? AND status != 'running'"
+    )
+    params: list = [project, task_id]
+    if run_id is not None:
+        sql += " AND run_id = ?"
+        params.append(run_id)
+    n = conn.execute(sql, params).rowcount
+    conn.commit()
+    return int(n or 0)
+
+
 def cmd_hint_reset(home: Path, key: str, *, run_id: int | None = None) -> int:
     """Clear recorded peak RAM/VRAM so a bad sample stops feeding admission hints.
 
@@ -1095,16 +1153,7 @@ def cmd_hint_reset(home: Path, key: str, *, run_id: int | None = None) -> int:
         return 1
     conn = open_db(db)
     try:
-        sql = (
-            "UPDATE runs SET peak_ram_gib = NULL, peak_vram_gib = NULL "
-            "WHERE project = ? AND task_id = ? AND status != 'running'"
-        )
-        params: list = [project, task_id]
-        if run_id is not None:
-            sql += " AND run_id = ?"
-            params.append(run_id)
-        n = conn.execute(sql, params).rowcount
-        conn.commit()
+        n = reset_task_peaks(conn, project, task_id, run_id=run_id)
     finally:
         conn.close()
     if n == 0:

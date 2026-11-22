@@ -50,16 +50,19 @@ def test_dur_and_fmt():
 
 @pytest.mark.flaky
 def test_append_log_keeps_bounded_tail():
+    # ~5k long lines exceed LOG_CAP (~192 KiB); 20k iterations timed out under load (30s node cap).
     out = _run(
         _fmt_import("appendLog, LOG_CAP_CHARS")
         + """
     const st = { content: '' };
-    for (let i = 0; i < 20000; i++) appendLog(st, 'line-' + i + ' ' + 'x'.repeat(40));
+    const n = 5000;
+    const fat = 'x'.repeat(80);
+    for (let i = 0; i < n; i++) appendLog(st, 'line-' + i + ' ' + fat);
     console.log(JSON.stringify({ len: st.content.length, cap: LOG_CAP_CHARS,
       first: st.content.split('\\n')[0].startsWith('line-'), last: st.content.trimEnd().split('\\n').pop() }));"""
     )
     assert out["len"] <= out["cap"]
-    assert out["first"] and out["last"].startswith("line-19999 ")
+    assert out["first"] and out["last"].startswith("line-4999 ")
 
 
 def test_fetch_json_returns_null_on_failure_and_adds_auth():
@@ -257,12 +260,9 @@ def test_main_exposes_every_shim_on_window():
     assert not missing, missing
 
 
-def test_app_js_is_deprecated_shim():
-    """F-207: classic app.js boot moved to main.js; leftover file must stay a no-op shim."""
-    app = (JS.parent / "app.js").read_text(encoding="utf-8")
-    assert "tqBootApp" not in app or app.strip().startswith("//")
-    assert "function " not in app
-    assert "const S" not in app
+def test_app_js_removed():
+    """F-207: classic app.js boot lives in main.js; the empty shim file is gone."""
+    assert not (JS.parent / "app.js").exists()
 
 
 def _logview_import(names: str) -> str:
@@ -476,7 +476,7 @@ def test_every_state_field_assigned_by_modules_is_declared_in_state_js():
     state = (static / "js" / "core" / "state.js").read_text(encoding="utf-8")
     declared = set(re.findall(r"^\s*([A-Za-z_]\w*)\s*:", state, re.M))
     assigned = set()
-    for f in [*static.glob("js/**/*.js"), static / "app.js"]:
+    for f in static.glob("js/**/*.js"):
         assigned |= set(re.findall(r"\bS\.([A-Za-z_]\w*)\s*=(?!=)", f.read_text(encoding="utf-8")))
     assert not sorted(assigned - declared), "declare these in core/state.js"
 

@@ -96,4 +96,5 @@ export const S = {
   drawerSeries: null,     // drawer: TQ_METRIC sparkline samples of the task's latest run ({key: [[ts, v], ...]})
   drawerSeriesAt: 0,
   drawerPrevSeries: null, // drawer: previous run's TQ_METRIC series, dashed under each sparkline ({runId, series})
+  drawerPeakRam: null,    // drawer: [[run_id, peak_ram_gib], ...] across recent runs (sparkline)
 };

@@ -520,6 +520,19 @@ def _emit_run_anomaly(conn, home, project: str, task_id: str, run_id: int) -> No
                 f"(p95 of earlier runs {a['baseline_p95']:.4g}{unit}, {a['ratio']:g}x)"
             )
         label = f"{project}/{task_id}"
+        if home is not None:
+            from tqdaemon.messages import emit
+
+            emit(
+                home,
+                "run.anomaly",
+                project,
+                task_id=task_id,
+                run_id=run_id,
+                title=f"{task_id}: unusual run",
+                summary="; ".join(parts)[:300],
+                dedupe_key=f"run.anomaly:{run_id}",
+            )
         maybe_emit_system_alert(
             conn,
             home,
@@ -557,6 +570,19 @@ def emit_task_frozen(
         body = f"{project}/{task_id}: no stdout or CPU activity detected{elapsed_str} — task may be hung"
         if tail:
             body += f"\nlast output: {tail[-1][:160]}"
+        if home is not None:
+            from tqdaemon.messages import emit
+
+            emit(
+                home,
+                "task.frozen",
+                project,
+                task_id=task_id,
+                run_id=run_id,
+                title=f"{task_id}: no output or CPU{elapsed_str}",
+                summary=(tail[-1][:160] if tail else ""),
+                dedupe_key=f"task.frozen:{task_id}:{run_id}",
+            )
         return maybe_emit_system_alert(
             conn,
             home,

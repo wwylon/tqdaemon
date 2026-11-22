@@ -1,0 +1,4 @@
+# <root>/.tqdaemon/project.yaml -- an agent session polls the MCP tool drain_messages({project, since_id, wait_sec}).
+messages:
+  subscribe:
+    - {channel: mcp, mask: [task, advice, project, platform, "-task.started"]}

@@ -11,6 +11,101 @@ import { openModal } from './modals.js';
 
 // ---- Task actions ----
 
+/** Prefs / localStorage operator (same as X-TQ-Operator on fetch). */
+function _operatorName() {
+  try {
+    return String((S.operator || localStorage.getItem('tq_operator') || '')).trim();
+  } catch (_) {
+    return String(S.operator || '').trim();
+  }
+}
+
+/**
+ * F-260: append ?operator=&force= for ownership-gated mutations.
+ * Preserves an existing query string. Exported for shortcuts / schedule.
+ */
+export function ownershipUrl(url, opts) {
+  const force = !!(opts && opts.force);
+  const base = 'http://tq.local';
+  let u;
+  try { u = new URL(String(url || ''), base); } catch (_) { return String(url || ''); }
+  const op = _operatorName();
+  if (op && !u.searchParams.has('operator')) u.searchParams.set('operator', op);
+  if (force) u.searchParams.set('force', '1');
+  return u.pathname + u.search + (u.hash || '');
+}
+
+function _isOwnershipErr(msg) {
+  const s = String(msg || '');
+  return s.includes('pass --force to override') || s.includes('owned by operator');
+}
+
+/** Confirm cross-operator override; resolves true/false. */
+function _confirmOwnershipForce(detail) {
+  const confirmFn = (typeof openConfirm === 'function')
+    ? openConfirm
+    : (typeof globalThis !== 'undefined' && typeof globalThis.openConfirm === 'function')
+      ? globalThis.openConfirm
+      : null;
+  if (!confirmFn) return Promise.resolve(false);
+  return new Promise(resolve => {
+    let settled = false;
+    const done = (v) => { if (!settled) { settled = true; resolve(!!v); } };
+    confirmFn(
+      i18n.t('confirm.ownershipForce', { detail: String(detail || '') }),
+      () => done(true),
+      {
+        title: i18n.t('modal.ownershipForceTitle'),
+        confirmLabel: i18n.t('btn.forceOverride'),
+        onCancel: () => done(false),
+      },
+    );
+  });
+}
+
+class OwnershipCancelled extends Error {
+  constructor() {
+    super('ownership override cancelled');
+    this.name = 'OwnershipCancelled';
+  }
+}
+
+/**
+ * POST JSON with ownership qs; on ownership 403, ask to force and retry once.
+ * Uses call-time ``_postJson`` so tests can stub it. Cancel throws OwnershipCancelled
+ * (callers should not show a failure alert).
+ */
+export async function postWithOwnership(url, body) {
+  const post = typeof _postJson === 'function' ? _postJson : null;
+  if (!post) throw new Error('postWithOwnership: _postJson missing');
+  try {
+    return await post(ownershipUrl(url), body);
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    if (!_isOwnershipErr(msg)) throw e;
+    if (!(await _confirmOwnershipForce(msg))) throw new OwnershipCancelled();
+    return await post(ownershipUrl(url, { force: true }), body);
+  }
+}
+
+/** Raw fetch POST → {ok, status, data, cancelled?}; ownership force prompt when blocked. */
+async function _fetchOwnedPost(url) {
+  const once = async (u) => {
+    const r = await fetch(u, { method: 'POST' });
+    let data = {};
+    try { data = await r.json(); } catch (_) {}
+    return { r, data };
+  };
+  let res = await once(ownershipUrl(url));
+  if (!(res.r.ok && res.data && res.data.ok) && _isOwnershipErr(res.data && res.data.error)) {
+    if (!(await _confirmOwnershipForce(res.data.error))) {
+      return { r: res.r, data: { ok: false, cancelled: true, error: res.data.error } };
+    }
+    res = await once(ownershipUrl(url, { force: true }));
+  }
+  return res;
+}
+
 // F2: retry with new endpoint (for failed/interrupted/stopped only)
 export async function retryTaskNew(project, taskId, btn) {
   if (!_btnPending(btn, '…')) return;
@@ -19,8 +114,14 @@ export async function retryTaskNew(project, taskId, btn) {
   const prevClass = badgeEl ? badgeEl.className : '';
   const prevText = badgeEl ? badgeEl.textContent : '';
   try {
-    const r = await fetch(`/api/tasks/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}/retry`, {method:'POST'});
-    const data = await r.json();
+    const { r, data } = await _fetchOwnedPost(
+      `/api/tasks/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}/retry`,
+    );
+    if (data && data.cancelled) {
+      // User declined Override — not a failure.
+      if (badgeEl) { badgeEl.className = prevClass; badgeEl.textContent = prevText; }
+      return;
+    }
     if (r.ok && data.ok) {
       // Optimistic: flip badge
       if (badgeEl) { badgeEl.className = 'badge badge-queued'; badgeEl.textContent = 'queued'; }
@@ -32,6 +133,7 @@ export async function retryTaskNew(project, taskId, btn) {
     }
   } catch (e) {
     if (badgeEl) { badgeEl.className = prevClass; badgeEl.textContent = prevText; }
+    if (e && e.name === 'OwnershipCancelled') return;
     openAlert(String(e), i18n.t('modal.retryFailedTitle'));
   } finally {
     _btnDone(btn);
@@ -64,17 +166,14 @@ export function startPrioEdit(span, project, taskId, currentPrio) {
     const newPrio = parseInt(inp.value);
     if (isNaN(newPrio) || newPrio < 0 || newPrio > 100) { revert(); return; }
     try {
-      const r = await fetch(`/api/tasks/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}/priority`, {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({priority: newPrio}),
-      });
-      if (r.ok) {
-        // Update in S.queue
-        const t = S.queue.find(x => x.project === project && x.task_id === taskId);
-        if (t) t.priority = newPrio;
-        renderQueue();
-        return;
-      }
+      await postWithOwnership(
+        `/api/tasks/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}/priority`,
+        { priority: newPrio },
+      );
+      const t = S.queue.find(x => x.project === project && x.task_id === taskId);
+      if (t) t.priority = newPrio;
+      renderQueue();
+      return;
     } catch(e) {}
     revert();
   }
@@ -119,7 +218,7 @@ export function _optimisticQueueStatus(project, taskId, status) {
 /** History: re-queue a run's task with the args that run used (POST /api/runs/<id>/rerun). */
 export function tqRerunRun(runId) {
   openConfirm(i18n.t('history.rerunConfirm').replace('{id}', runId), () =>
-    toastResult(_postJson(`/api/runs/${encodeURIComponent(runId)}/rerun`), i18n.t('toast.retried'), refresh));
+    toastResult(postWithOwnership(`/api/runs/${encodeURIComponent(runId)}/rerun`), i18n.t('toast.retried'), refresh));
 }
 
 // Stop is sent after a short grace period with an Undo toast (a stopped run cannot be resumed
@@ -199,10 +298,10 @@ export async function stopTask(btn, project, taskId) {
   }
   try {
     const q = reason ? `?reason=${encodeURIComponent(reason)}` : '';
-    await _postJson(`/api/stop/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}${q}`);
+    await postWithOwnership(`/api/stop/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}${q}`);
     showToast(i18n.t('toast.stopped'), 'ok');
   } catch (e) {
-    showToast(String(e.message || e), 'err');
+    if (!(e && e.name === 'OwnershipCancelled')) showToast(String(e.message || e), 'err');
   } finally { _btnDone(btn); }
   refresh();
 }
@@ -213,10 +312,12 @@ export function killTask(btn, project, taskId) {
   const release = () => { if (!settled) { settled = true; _btnDone(btn); } };
   openConfirm(i18n.t('confirm.killNow', {project, taskId}), async () => {
     try {
-      await _postJson(`/api/stop/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}?hard=1`);
+      await postWithOwnership(`/api/stop/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}?hard=1`);
       showToast(i18n.t('toast.killed'), 'ok');
     } catch (e) {
-      showToast(String(/** @type {any} */ (e).message || e), 'err');
+      if (!(e && /** @type {any} */ (e).name === 'OwnershipCancelled')) {
+        showToast(String(/** @type {any} */ (e).message || e), 'err');
+      }
     } finally { release(); }
     refresh();
   }, { title: i18n.t('modal.killTitle'), confirmLabel: i18n.t('btn.killNow'), onCancel: release });
@@ -250,10 +351,10 @@ export async function holdTask(btn, project, taskId, durationSec) {
     }
   }
   try {
-    await _postJson(`/api/hold/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}?duration_sec=${encodeURIComponent(sec)}`);
+    await postWithOwnership(`/api/hold/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}?duration_sec=${encodeURIComponent(sec)}`);
     showToast(i18n.t('toast.held'), 'ok');
   } catch (e) {
-    showToast(String(e.message || e), 'err');
+    if (!(e && e.name === 'OwnershipCancelled')) showToast(String(e.message || e), 'err');
   } finally { _btnDone(btn); }
   refresh();
 }
@@ -261,10 +362,10 @@ export async function holdTask(btn, project, taskId, durationSec) {
 export async function unholdTask(btn, project, taskId) {
   if (!_btnPending(btn, i18n.t('btn.unhold'))) return;
   try {
-    await _postJson(`/api/unhold/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}`);
+    await postWithOwnership(`/api/unhold/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}`);
     showToast(i18n.t('toast.unheld'), 'ok');
   } catch (e) {
-    showToast(String(e.message || e), 'err');
+    if (!(e && e.name === 'OwnershipCancelled')) showToast(String(e.message || e), 'err');
   } finally { _btnDone(btn); }
   refresh();
 }
@@ -272,13 +373,13 @@ export async function unholdTask(btn, project, taskId) {
 export async function retryTask(project, taskId, btn) {
   if (!_btnPending(btn, i18n.t('btn.retrying'))) return;
   try {
-    await _postJson(`/api/retry/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}`);
+    await postWithOwnership(`/api/retry/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}`);
     _optimisticQueueStatus(project, taskId, 'queued');
     showToast(i18n.t('toast.retried'), 'ok');
     _btnDone(btn);
     refresh();
   } catch(e) {
-    showToast(String(e.message || e), 'err');
+    if (!(e && e.name === 'OwnershipCancelled')) showToast(String(e.message || e), 'err');
     _btnDone(btn);
   }
 }
@@ -381,7 +482,7 @@ export async function enableTask(project, taskId, btn) {
   } finally { _btnDone(btn); }
 }
 export async function setPriority(project, taskId, prio) {
-  await _postJson(`/api/priority/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}/${parseInt(prio)}`);
+  await postWithOwnership(`/api/priority/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}/${parseInt(prio)}`);
 }
 
 // W9.5: project freeze / stop-all

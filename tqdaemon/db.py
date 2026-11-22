@@ -36,9 +36,14 @@ from tqdaemon.models import (
 )
 
 
-def open_write_conn(db_path: Path, timeout: float = 10.0) -> sqlite3.Connection:
+def open_write_conn(
+    db_path: Path | str,
+    timeout: float = 10.0,
+    *,
+    check_same_thread: bool = True,
+) -> sqlite3.Connection:
     """Short-lived write connection with WAL + foreign-keys pragmas."""
-    conn = sqlite3.connect(str(db_path), timeout=timeout)
+    conn = sqlite3.connect(str(db_path), timeout=timeout, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")  # WAL: safe, no fsync per commit
@@ -49,6 +54,13 @@ def open_write_conn(db_path: Path, timeout: float = 10.0) -> sqlite3.Connection:
 def open_ro(db_path: Path | str, timeout: float = 5.0) -> sqlite3.Connection:
     """Read-only connection (``mode=ro`` URI, ``Row`` factory) for diagnostics that must never write."""
     conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True, timeout=timeout)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def open_watch_conn(db_path: Path | str, timeout: float = 1.0) -> sqlite3.Connection:
+    """Long-lived read connection for change tracking (``check_same_thread=False``)."""
+    conn = sqlite3.connect(str(db_path), timeout=timeout, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -294,6 +306,12 @@ def _get_flag(conn: sqlite3.Connection, key: str) -> bool:
 def set_project_frozen(conn: sqlite3.Connection, project: str, frozen: bool) -> None:
     """W6.1: Freeze/unfreeze a project. Frozen projects are completely skipped by the scheduler."""
     _set_flag(conn, _freeze_key(project), frozen)
+    if frozen:
+        from tqdaemon.messages import emit_for_conn
+
+        emit_for_conn(
+            conn, "project.frozen", project, title=f"{project} is frozen", summary="the scheduler skips its tasks"
+        )
 
 
 def is_project_frozen(conn: sqlite3.Connection, project: str) -> bool:
@@ -302,6 +320,12 @@ def is_project_frozen(conn: sqlite3.Connection, project: str) -> bool:
 
 def set_project_paused(conn: sqlite3.Connection, project: str, paused: bool) -> None:
     _set_flag(conn, pause_key(project), paused)
+    if paused:
+        from tqdaemon.messages import emit_for_conn
+
+        emit_for_conn(
+            conn, "project.paused", project, title=f"{project} is paused", summary="no new tasks start until resumed"
+        )
 
 
 def is_project_paused(conn: sqlite3.Connection, project: str) -> bool:
@@ -397,6 +421,7 @@ from tqdaemon._db_tasks import (  # noqa: F401
     claim_and_insert_local_run,
     claim_task_running,
     clear_control_file,
+    clear_started_by,
     clear_stop_request,
     clear_task_error,
     collect_ancestors_to_root,
@@ -431,6 +456,7 @@ from tqdaemon._db_tasks import (  # noqa: F401
     set_task_status,
     stamp_provenance,
     stop_running_for_unmet_deps,
+    transfer_ownership_after_force,
     unmet_dependency_label,
     upsert_task,
     write_control_action,

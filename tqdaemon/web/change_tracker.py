@@ -33,7 +33,9 @@ class ChangeTracker:
                 return self._counter
             try:
                 if self._conn is None:
-                    self._conn = sqlite3.connect(self._db_path, timeout=1.0, check_same_thread=False)
+                    from tqdaemon.db import open_watch_conn
+
+                    self._conn = open_watch_conn(self._db_path, timeout=1.0)
                 dv = int(self._conn.execute("PRAGMA data_version").fetchone()[0])
             except sqlite3.Error:
                 self._conn = None

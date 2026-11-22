@@ -90,9 +90,9 @@ def _webhook_worker() -> None:
         item = _WEBHOOK_QUEUE.get()
         if item is None:
             break
-        url, payload, home, allow_remote = item
+        url, payload, home, allow_remote, *rest = item
         try:
-            _post_webhook(url, payload, home, allow_remote=allow_remote)
+            _post_webhook(url, payload, home, allow_remote=allow_remote, headers=rest[0] if rest else None)
         except Exception:  # noqa: BLE001 - webhook post is best-effort
             _log.debug("webhook post failed", exc_info=True)
         finally:
@@ -263,13 +263,15 @@ def append_notify_event(home: Path, payload: dict[str, Any]) -> None:
         log.warning("notify.jsonl append failed: %s", exc)
 
 
-def _attempt_post(url: str, payload: dict[str, Any], *, allow_remote: bool = False) -> None:
+def _attempt_post(
+    url: str, payload: dict[str, Any], *, allow_remote: bool = False, headers: dict[str, str] | None = None
+) -> None:
     """One POST attempt; raises on any failure."""
     body = json.dumps(payload, default=str).encode("utf-8")
     req = Request(  # noqa: S310
         url,
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **(headers or {})},
         method="POST",
     )
     # The opener re-validates the host on every redirect *before* the next request is sent.
@@ -346,14 +348,21 @@ def retry_dead_letter(conn, dead_id: int, *, allow_remote: bool = False) -> dict
     return {"ok": True, "id": dead_id}
 
 
-def _post_webhook(url: str, payload: dict[str, Any], home: Path | None = None, *, allow_remote: bool = False) -> None:
+def _post_webhook(
+    url: str,
+    payload: dict[str, Any],
+    home: Path | None = None,
+    *,
+    allow_remote: bool = False,
+    headers: dict[str, str] | None = None,
+) -> None:
     """POST with retry. On permanent failure appends to notify_failed.jsonl."""
     last_exc: Exception | None = None
     for attempt in range(_POST_RETRIES):
         if attempt > 0:
             time.sleep(_POST_RETRY_DELAYS[attempt - 1])
         try:
-            _attempt_post(url, payload, allow_remote=allow_remote)
+            _attempt_post(url, payload, allow_remote=allow_remote, headers=headers)
             return  # success
         except Exception as exc:  # noqa: BLE001 - any POST failure is retried
             last_exc = exc
@@ -464,6 +473,59 @@ def _send_toast(title: str, message: str, icon_path: str | None = None, *, level
             log.warning("Windows toast failed: %s", exc)
 
 
+_TASK_KIND = {"completed": "task.completed", "failed": "task.failed", "unknown": "task.failed"}
+
+
+def _emit_task_message(
+    home: Path,
+    project: str,
+    task_id: str,
+    status: str,
+    run_id: int | None,
+    exit_code: int | None,
+    error_code: str | None,
+    elapsed_sec: float | None,
+    stop_reason: str | None,
+    block_reason: str | None,
+) -> None:
+    """Mirror a terminal task event into the project messaging layer (subscriptions decide who hears it)."""
+    try:
+        from tqdaemon import messages
+
+        kind = _TASK_KIND.get(status, "task.stopped")
+        label = None
+        if error_code:
+            from tqdaemon.system_alerts import error_label
+
+            label = error_label(error_code)
+        parts = [f"status: {status}"]
+        if exit_code not in (None, 0):
+            parts.append(f"exit code {exit_code}")
+        if label:
+            parts.append(label)
+        if stop_reason:
+            parts.append(f"stop reason: {stop_reason}")
+        if block_reason:
+            parts.append(f"blocked: {block_reason}")
+        if elapsed_sec is not None:
+            parts.append(f"elapsed {elapsed_sec:.0f}s")
+        messages.emit(
+            home,
+            kind,
+            project,
+            task_id=task_id,
+            run_id=run_id,
+            title=f"{task_id} {status}",
+            summary=", ".join(parts),
+            dedupe_key=f"{kind}:{task_id}:{run_id}",
+            refs=[f"run:{run_id}"] if run_id else [],
+        )
+        if status in ("completed", "failed"):
+            messages.emit_ram_hint_advice(home, project, task_id)
+    except Exception:  # noqa: BLE001 - messaging must never break task finalisation
+        _log.debug("task message emit failed", exc_info=True)
+
+
 def emit_task_notify(
     home: Path,
     *,
@@ -560,6 +622,10 @@ def emit_task_notify(
     else:
         payload = None
 
+    _emit_task_message(
+        home, project, task_id, status, run_id, exit_code, last_error_code, elapsed_sec, stop_reason, block_reason
+    )
+
     # --- toast ---
     if toast_enabled:
         msg_parts = [project]
@@ -636,6 +702,22 @@ def notify_task_started(
                         task_id,
                     )
                     record_dead_letter(home, validated_url, payload, "webhook queue full", 0)
+
+    try:
+        from tqdaemon import messages
+
+        messages.emit(
+            home,
+            "task.started",
+            project,
+            task_id=task_id,
+            run_id=run_id,
+            title=f"{task_id} started",
+            summary=description or "",
+            dedupe_key=f"task.started:{task_id}:{run_id}",
+        )
+    except Exception:  # noqa: BLE001 - messaging must never break a start
+        _log.debug("task.started message failed", exc_info=True)
 
     if toast_enabled:
         msg_parts = [project]

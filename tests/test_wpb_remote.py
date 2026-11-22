@@ -49,6 +49,8 @@ def test_check_ownership() -> None:
     # Different operator, no force -> blocked.
     assert check_ownership("alice", "bob") is not None
     assert "alice" in check_ownership("alice", "bob")
+    msg = check_ownership("alice", "bob")
+    assert msg is not None and "patch" in msg and "claim" in msg
     # Caller has no TQ_OPERATOR set at all, task is owned by someone -> blocked.
     assert check_ownership("alice", None) is not None
     # force always overrides.

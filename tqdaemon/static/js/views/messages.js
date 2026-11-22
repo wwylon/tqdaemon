@@ -1,0 +1,110 @@
+// @ts-check
+// Messages tab: what tqdaemon told projects (tqdaemon.messages), with acknowledge.
+// Uses app.js globals at call time: tqAct, i18n, showToast, _showPageEmpty.
+import { escHtml, fmt } from '../util/format.js';
+import { fetchJson, latest } from '../core/api.js';
+import { projStyle } from '../util/projcolor.js';
+import { tqHeaderProject } from '../core/loader.js';
+
+const SEV_CLASS = { action: 'err', warn: 'warn', info: '' };
+
+export async function loadMessages() {
+  const live = latest('messages');
+  const box = /** @type {HTMLInputElement | null} */ (document.getElementById('messages-all'));
+  const proj = tqHeaderProject();
+  const qs = 'newest=1&limit=200' + (box && box.checked ? '&all=1' : '') + (proj ? '&project=' + encodeURIComponent(proj) : '');
+  const data = await fetchJson('/api/messages?' + qs, 8000, true);
+  if (!live() || !data) return false;
+  const rows = (data.messages || []).slice().reverse();
+  const tb = document.getElementById('messages-tbody');
+  if (!tb) return;
+  _showPageEmpty('messages-empty', 'messages-wrap', rows.length === 0);
+  tb.innerHTML = rows.map(m => messageRowHtml(m)).join('');
+  loadSubscriptions();
+  const badge = document.getElementById('nav-messages-badge');
+  if (badge) {
+    const open = rows.filter(m => !m.acked_at && m.severity !== 'info').length;
+    badge.textContent = String(open);
+    badge.hidden = open === 0;
+  }
+}
+
+/** One table row; text fields are escaped, the ack button is a delegated action. */
+export function messageRowHtml(m) {
+  const pj = `<span class="proj-tag" style="${projStyle(m.project)}">${escHtml(m.project)}</span>`;
+  const count = m.count > 1 ? ` <span class="muted">×${Number(m.count)}</span>` : '';
+  const sent = (m.channels || []).map(c => escHtml(c)).join(', ');
+  const ack = m.acked_at
+    ? `<span class="muted">${escHtml(i18n.t('messages.acked'))}</span>`
+    : `<button class="btn btn-sm" data-click="${tqAct([['tqAckMessage', Number(m.id)]])}">${escHtml(i18n.t('messages.ack'))}</button>`;
+  const summary = m.summary ? `<div class="muted">${escHtml(m.summary)}</div>` : '';
+  return `<tr>
+    <td>${escHtml(fmt(m.ts))}</td>
+    <td>${pj}</td>
+    <td><span class="sev ${SEV_CLASS[m.severity] || ''}">${escHtml(m.severity)}</span></td>
+    <td><code>${escHtml(m.kind)}</code></td>
+    <td><strong>${escHtml(m.title)}</strong>${count}${summary}</td>
+    <td>${sent}</td>
+    <td>${ack}</td>
+  </tr>`;
+}
+
+export async function tqAckMessage(id) {
+  const r = await fetch(`/api/messages/${Number(id)}/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.ok) { showToast(j.error || ('HTTP ' + r.status), 'err'); return; }
+  loadMessages();
+}
+
+export function tqToggleMessagesAll() { loadMessages(); }
+
+// --- Subscriptions panel: which kinds each channel of the selected project receives (writes messaging.yaml) ---
+
+export async function loadSubscriptions() {
+  const box = document.getElementById('subs-body');
+  const hint = document.getElementById('subs-hint');
+  if (!box) return;
+  const proj = tqHeaderProject();
+  const feed = /** @type {HTMLAnchorElement | null} */ (document.getElementById('messages-feed'));
+  if (feed) feed.href = '/api/messages.atom' + (proj ? '?project=' + encodeURIComponent(proj) : '');
+  if (!proj) { box.innerHTML = ''; if (hint) hint.hidden = false; return; }
+  if (hint) hint.hidden = true;
+  const cfg = await fetchJson('/api/messages/config?project=' + encodeURIComponent(proj), 8000, true);
+  if (!cfg) return;
+  box.innerHTML = subscriptionsHtml(cfg);
+}
+
+/** Table of channels with an editable mask and minimum severity per channel (text is escaped). */
+export function subscriptionsHtml(cfg) {
+  const rows = Object.keys(cfg.channels || {}).map(name => {
+    const c = cfg.channels[name];
+    const sev = ['info', 'warn', 'action'].map(s =>
+      `<option value="${s}"${s === (c.min_severity || 'info') ? ' selected' : ''}>${escHtml(s)}</option>`).join('');
+    const where = c.path || c.url || '';
+    const missing = c.exists === false ? ` <span class="sev warn">${escHtml(i18n.t('messages.noMailbox'))}</span>` : '';
+    return `<tr>
+      <td><code>${escHtml(name)}</code></td>
+      <td>${escHtml(c.type)}${where ? `<div class="muted">${escHtml(where)}${missing}</div>` : ''}</td>
+      <td>${escHtml(c.defined_by || '')}</td>
+      <td><input type="text" id="sub-mask-${escHtml(name)}" value="${escHtml((c.mask || []).join(' '))}" size="34" aria-label="${escHtml(i18n.t('messages.mask'))}"></td>
+      <td><select id="sub-sev-${escHtml(name)}">${sev}</select></td>
+      <td><button class="btn btn-sm" data-click="${tqAct([['tqSaveSubscription', cfg.project, name]])}">${escHtml(i18n.t('messages.save'))}</button></td>
+    </tr>`;
+  }).join('');
+  const warns = (cfg.warnings || []).map(w => `<div class="muted">⚠ ${escHtml(w)}</div>`).join('');
+  return `<div class="table-responsive"><table>
+    <thead><tr><th>${escHtml(i18n.t('messages.colChannel'))}</th><th>${escHtml(i18n.t('messages.colType'))}</th>
+    <th>${escHtml(i18n.t('messages.colDefinedBy'))}</th><th>${escHtml(i18n.t('messages.mask'))}</th>
+    <th>${escHtml(i18n.t('messages.colSeverity'))}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>${warns}`;
+}
+
+export async function tqSaveSubscription(project, channel) {
+  const mask = /** @type {HTMLInputElement | null} */ (document.getElementById('sub-mask-' + channel));
+  const sev = /** @type {HTMLSelectElement | null} */ (document.getElementById('sub-sev-' + channel));
+  const body = { project, channel, mask: (mask ? mask.value : '').split(/[\s,]+/).filter(Boolean), min_severity: sev ? sev.value : 'info' };
+  const r = await fetch('/api/message-subscriptions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.ok) { showToast(j.error || ('HTTP ' + r.status), 'err'); return; }
+  showToast(i18n.t('messages.saved'), 'ok');
+  loadSubscriptions();
+}

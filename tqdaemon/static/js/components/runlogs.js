@@ -116,8 +116,8 @@ export function _taskStatsStripHtml(stats) {
   const success = Math.round((stats.success_rate || 0) * 100) + '%';
   return `<div class="tasks-stats-strip">
     <span>${escHtml(i18n.t('tasks.colMean'))}: <strong>${escHtml(avg)}</strong></span>
-    <span>P50: <strong>${escHtml(p50)}</strong></span>
-    <span>P95: <strong>${escHtml(p95)}</strong></span>
+    <span>${escHtml(i18n.t('tasks.colP50'))}: <strong>${escHtml(p50)}</strong></span>
+    <span>${escHtml(i18n.t('tasks.colP95'))}: <strong>${escHtml(p95)}</strong></span>
     <span>${escHtml(i18n.t('tasks.colCount'))}: <strong>${escHtml(String(stats.count || 0))}</strong></span>
     <span>${escHtml(i18n.t('tasks.colSuccess'))}: <strong>${escHtml(success)}</strong></span>
   </div>`;
@@ -207,7 +207,7 @@ export function _sseAppend(pre, html) {
   const kept = nl >= 0 ? text.slice(nl + 1) : text.slice(cut);
   // Rebuild innerHTML from kept text (re-render ANSI for the kept portion).
   const banner = `<span style="color:var(--muted);font-style:italic">` +
-    `--- ${Math.round((text.length - kept.length) / 1024)} KB omitted — showing tail ---\n</span>`;
+    escHtml(i18n.t('runlog.omittedBanner', { kb: Math.round((text.length - kept.length) / 1024) })) + `\n</span>`;
   pre.innerHTML = banner + _ansiToHtml(kept);
 }
 
@@ -251,7 +251,7 @@ export async function _fetchLog(runId, preId) {
     if (!inc && truncated && fileSize > 0) {
       const mb = (fileSize / (1024 * 1024)).toFixed(1);
       banner = `<span style="color:var(--muted);font-style:italic">` +
-        `--- log is ${mb} MB — showing last 256 KB ---\n</span>`;
+        escHtml(i18n.t('runlog.largeBanner', { mb })) + `\n</span>`;
     }
 
     /** @type {any} */ (pre)._logBanner = banner;
@@ -311,7 +311,7 @@ export async function copyLogTail(runId, preId, btn) {
     const pre = document.getElementById(preId);
     text = pre ? (pre.innerText || pre.textContent || '') : '';
     // Drop UI truncation banner if present in DOM text.
-    text = text.replace(/^--- log is .*? ---\n/, '');
+    text = text.replace(/^--- .*? ---\n/, '');
   }
   const tail = logTailText(text, LOG_COPY_MAX_LINES);
   if (!tail.trim() || tail === i18n.t('log.loading') || tail === i18n.t('log.loading')) {

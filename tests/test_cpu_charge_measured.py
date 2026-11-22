@@ -1,4 +1,4 @@
-"""cpu_charge_measured (omnicard3 request): charge max(declared, measured cores)."""
+"""cpu_charge_measured (demo-svc request): charge max(declared, measured cores)."""
 
 import json
 import sqlite3

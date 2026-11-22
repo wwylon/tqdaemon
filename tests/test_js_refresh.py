@@ -130,6 +130,8 @@ doc.add('daemon-pill'); doc.add('live-dot');
 const r = {{}};
 const err = console.error; console.error = () => {{}};
 const hdr = () => doc.getElementById('main-header').style.marginTop;
+// index.html ships every banner as display:none; the stub does not parse inline styles.
+for (const id of ['offline-banner', 'health-banner', 'lifecycle-banner']) {{ const el = doc.getElementById(id); if (el) el.style.display = 'none'; }}
 const dash = () => g.fetches.filter(f => f.url.startsWith('/api/dashboard')).length;
 S.dashboardEtag = '';
 await g.refresh(); await g.refresh(); await g.refresh();   // (the boot refresh already failed once)

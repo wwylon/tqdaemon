@@ -20,6 +20,10 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.block.mutex` | Waiting on named lock | Named `resources.locks` held by another running task | Wait; or rename lock if it is a config error |
 | `tq.block.scavenger` | Waiting — capacity contended | A `class: scavenger` task waits because other (non-scavenger) work is blocked on capacity. | Self-clears when the queue is idle |
 | `tq.block.backoff` | Waiting — retry backoff | `retry_backoff_sec`: the task failed recently and waits `base × 2^(n-1)` before its next attempt | Self-clears; `tq retry` starts it now |
+| `tq.block.max_attempts` | Blocked — max attempts used | `max_attempts` runs have been used up | Raise `max_attempts` or `tq retry` |
+| `tq.block.service_down` | Waiting — required service down | A `requires_services` health check failed | Start the service; the task starts once it is healthy |
+| `tq.block.service_vram` | Waiting — not enough VRAM for service | The required service is up but free VRAM is below its need | Wait or free VRAM |
+| `tq.block.vram_exceeds_system` | Blocked — VRAM need exceeds the GPU | The declared `gpu_vram_gib` is larger than total GPU memory | Lower `resources.gpu_vram_gib` or run on a bigger GPU |
 
 ## `tq.run.*` — execution outcome
 
@@ -39,6 +43,7 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 |------|-------------|---------|-------------|
 | `tq.stop.ram` | Stopped — host RAM hard limit | Host RAM exceeded `ram_hard_limit_pct`; task status `stopped`. Scheduler may restart when soft clears and anti-flap allows. | Yes — auto-restartable; `tq retry` / `tq force` also work |
 | `tq.stop.vram` | Stopped — GPU VRAM hard limit | GPU VRAM exceeded `vram_hard_limit_pct`; task status `stopped`. Scheduler may restart when soft clears. | Yes — auto-restartable; `tq retry` / `tq force` also work |
+| `tq.stop.killed` | Killed by operator | `tq stop --now` / UI Kill now: the process tree was killed at once, no checkpoint grace; status `interrupted` | No — `tq retry` to run again |
 | `tq.stop.scavenger` | Suspended — preempted for other work | A `class: scavenger` task was cooperatively suspended because non-scavenger work was waiting on capacity. Status `stopped`; restarts (with `resume_args`) once capacity is idle. | Yes — auto-restartable |
 | `tq.dep.cancelled` | Cancelled — dependency failed | `on_dependency_failure: cancel`: a dependency failed, so this queued task was moved to `cancelled`. | `tq retry <root> --downstream` revives it |
 | `tq.dep.negative` | Cancelled — dependency negative | `on_dependency_negative: cancel`: a dependency completed with a negative result. | `tq retry` if you want it to run anyway |
@@ -53,6 +58,7 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.infra.clock_jump` | Host slept/woke — re-queued (only a real gap in the idle wait counts; slow ticks do not) | Sleep/wake orphan reclaim — task interrupted and re-queued | Yes (re-queued) |
 | `tq.infra.clock_jump_flap` | Clock-jump flap | Repeated clock-jump interrupts exceeded `clock_jump_max_requeue` in the rolling window — task left `interrupted`, not auto-requeued | No — use `tq retry` when host is stable |
 | `tq.infra.orphan` | Orphan run — re-queued | Local run left `running` after daemon death / dirty restart — interrupted and re-queued; see `daemon_events` / `tq doctor` | Yes (re-queued) |
+| `tq.infra.orphan_alive` | Orphan run — process still alive | A run row was left `running` after a daemon restart but its process is still alive | Check `tq list`; stop it if unwanted |
 | `tq.infra.hung` | Hung task — re-queued | Remote task showed no stdout progress and no `progress_pct` change for `hung_task_k` consecutive scheduler ticks (only fires for `idempotent: true` tasks) | Yes (re-queued for idempotent tasks) |
 
 **Daemon lifecycle:** unclean exits are recorded in `daemon_events` (`dirty_restart`, `start`, `orphan_requeue`, `clean_shutdown`). Inspect with `tq doctor` or MCP `queue_status` (`last_boot`, `daemon_events`). Hard kills are detected on the next boot via a missing `daemon.clean` marker and/or a stale `daemon.pid`. The daemon handles SIGINT/SIGTERM/Ctrl+Break the same way: running task trees are stopped in parallel, then the pid file is removed and the lease released. Prefer `tq restart` over kill+`tq start`: clean shutdown releases `master_lease`, and a same-host reclaim skips waiting out the 600s TTL when the old PID is already dead.

@@ -1274,7 +1274,7 @@ class ActiveRun:
             )
             self._flush_metrics_json(conn=conn, commit=False)
             conn.commit()
-        except Exception as exc:
+        except (sqlite3.Error, OSError) as exc:
             if not reader_path:
                 raise
             # F-217: the reader thread must never die on a DB error (a crashed reader
@@ -1297,10 +1297,10 @@ class ActiveRun:
             return self.conn
         rc = getattr(self, "_reader_conn", None)
         if rc is None:
-            import sqlite3
+            from tqdaemon.db import open_write_conn
 
-            rc = self._reader_conn = sqlite3.connect(str(self.db_path), timeout=10)
-            rc.execute("PRAGMA synchronous=NORMAL")  # progress writes ~2/s: no fsync each (WAL-safe)
+            # progress writes ~2/s: open_write_conn uses synchronous=NORMAL (WAL-safe, no fsync each)
+            rc = self._reader_conn = open_write_conn(self.db_path, timeout=10)
         return rc
 
     def _close_reader_db(self) -> None:

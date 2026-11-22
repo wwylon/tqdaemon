@@ -89,7 +89,7 @@ export function _patchQueueLiveFromRunning(running) {
         const rem = (typeof _etaRemainingSec === 'function')
           ? _etaRemainingSec(t, live.elapsed_sec, live.progress_pct) : null;
         eta.textContent = rem != null
-          ? (live.progress_pct.toFixed(0) + '% · ETA ' + dur(rem))
+          ? i18n.t('task.pctEta', { pct: live.progress_pct.toFixed(0), dur: dur(rem) })
           : (live.progress_pct.toFixed(0) + '%');
       }
       const elapsedEl = root.querySelector('[data-q-elapsed]');
@@ -385,6 +385,7 @@ export async function refresh() {
       S.sseState = 'error';
       _updateSseIndicator();
       S.refreshResolvers.splice(0).forEach(fn => fn());
+      _promptApiTokenOnce();
       return;
     }
     if (!resp || typeof resp !== 'object' || !resp.status) {
@@ -405,6 +406,7 @@ export async function refresh() {
     S.cfg = s.config || {};
     _updateStatusPill(s);
     _setOffline(false);
+    _setHealthBanner(false);
     _setLifecycle(s.lifecycle, Array.isArray(s.running) ? s.running.length : 0);
     const dotEarly = document.getElementById('live-dot');
     if (dotEarly) dotEarly.classList.add('live');
@@ -562,6 +564,7 @@ export async function refresh() {
       _refreshFailStreak += 1;
       if (_refreshFailStreak >= 3) {
         _setOffline(true);
+        _setHealthBanner(true, 'offline');
         const pill = document.getElementById('daemon-pill');
         if (pill) {
           pill.className = 'status-pill pill-fail';
@@ -571,6 +574,8 @@ export async function refresh() {
         if (dot) dot.classList.remove('live');
         S.sseState = 'error';
         _updateSseIndicator();
+      } else if (_refreshFailStreak >= 2) {
+        _setHealthBanner(true, 'streak');
       }
     }
   } finally {
@@ -588,9 +593,10 @@ export function _setLifecycle(info, runningCount) {
   let key = '';
   if (i.shutting_down) key = i.keep_runs ? 'lifecycle.shutdownHandover' : 'lifecycle.shutdownStopping';
   else if (i.draining) key = 'lifecycle.draining';
-  if (!key) { banner.style.display = 'none'; banner.textContent = ''; return; }
+  if (!key) { banner.style.display = 'none'; banner.textContent = ''; _syncBannerLayout(); return; }
   banner.textContent = i18n.t(key, { n: Number(runningCount || 0) });
   banner.style.display = '';
+  _syncBannerLayout();
   _a11yAnnounce(banner.textContent);
 }
 let _a11yLast = '';
@@ -605,13 +611,84 @@ export function _setOffline(offline) {
   if (offline === _isOffline) return;
   _isOffline = offline;
   const banner = document.getElementById('offline-banner');
-  const header = document.getElementById('main-header');
   if (banner) banner.style.display = offline ? '' : 'none';
-  if (header) header.style.marginTop = offline ? '36px' : '0';
+  _syncBannerLayout();
   _a11yAnnounce(offline
     ? (i18n.t('header.offlineBanner'))
     : (i18n.t('status.online')));
   // Do not call refresh() here — caller already refreshed / is about to.
+}
+
+let _healthBannerOn = false;
+/** Amber banner for high refresh-fail streak or SSE starvation (offline uses #offline-banner). */
+export function _setHealthBanner(on, kind) {
+  const banner = document.getElementById('health-banner');
+  if (!banner) return;
+  const show = !!on && !_isOffline;
+  if (show === _healthBannerOn && !kind) {
+    _syncBannerLayout();
+    return;
+  }
+  _healthBannerOn = show;
+  banner.style.display = show ? '' : 'none';
+  if (show) {
+    const span = banner.querySelector('span') || banner;
+    span.textContent = i18n.t(kind === 'streak' ? 'header.offlineBanner' : 'header.sseStarveBanner');
+    _a11yAnnounce(span.textContent);
+  }
+  _syncBannerLayout();
+}
+
+function _syncBannerLayout() {
+  const header = document.getElementById('main-header');
+  if (!header) return;
+  const offline = document.getElementById('offline-banner');
+  const health = document.getElementById('health-banner');
+  const life = document.getElementById('lifecycle-banner');
+  let top = 0;
+  if (offline && offline.style.display !== 'none') top += 36;
+  if (health && health.style.display !== 'none') top += 36;
+  if (life && life.style.display !== 'none') top += 36;
+  header.style.marginTop = top ? top + 'px' : '0';
+}
+
+let _tokenPromptOpen = false;
+/** One-shot token prompt when the daemon rejects the request (stores localStorage tq_token for api.js). */
+export function _promptApiTokenOnce() {
+  if (_tokenPromptOpen) return;
+  let have = '';
+  try { have = localStorage.getItem('tq_token') || ''; } catch (_) {}
+  if (have) return;
+  const om = typeof globalThis.openModal === 'function' ? globalThis.openModal : null;
+  if (!om) return;
+  _tokenPromptOpen = true;
+  const body = document.createElement('div');
+  body.innerHTML = `<p>${(globalThis.i18n ? globalThis.i18n.t('auth.tokenPrompt') : 'API token required')}</p>`
+    + `<input id="tq-auth-token" type="password" autocomplete="off" style="width:100%;box-sizing:border-box" maxlength="256">`;
+  om({
+    title: globalThis.i18n ? globalThis.i18n.t('auth.tokenPromptTitle') : 'Authentication',
+    body,
+    onDismiss: () => { _tokenPromptOpen = false; },
+    actions: [
+      { label: globalThis.i18n ? globalThis.i18n.t('btn.cancel') : 'Cancel', onClick: () => { _tokenPromptOpen = false; } },
+      {
+        label: globalThis.i18n ? globalThis.i18n.t('btn.ok') : 'OK',
+        primary: true,
+        onClick: () => {
+          const inp = /** @type {HTMLInputElement | null} */ (body.querySelector('#tq-auth-token'));
+          const v = (inp && inp.value || '').trim();
+          _tokenPromptOpen = false;
+          if (!v) return;
+          try { localStorage.setItem('tq_token', v); } catch (_) {}
+          try { sessionStorage.setItem('tq_token', v); } catch (_) {}
+          if (typeof globalThis.showToast === 'function') {
+            globalThis.showToast(globalThis.i18n ? globalThis.i18n.t('auth.tokenSaved') : 'Token saved', 'ok');
+          }
+          if (typeof refresh === 'function') refresh();
+        },
+      },
+    ],
+  });
 }
 
 // I1/I2: SSE connection indicator
@@ -691,7 +768,12 @@ export function startLiveUpdates() {
     if (sec > 30 && S.sseState !== 'error' && S.sseState !== 'paused') {
       S.sseState = 'error'; _updateSseIndicator();
     }
-    if (sec > 30 && S.sseState !== 'paused') _setHealthFavicon('red');
+    if (sec > 30 && S.sseState !== 'paused') {
+      _setHealthFavicon('red');
+      _setHealthBanner(true, 'sse');
+    } else if (sec <= 30 && S.sseState === 'live') {
+      _setHealthBanner(false);
+    }
   }, 1000);
   let _sse = null;
   let _sseActive = false;
@@ -712,6 +794,7 @@ export function startLiveUpdates() {
     _refreshFailStreak = 0;
     S.sseState = 'live'; _updateSseIndicator();
     _setOffline(false);
+    _setHealthBanner(false);
     const dot = document.getElementById('live-dot');
     if (dot) dot.classList.add('live');
     // F-257: dashboard logs use openLogStream — do not _fetchLog on every SSE tick.

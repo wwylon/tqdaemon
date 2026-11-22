@@ -1,4 +1,4 @@
-"""tq retry --force reaches the server as ?force=1 (omnicard3 bug report)."""
+"""tq retry --force reaches the server as ?force=1 (demo-svc bug report)."""
 
 from pathlib import Path
 

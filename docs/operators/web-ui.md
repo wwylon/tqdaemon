@@ -10,7 +10,7 @@ The **health light** left of the counts is the queue-wide verdict from `tq healt
 
 Loads you start (switching tabs, the ⟳ / Refresh buttons, the project filter, Timeline hours) show a thin animated bar at the top once they take longer than 300 ms, and a page shows a spinner until its first load finishes. Background refreshes stay silent.
 
-Language (**English / Polski / 中文 / العربية**, each named in its own language) is the select in the sidebar footer. Arabic sets `dir=rtl` and moves the sidebar to the right. Preferences (⊞) are theme **Dark / Auto / Light**, font size, quiet hours, and an **operator** name (same identity as `TQ_OPERATOR` / `X-TQ-Operator`). When an operator is set, the Queue/History default to **Mine** (tasks with matching `started_by`); **View all** (or the **all ops** chip) clears that scope. Project chips in Mine mode also narrow to projects returned by `GET /api/my-projects`. Auto theme follows the OS color scheme.
+Language (**English / Polski / 中文 / العربية**, each named in its own language) is the select in the sidebar footer. Arabic sets `dir=rtl` and moves the sidebar to the right. Preferences (⊞) are theme **Dark / Auto / Light**, font size, quiet hours, and an **operator** name (same identity as `TQ_OPERATOR` / `X-TQ-Operator`). When an operator is set, the Queue/History default to **Mine** (tasks with matching `started_by`); **View all** (or the **all ops** chip) clears that scope. Project chips in Mine mode also narrow to projects returned by `GET /api/my-projects`. Retry / stop / hold / priority on a task owned by someone else prompts **Override** (`?force=1`); matching prefs operator is enough without a prompt. Auto theme follows the OS color scheme.
 
 Below 768px the rail is icon-only. Labels return when the window is wider.
 
@@ -44,6 +44,8 @@ Below 768px the rail is icon-only. Labels return when the window is wider.
 
 {{topic:page-alerts}}
 
+{{topic:page-messages}}
+
 {{topic:page-audit}}
 
 {{topic:page-api}}
@@ -66,7 +68,7 @@ The UI registers a service worker (`/sw.js`, served by the daemon with a cache v
 
 ## Contributing to the UI scripts
 
-`tqdaemon/static/js/main.js` is the ES-module entry and UI boot (`tqBootApp`). It imports modules under `js/`, exposes helpers as `window.*` shims for templates/`data-click`, registers delegated actions, and boots the shell. Shared UI state lives in `js/core/state.js` (`S` / `window.tqState`). Legacy `/static/app.js` is an empty shim for old caches only.
+`tqdaemon/static/js/main.js` is the ES-module entry and UI boot (`tqBootApp`). It imports modules under `js/`, exposes helpers as `window.*` shims for templates/`data-click`, registers delegated actions, and boots the shell. Shared UI state lives in `js/core/state.js` (`S` / `window.tqState`). The classic `/static/app.js` shim is removed.
 
 - `core/api.js` (fetch and SSE helpers), `core/state.js`, `core/actions.js` (event delegation), `util/format.js` (escaping and formatting), `components/logview.js` and `components/logpanel.js` (log rendering, search, run-log toggles). Other components: `components/modals.js` (generic/YAML/metrics modals and toasts), `components/notifications.js` (bell and alert panel), `components/prefs.js` (theme, font, language popup) `components/drawer.js` (task drawer), `components/sparks.js` (gauge sparklines) `components/taskactions.js` (stop/retry/force/priority, project freeze/stop-all, worker sync), `components/cfgmodal.js` (config modal and the `_sendJson`/`_postJson` helpers), `components/queuefilters.js` (saved filters, selection, bulk actions, export) `components/shortcuts.js` (keyboard shortcuts) `components/mobpicker.js` (mobile task picker), `components/filterbars.js` (project/worker selects, chips, broken-deps banner), `components/runmetrics.js` (running-task metrics and live dashboard patching), `components/fitsnow.js` (dashboard "Fits now" strip from `/api/plan`), `components/runlogs.js` (per-run log plumbing and history toggles) and `components/logdock.js` (bottom log dock). `util/labels.js` holds badges, wait/error labels and resource tags. `core/loader.js` holds the tab loader, `tqLoop` and `tqBusy`; `core/nav.js` holds tab switching and queue jumps. `core/url.js` holds URL state and project selection; `core/refresh.js` holds the refresh cycle, health/offline indicators and SSE live updates.
 - `views/*.js` hold one tab each: queue, dashboard, history, usage, audit, tokens, schedule, alerts, deps, groups, resources, timeline, taskstats and docs (`views/docs.js` also holds the built-in help drawer). Views call shared helpers (`i18n`, `badge`, `refresh`, …) by global name at call time when not imported.

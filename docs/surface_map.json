@@ -11,11 +11,11 @@
     },
     "run": {
       "mcp": ["enqueue_task", "retry_task", "retry_tasks", "patch_task", "stop_task", "hold_task", "unhold_task"],
-      "cli": ["start", "stop-daemon", "restart", "retry", "stop", "suspend", "hold", "unhold", "patch", "reverify", "remove", "group", "suite", "tag"]
+      "cli": ["start", "stop-daemon", "restart", "retry", "claim", "stop", "suspend", "hold", "unhold", "patch", "reverify", "remove", "group", "suite", "tag"]
     },
     "wait_notify": {
-      "mcp": ["wait_for_task", "drain_notifications"],
-      "cli": ["wait", "watch", "tail", "result", "logs"]
+      "mcp": ["wait_for_task", "drain_notifications", "drain_messages", "ack_message"],
+      "cli": ["wait", "watch", "tail", "result", "logs", "messages"]
     },
     "diagnose": {
       "mcp": ["diagnose", "task_result", "report", "explain_error"],
@@ -31,7 +31,7 @@
     },
     "observe": {
       "mcp": ["my_tasks", "attention_list", "task_health", "queue_status", "progress_snapshot", "log_tail", "agent_usage_summary"],
-      "cli": ["status", "list", "describe", "top", "capacity", "my-tasks", "agents", "doctor", "log", "detect", "usage"]
+      "cli": ["status", "list", "describe", "top", "capacity", "my-tasks", "agents", "doctor", "version", "log", "detect", "usage"]
     },
     "admin": {
       "mcp": [],

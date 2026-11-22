@@ -175,6 +175,17 @@ def relocate_project_files(
     n_src = rewrite_yaml_source_prefix(conn, old_root, new_root)
     after_projects = load_projects(home)
     new_proj = after_projects[project]
+    from tqdaemon.messages import emit
+
+    emit(
+        home,
+        "project.relocated",
+        project,
+        title=f"Project folder moved: {project}",
+        summary=f"root: {old_root} -> {new_proj.root}",
+        body="Paths inside your task YAMLs (command, args) and docs that name the old folder are yours to update.",
+        dedupe_key=f"project.relocated:{old_root}:{new_proj.root}",
+    )
     return {
         "ok": True,
         "project": project,

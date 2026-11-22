@@ -6,7 +6,7 @@ args:
   - --hours
   - "6"
   - --project
-  - omnicard3
+  - demo-svc
   - --concurrency
   - "2"
   - --interval-ms
