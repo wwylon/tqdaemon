@@ -8,8 +8,6 @@ Active leases count against the same VRAM budget as running tasks' declared ``gp
 from __future__ import annotations
 
 import sqlite3
-import time
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -85,15 +83,14 @@ def expire_stale(conn: sqlite3.Connection, *, now: datetime | None = None) -> in
     ).fetchall()
     for row in rows:
         stale = False
-        if (
-            row["status"] == "active"
-            and row["expires_at"]
-            and datetime.fromisoformat(row["expires_at"]) <= now
-            or not _pid_alive(row["pid"])
-        ):
-            stale = True
+        if row["status"] == "active":
+            # F-265: TTL expiry and dead-holder checks apply only to active leases.
+            # (Previously `or not _pid_alive` bound loosely and expired waiting rows.)
+            ttl_done = bool(row["expires_at"] and datetime.fromisoformat(row["expires_at"]) <= now)
+            stale = ttl_done or not _pid_alive(row["pid"])
         elif row["status"] == "waiting":
             # A waiter nobody has polled for a day is abandoned.
+            # Dead create-time pid must not expire a waiting lease early.
             stale = datetime.fromisoformat(row["created_at"]) + timedelta(seconds=MAX_TTL_SEC) <= now
         if stale:
             conn.execute(
@@ -106,26 +103,49 @@ def expire_stale(conn: sqlite3.Connection, *, now: datetime | None = None) -> in
     return n
 
 
-def grant_waiting(conn: sqlite3.Connection, free_vram_gib: float, *, now: datetime | None = None) -> list[int]:
-    """Activate waiting leases (priority desc, then FIFO) while they fit in ``free_vram_gib``."""
+def grant_waiting(
+    conn: sqlite3.Connection,
+    free_vram_gib: float,
+    *,
+    now: datetime | None = None,
+    total_vram_gib: float | None = None,
+) -> list[int]:
+    """Activate waiting leases (priority desc, then FIFO) while they fit in ``free_vram_gib``.
+
+    F-395: a lease larger than the whole GPU (``total_vram_gib``) can never fit; it is expired instead of
+    blocking every lease behind it for a day. Each grant is guarded by ``status = 'waiting'`` so a lease
+    released between the SELECT and the UPDATE is not revived.
+    """
     now = now or datetime.now(UTC)
     granted: list[int] = []
     free = float(free_vram_gib)
     rows = conn.execute(
         "SELECT id, vram_gib, ttl_sec FROM gpu_leases WHERE status = 'waiting' ORDER BY priority DESC, id ASC"
     ).fetchall()
+    changed = False
     for row in rows:
         need = float(row["vram_gib"])
+        if total_vram_gib is not None and total_vram_gib > 0 and need > total_vram_gib:
+            conn.execute(
+                "UPDATE gpu_leases SET status = 'expired', released_at = ? WHERE id = ? AND status = 'waiting'",
+                (now.isoformat(), row["id"]),
+            )
+            changed = True
+            continue
         if need > free:
             break  # strict order: a small lease must not overtake the head of the line
         expires = (now + timedelta(seconds=int(row["ttl_sec"]))).isoformat()
-        conn.execute(
-            "UPDATE gpu_leases SET status = 'active', acquired_at = ?, expires_at = ? WHERE id = ?",
+        cur = conn.execute(
+            "UPDATE gpu_leases SET status = 'active', acquired_at = ?, expires_at = ? "
+            "WHERE id = ? AND status = 'waiting'",
             (now.isoformat(), expires, row["id"]),
         )
+        changed = True
+        if cur.rowcount != 1:
+            continue  # released meanwhile: its VRAM stays free
         free -= need
         granted.append(int(row["id"]))
-    if granted:
+    if changed:
         conn.commit()
     return granted
 
@@ -134,7 +154,7 @@ def process_leases(
     conn: sqlite3.Connection, system_info: dict[str, Any], cfg: dict[str, Any], active_runs: dict
 ) -> None:
     """Scheduler step: expire stale leases, then grant waiting ones that fit next to running work."""
-    from tqdaemon.resources import ResourceBudget
+    from tqdaemon.resources import ResourceBudget, gpu_headroom_gib
     from tqdaemon.rows import row_resources
 
     try:
@@ -149,21 +169,8 @@ def process_leases(
         row = getattr(run, "task_row", None)
         if row is not None:
             declared += float(row_resources(row).get("gpu_vram_gib", 0.0) or 0.0)
-    held = max(float(budget.gpu_live), declared + active_vram(conn))
-    free = max(0.0, float(budget.gpu_limit) - held)
-    grant_waiting(conn, free)
-
-
-def wait_until_active(
-    fetch: Callable[[int], dict[str, Any] | None], lease_id: int, *, timeout: float, interval: float = 1.0
-) -> dict[str, Any] | None:
-    """Poll ``fetch(lease_id)`` until the lease is active; None on timeout or a terminal state."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        lease = fetch(lease_id)
-        if lease is None or lease.get("status") in ("released", "expired"):
-            return None
-        if lease.get("status") == "active":
-            return lease
-        time.sleep(interval)
-    return None
+    leased = active_vram(conn)
+    # F-271: same C3 headroom as admission seed — max(live, declared+leases), never live+declared.
+    free = gpu_headroom_gib(budget, declared_tasks_vram=declared, leased_vram=leased)
+    total = float(system_info.get("gpu_vram_gib") or 0.0) or None
+    grant_waiting(conn, free, total_vram_gib=total)

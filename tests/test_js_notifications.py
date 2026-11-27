@@ -128,3 +128,61 @@ console.log('RESULT:' + JSON.stringify({{ saved: g.localStorage.getItem('tq_noti
 """
     )
     assert out["saved"] == "2026-01-01T12:00:00Z"
+
+
+def test_alert_toasts_collapse_per_error_code_for_ten_minutes():
+    out = run_js(
+        EV
+        + """
+const { g } = await setup({ app: true, routes: {} });
+await g.flush();
+const ev = (code, i) => ({ ts: 't' + i, status: 'alert:any_failure', project: 'p' + i, detail: { error_code: code } });
+const t0 = 1_000_000;
+const r = {};
+// one poll: three alerts with the same code -> one toast standing for 3; another code -> its own toast
+r.first = g.tqDedupeAlertToasts([ev('tq.oom', 1), ev('tq.oom', 2), ev('tq.dep', 3), ev('tq.oom', 4)], t0)
+  .map(x => [x.ev.detail.error_code, x.n, x.ev.project]);
+// within 10 minutes the same code is held back; after that the next toast carries the held count
+r.held = g.tqDedupeAlertToasts([ev('tq.oom', 5), ev('tq.oom', 6)], t0 + 60_000).length;
+r.after = g.tqDedupeAlertToasts([ev('tq.oom', 7)], t0 + 11 * 60_000).map(x => [x.ev.detail.error_code, x.n]);
+console.log('RESULT:' + JSON.stringify(r));
+"""
+    )
+    assert out["first"] == [["tq.oom", 3, "p4"], ["tq.dep", 1, "p3"]]
+    assert out["held"] == 0
+    assert out["after"] == [["tq.oom", 3]]  # 2 held + this one
+
+
+def test_panel_collapses_identical_runs_and_quiet_hours_show_on_bell():
+    events = [
+        {
+            "ts": f"2026-01-01T10:0{i}:00Z",
+            "project": "p",
+            "task_id": f"t{i}",
+            "status": "failed",
+            "last_error_code": "tq.oom",
+        }
+        for i in range(3)
+    ] + [{"ts": "2026-01-01T10:09:00Z", "project": "p", "task_id": "z", "status": "completed"}]
+    out = run_js(
+        EV
+        + rf"""
+const {{ g, doc }} = await setup({{ app: true, catalog: true, routes: {{ '/api/notifications': {{ events: {events!r} }} }} }});
+await g.flush();
+const r = {{}};
+g.toggleNotifPanel(); await g.flush();
+const rows = doc.getElementById('notif-list').querySelectorAll('.notif-row');
+r.rows = rows.length;
+r.counts = (doc.getElementById('notif-list').innerHTML.match(/×\d+/g) || []);
+const bell = doc.getElementById('notif-bell'), banner = doc.getElementById('notif-quiet');
+const at = (h, m) => {{ const d = new Date(2026, 0, 1, h, m); return d; }};
+g.localStorage.setItem('tq_quiet_hours', '22:00-07:00');
+r.night = [g.tqSyncQuietIndicator(at(23, 30)), bell.classList.contains('notif-quiet'), banner.hidden, banner.textContent, bell.title];
+r.day = [g.tqSyncQuietIndicator(at(12, 0)), bell.classList.contains('notif-quiet'), banner.hidden];
+console.log('RESULT:' + JSON.stringify(r));
+"""
+    )
+    assert out["rows"] == 2 and out["counts"] == ["×3"]
+    assert out["night"][:3] == [True, True, False]
+    assert "22:00-07:00" in out["night"][3] and "07:00" in out["night"][4]
+    assert out["day"] == [False, False, True]

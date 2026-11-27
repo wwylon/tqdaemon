@@ -240,13 +240,19 @@ await g.tqSetEnabled('p', 't', false);
 await g.tqSetEnabled('p', 't', true);
 r.enable = g.fetches.map(f => f.url).filter(u => u.startsWith('/api/enable/'));
 r.dag = r.dag;
-const prompts = [];
-g.window.prompt = (m, d) => { prompts.push(d); return '42'; };
+// F-285: the priority is asked in a modal: the input starts at the current value; Save posts, Cancel does not.
 g.tqPromptPriority('p', 't', 5);
+const footer = doc.getElementById('gen-modal-footer');
+const prioInput = doc.getElementById('tq-prio-input');
+const shown = prioInput.value;
+prioInput.value = '42';
+await footer.children[1].onclick();
 await g.flush();
-r.prompted = [prompts, g.fetches.filter(f => f.url.startsWith('/api/priority/')).pop().url];
-g.window.prompt = () => null;
-const n = g.fetches.length; g.tqPromptPriority('p', 't', 5); r.cancel = g.fetches.length === n;
+r.prompted = [[shown], g.fetches.filter(f => f.url.startsWith('/api/priority/')).pop().url];
+g.tqPromptPriority('p', 't', 5);
+const n = g.fetches.length;
+await doc.getElementById('gen-modal-footer').children[0].onclick();
+r.cancel = g.fetches.length === n;
 // inline editor: replaces the span with an input; a valid value is posted and stored, an invalid one reverts
 S.queue = [{ project: 'p', task_id: 't', status: 'queued', priority: 5 }];
 g.renderQueue = () => { r.rendered = (r.rendered || 0) + 1; };

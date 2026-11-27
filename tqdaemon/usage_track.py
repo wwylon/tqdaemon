@@ -224,6 +224,16 @@ def prune_api_usage(conn: sqlite3.Connection, keep_days: int = DEFAULT_RETENTION
     return int(cur.rowcount or 0)
 
 
+def prune_usage_snapshot(conn: sqlite3.Connection, keep_days: int = DEFAULT_RETENTION_DAYS) -> int:
+    """F-350: delete ``usage_snapshot`` hour buckets older than ``keep_days`` (it was insert-only and grew forever)."""
+    import time as _t
+
+    cutoff = int(_t.time()) - max(1, int(keep_days)) * 86400
+    cur = conn.execute("DELETE FROM usage_snapshot WHERE ts < ?", (cutoff,))
+    conn.commit()
+    return int(cur.rowcount or 0)
+
+
 def request_channel(headers: Any, path: str) -> str | None:
     """Channel for an HTTP request, or ``None`` to skip counting (MCP counts itself)."""
     via = (headers.get("X-TQ-Via") or "").strip().lower()

@@ -94,8 +94,41 @@ _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CTRL_BREAK_EVENT = 1
 
 
+# Windows priority classes (inherited by every descendant the child starts).
+_PRIORITY_CLASS = {"below_normal": 0x00004000, "idle": 0x00000040}
+_POSIX_NICE = {"below_normal": 10, "idle": 19}
+
+
+def priority_creationflags(level: str | None) -> int:
+    """Extra ``creationflags`` for a task priority level (Windows); 0 for ``normal``/unknown."""
+    if sys.platform != "win32":
+        return 0
+    return _PRIORITY_CLASS.get(str(level or ""), 0)
+
+
+def apply_task_priority(popen_kwargs: dict[str, Any], level: str | None) -> dict[str, Any]:
+    """Return ``popen_kwargs`` with the task priority applied at spawn time on Windows."""
+    extra = priority_creationflags(level)
+    if extra:
+        popen_kwargs["creationflags"] = int(popen_kwargs.get("creationflags", 0) or 0) | extra
+    return popen_kwargs
+
+
+def lower_priority_after_spawn(pid: int, level: str | None) -> None:
+    """POSIX: renice a freshly started child (its later children inherit). Best effort."""
+    if sys.platform == "win32":
+        return
+    inc = _POSIX_NICE.get(str(level or ""), 0)
+    if not inc:
+        return
+    try:
+        os.setpriority(os.PRIO_PROCESS, pid, inc)  # type: ignore[attr-defined]
+    except (OSError, AttributeError):
+        _log.debug("renice of %s failed (best effort)", pid, exc_info=True)
+
+
 def spawn_with_guard(
-    args: list[str], *, kill_on_close: bool = True, **popen_kwargs: Any
+    args: list[str], *, kill_on_close: bool = True, cpu_priority: str | None = None, **popen_kwargs: Any
 ) -> tuple[subprocess.Popen, Any]:
     """Spawn a subprocess with OS-level containment.
 
@@ -104,6 +137,7 @@ def spawn_with_guard(
     tree dies when the daemon exits, without it the job only groups the tree for terminate_guarded.
     On Linux/macOS: guard_handle is the process group id (int).
     """
+    apply_task_priority(popen_kwargs, cpu_priority)
     if sys.platform == "win32":
         job = _create_job_object(kill_on_close)
         proc = subprocess.Popen(args, **popen_kwargs)  # noqa: S603
@@ -118,6 +152,7 @@ def spawn_with_guard(
         # New session → new pgid; kill(-pgid) reaches all descendants
         popen_kwargs.setdefault("start_new_session", True)
         proc = subprocess.Popen(args, **popen_kwargs)  # noqa: S603
+        lower_priority_after_spawn(proc.pid, cpu_priority)
         pgid = os.getpgid(proc.pid)
         return proc, pgid
 

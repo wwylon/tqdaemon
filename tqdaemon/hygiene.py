@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tqdaemon.archive import _movable
+from tqdaemon.dt_utils import parse_utc
 from tqdaemon.rows import has_col
 
 MULTI_USE_MIN_COMPLETED = 5
@@ -262,8 +263,12 @@ def _classify_tasks(
     span_map: dict[tuple[str, str], float] = {}
     for r in span_rows:
         try:
-            a = datetime.fromisoformat(str(r["first_fin"]).replace("Z", ""))
-            b = datetime.fromisoformat(str(r["last_fin"]).replace("Z", ""))
+            # F-336: parse_utc understands both "...Z" and "...+00:00"; stripping only "Z" left mixed rows naive
+            # vs aware and the subtraction raised (the task silently dropped out of the report).
+            a = parse_utc(r["first_fin"])
+            b = parse_utc(r["last_fin"])
+            if a is None or b is None:
+                continue
             span_map[(r["project"], r["task_id"])] = (b - a).total_seconds() / 86400.0
         except (TypeError, ValueError):
             continue

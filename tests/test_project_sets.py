@@ -165,7 +165,7 @@ def test_api_project_sets_and_bulk(tmp_path: Path) -> None:
     assert q["total"] == 2
 
     status, bad = http_request(HandlerClass, "GET", "/api/queue?set=games&project=missing")
-    assert status == 200
+    assert status == 400  # Wave E: an invalid scope is a client error
     assert bad.get("ok") is False
 
 

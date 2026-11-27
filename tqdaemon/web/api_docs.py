@@ -106,6 +106,7 @@ def _register_api_docs() -> None:
     _e("GET", "/api/locks", "Named resource lock occupancy + contention vs project max_tasks")
     _e("GET", "/api/workers", "Registered remote workers")
     _e("GET", "/api/attention", "Tasks needing attention (blocked, failed, etc.)")
+    _e("GET", "/api/failures/summary", "Failed tasks of the last ?hours= (default 24) grouped by error code")
     _e("GET", "/api/capacity", "Current scheduler capacity and headroom")
     _e(
         "POST",
@@ -188,6 +189,11 @@ def _register_api_docs() -> None:
     )
     _e("GET", "/api/logs/<run_id>", "Last N bytes of run log", params={"bytes": "Max bytes (default 256KiB)"})
     _e("GET", "/api/tasks/<project>/<task_id>/yaml", "Raw YAML source for a task")
+    _e(
+        "GET",
+        "/api/tasks/<project>/<task_id>/yaml-history",
+        "Previous UI-saved versions of the YAML (?version=V returns one; undo = PUT it back to /yaml)",
+    )
     _e(
         "GET",
         "/api/tasks/<project>/<task_id>/runs",
@@ -426,6 +432,7 @@ def _register_api_docs() -> None:
             "actor": "Exact actor",
             "action": "Exact action",
             "project": "Exact project",
+            "target": "Exact target (task id for task actions; pair with project)",
             "since": "ISO timestamp, inclusive lower bound",
             "until": "ISO timestamp, inclusive upper bound",
             "before_id": "Return events with id below this (pagination)",
@@ -442,7 +449,12 @@ def _register_api_docs() -> None:
         "POST",
         "/api/tokens",
         "Create a scoped API token",
-        body="JSON {name, scope, projects?} - projects limits a read/write token to project-filtered queue/history/audit reads",
+        body="JSON {name, scope, projects?, expires_in_days?} - projects limits a read/write token to project-filtered queue/history/audit reads; expires_in_days (1-3650) makes it stop working after that long",
+    )
+    _e(
+        "POST",
+        "/api/tokens/<id>/rotate",
+        "Replace a token: a new secret with the same name/scope/projects/lifetime, the old one revoked (admin)",
     )
     _e("DELETE", "/api/tokens/<id>", "Revoke a scoped API token")
     _e("GET", "/api/logs/<run_id>/stream", "SSE live log stream for a run")
@@ -557,6 +569,7 @@ def _register_api_docs() -> None:
         "/api/message-subscriptions",
         "Set one message subscription (admin; body project, channel, mask[], min_severity) in messaging.yaml",
     )
+    _e("POST", "/api/messages/ack-all", "Acknowledge every open message (?project= limits it to one project)")
     _e("POST", "/api/messages/<id>/ack", "Acknowledge a project message (closes a needs_reply request)")
     _e(
         "GET",

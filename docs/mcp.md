@@ -103,11 +103,11 @@ the table below is a quick reference.
 
 Use this map to choose a tool. Full schemas and examples follow below.
 
-- **Submit:** `submit_task`, `submit_matrix`, `list_projects`
+- **Submit:** `submit_task`, `submit_matrix`, `list_projects`, `sync_project`, `validate_task_yaml`, `validate_queue`
 - **Admit:** `capacity`, `why_not_running`
 - **Run:** `enqueue_task`, `retry_task`, `retry_tasks`, `patch_task`, `stop_task`, `hold_task`, `unhold_task`
 - **Wait / notify:** `wait_for_task`, `drain_notifications`, `drain_messages`, `ack_message`
-- **Diagnose:** `diagnose`, `explain_error`, `task_result`, `report`
+- **Diagnose:** `diagnose`, `explain_error`, `task_result`, `report`, `hint_show`, `hint_reset`
 - **Observe:** `my_tasks`, `attention_list`, `task_health`, `queue_status`,
   `progress_snapshot`, `log_tail`, `agent_usage_summary`
 - **Workers, auth, admin:** use the CLI and HTTP guides; MCP does not expose
@@ -441,8 +441,8 @@ Wall-clock cap hits land as `interrupted` + `tq.run.cap`. Checkpointable tasks m
 ### `retry_tasks` — preview or retry a selected batch
 
 Select with `tasks`, `project`, `suite`, `group`, or `downstream_of`. Set
-`dry_run: true` (the default) to return per-task `retry`/`skip` actions without
-changing queue state. With `dry_run: false`, the selected tasks use the same
+`dry_run: true` to return per-task `retry`/`skip` actions without
+changing queue state (preview). Default is `dry_run: false` (F-292 — matches `tq retry`). With `dry_run: false`, the selected tasks use the same
 daemon retry-batch/downstream operations as the CLI. `suite` includes completed
 members; project/group selection defaults to terminal retryable tasks other
 than completed.
@@ -600,6 +600,44 @@ result = drain_notifications(project="myproject", operator="myop", since=last_ts
 Events exist for every terminal task unless `notify_default=0`; in that case fall back to `my_tasks` / `wait_for_task`. The incremental cursor is stored per `operator` in `notify_cursor.json`, so two sessions using the same operator share it — use `since` for an independent cursor.
 
 ---
+
+### `hint_show` / `hint_reset`
+
+Same as `tq hint show` / `tq hint reset`: explain where a task's RAM hint comes
+from, or clear peak samples that feed antiflap/admission.
+
+| Arg | Required | Notes |
+|-----|----------|-------|
+| `project` | **yes** | |
+| `task_id` | **yes** | |
+| `run_id` | no | `hint_reset` only — clear one run |
+
+### `sync_project`
+
+Daemon `POST /api/cli/sync` for one project (YAML → DB). Fails if the daemon is unreachable.
+
+| Arg | Required |
+|-----|----------|
+| `project` | **yes** |
+
+### `validate_task_yaml`
+
+Validate YAML text for a registered project without enqueueing (`tq validate` semantics).
+
+| Arg | Required |
+|-----|----------|
+| `project` | **yes** |
+| `yaml_text` | **yes** |
+
+### `validate_queue`
+
+Lint the YAMLs already in the queue folders, like `tq validate [--deep]`: parse errors and warnings per file; with `deep` also whether each enabled task could run (command exists, `depends_on` targets exist, `ram_gib` / `cpu_cores` fit this host; missing `requires_paths` are warnings). Read-only. Lists are capped (`max_items`, default 200) and `truncated` says so.
+
+| Arg | Required |
+|-----|----------|
+| `project` | no (all projects) |
+| `deep` | no |
+| `max_items` | no |
 
 ## Not implemented (yet)
 

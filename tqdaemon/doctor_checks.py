@@ -18,6 +18,7 @@ from tqdaemon.db import open_ro
 WAL_WARN_BYTES = 512 * 1024 * 1024
 DISK_WARN_BYTES = 2 * 1024**3
 DISK_FAIL_BYTES = 200 * 1024**2
+DB_WARN_BYTES = 2 * 1024**3  # F-350: retention is off by default, so runs/audit/logs grow without bound
 
 
 def _check(name: str, level: str, detail: str) -> dict[str, str]:
@@ -84,6 +85,13 @@ def run_checks(home: Path) -> dict[str, Any]:
             _check_legacy_limits(db, checks)
         except sqlite3.Error as exc:
             checks.append(_check("database", "fail", f"cannot read: {exc}"))
+        try:
+            db_size = db.stat().st_size
+            checks.append(
+                _check("db_size", "warn" if db_size > DB_WARN_BYTES else "ok", f"{db_size / 1024**3:.2f} GiB")
+            )
+        except OSError:
+            pass
         wal = db.with_name(db.name + "-wal")
         if wal.is_file():
             size = wal.stat().st_size

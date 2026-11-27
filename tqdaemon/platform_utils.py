@@ -71,24 +71,3 @@ def pythonw_if_available(python_path: Path) -> Path:
         if pw.is_file():
             return pw
     return python_path
-
-
-def resolve_path(
-    path_str: str,
-    project_root: Path,
-    shared_roots: dict[str, str] | None = None,
-) -> Path:
-    """Resolve a YAML path string to an absolute Path.
-
-    Supports a ``shared:<name>/rest`` prefix that resolves against
-    ``shared_roots[name]`` from worker.yaml / projects.yaml.
-    """
-    if shared_roots and path_str.startswith("shared:"):
-        rest = path_str[len("shared:") :]
-        name, _, tail = rest.partition("/")
-        if name in shared_roots:
-            return Path(shared_roots[name]) / tail
-    p = Path(path_str)
-    if p.is_absolute():
-        return p
-    return project_root / p

@@ -520,4 +520,38 @@ def test_put_task_yaml_rejects_an_invalid_task_spec_and_keeps_the_file(tmp_path:
     )
     assert code == 200 and data["ok"] and data["task_ids"] == ["t"]
     assert path.read_text(encoding="utf-8") == edited
+    # F-304: the save is audited (hashes, not content) ...
+    row = db.execute("SELECT action, detail FROM operator_audit WHERE action = 'task_yaml_save'").fetchone()
+    assert row is not None and "sha256" in row["detail"] and "print(1)" not in row["detail"]
+    # ... and a non-UTF-8 body is a 400, not a dropped connection
+    code, data = http_request(
+        H, "PUT", "/api/tasks/p/t/yaml", b"\xff\xfe\x00", extra_headers={"Content-Type": "text/plain"}
+    )
+    assert code == 400 and "UTF-8" in data["error"]
     db.close()
+
+
+def test_yaml_save_keeps_history_and_restores(tmp_path: Path) -> None:
+    """Round-4 open item: a UI save keeps the replaced text; the history route lists and returns it."""
+    from tqdaemon.db import parse_task_yaml, upsert_task
+
+    H, db, qdir = _env(tmp_path)
+    path = qdir / "t.yaml"
+    first = _yaml("t")
+    path.write_text(first, encoding="utf-8")
+    upsert_task(db, parse_task_yaml(path, Project(name="p", root=qdir.parent.parent, queue_dir=qdir)))
+    db.commit()
+    second = first + "\n# edited\n"
+    code, data = http_request(
+        H, "PUT", "/api/tasks/p/t/yaml", second.encode(), extra_headers={"Content-Type": "text/plain"}
+    )
+    assert code == 200 and data["ok"], data
+    code, hist = http_request(H, "GET", "/api/tasks/p/t/yaml-history")
+    assert code == 200 and len(hist["versions"]) == 1
+    v = hist["versions"][0]["version"]
+    code, one = http_request(H, "GET", f"/api/tasks/p/t/yaml-history?version={v}")
+    assert code == 200 and one["yaml"] == first
+    assert http_request(H, "GET", "/api/tasks/p/t/yaml-history?version=../../x")[0] == 404
+    from tqdaemon.operator_features import scope_allows
+
+    assert not scope_allows("read", "GET", "/api/tasks/p/t/yaml-history")

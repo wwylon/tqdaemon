@@ -574,9 +574,14 @@
   }
   .saved-filters-pop[hidden] { display: none; }
   .sf-item { display: flex; align-items: center; gap: 4px; }
-  .sf-apply, .sf-del {
+  .sf-apply, .sf-del, .sf-link {
     background: none; border: none; color: var(--text); cursor: pointer; font-size: 12px;
   }
+  .sf-link { padding: 4px 6px; opacity: .6; }
+  .sf-link:hover { opacity: 1; }
+  .sf-current { border-bottom: 1px solid var(--border); margin-bottom: 2px; }
+  .sf-current .sf-apply { cursor: default; color: var(--muted); }
+  .sf-current .sf-apply:hover { background: none; }
   .sf-apply { flex: 1; text-align: start; padding: 6px 8px; border-radius: 4px; }
   .sf-apply:hover { background: rgba(145,132,217,0.08); }
   .sf-del { color: var(--muted); padding: 4px 6px; }
@@ -693,6 +698,15 @@
     background: rgba(127, 29, 29, 0.35); border-bottom: 1px solid #8b2e2e;
     color: #fca5a5;
   }
+  /* Queue "top failures" strip (components/failsummary.js) */
+  .fail-summary {
+    display: none; align-items: center; gap: 8px 14px; flex-wrap: wrap;
+    padding: 6px 16px; font-size: 0.8571rem;
+    border-bottom: 1px solid var(--border); color: var(--text2);
+  }
+  .fail-summary-label { font-weight: 600; color: var(--fail); }
+  .fail-code { display: inline-flex; align-items: center; gap: 6px; }
+  .fail-code code { color: var(--text); }
   /* I-10: pulsing live dot */
   .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
   .live-dot.live { background: var(--ok); box-shadow: 0 0 0 0 rgba(46,204,113,.6);
@@ -1157,3 +1171,60 @@ td.task-cell .task-id-mono { overflow-wrap: anywhere; word-break: break-all; }
 .tl-notshown summary { cursor: pointer; }
 .tl-ns-group { margin: 4px 0 4px 12px; }
 .tl-ns-group ul { margin: 2px 0 6px 16px; padding: 0; }
+
+/* Wave F: standby / foreign-port banner (core/api.js noteServiceHeader) */
+.tq-service-banner { position: sticky; top: 0; z-index: 1000; padding: 8px 16px; background: #451a03; color: #fbbf24; font-weight: 600; text-align: center; }
+.tq-service-banner[hidden] { display: none; }
+
+  /* Utility classes for formerly-inline styles in JS views (Phase 3: fewer style="" attributes). */
+  .tq-ml-auto { margin-left: auto; }
+  .tq-cell { padding: 12px 5px; }
+  .tq-text2 { color: var(--text2); }
+  .tq-muted { color: var(--muted); }
+  .tq-xs-muted { font-size: 10px; color: var(--muted); }
+  .tq-sm-muted { font-size: 11px; color: var(--muted); }
+  .tq-sm { font-size: 11px; }
+  .tq-mt2 { margin-top: 2px; }
+  .tq-fw600 { font-weight: 600; }
+  .tq-empty-cell { text-align: center; padding: 20px; color: var(--text2); }
+  .tq-input-sm { padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border);
+    background: var(--bg3); color: var(--text); font-size: 11px; }
+  .dag-focus-note { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; font-size: 0.8571rem; color: var(--text2); }
+
+/* Offline banner: retry countdown + Retry now */
+.tq-offline-retry { margin-inline-start: 8px; font-weight: 400; opacity: .85; }
+.tq-offline-retry-btn { margin-inline-start: 10px; padding: 1px 10px; font: inherit; font-size: 12px; color: #fecaca;
+  background: transparent; border: 1px solid #fca5a5; border-radius: 4px; cursor: pointer; }
+.tq-offline-retry-btn:hover { background: rgba(252,165,165,.15); }
+
+/* Queue column chooser (components/columns.js toggles qhide-<key> on #queue). */
+#queue.qhide-priority thead th:nth-child(2), #queue.qhide-priority #queue-tbody tr[id^="qrow-"] > td:nth-child(2) { display: none; }
+#queue.qhide-status thead th:nth-child(4), #queue.qhide-status #queue-tbody tr[id^="qrow-"] > td:nth-child(4) { display: none; }
+#queue.qhide-started thead th:nth-child(5), #queue.qhide-started #queue-tbody tr[id^="qrow-"] > td:nth-child(5) { display: none; }
+#queue.qhide-finished thead th:nth-child(6), #queue.qhide-finished #queue-tbody tr[id^="qrow-"] > td:nth-child(6) { display: none; }
+#queue.qhide-resources thead th:nth-child(7), #queue.qhide-resources #queue-tbody tr[id^="qrow-"] > td:nth-child(7) { display: none; }
+#queue.qhide-description thead th:nth-child(8), #queue.qhide-description #queue-tbody tr[id^="qrow-"] > td:nth-child(8) { display: none; }
+/* Hidden-until-boot: util/inlinestyle.js moves data-style into el.style and drops the attribute. */
+[data-style*="display:none"] { display: none; }
+
+/* Notifications: quiet-hours indicator and repeat counts (components/notifications.js). */
+#notif-bell.notif-quiet { opacity: .55; }
+#notif-bell.notif-quiet::after { content: '☾'; position: absolute; bottom: -2px; right: -3px; font-size: 10px; }
+.notif-quiet-banner { padding: 6px 14px; font-size: 11px; color: var(--muted); background: var(--bg3); border-bottom: 1px solid var(--border); }
+.notif-quiet-banner[hidden] { display: none; }
+.notif-count { display: inline-block; margin-inline-end: 6px; padding: 0 5px; border-radius: 8px; background: var(--bg3); color: var(--text2); font-weight: 600; }
+
+/* Drawer audit tab (components/drawer.js tqDrawerLoadAudit). */
+.tq-audit-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.tq-audit-ts { color: var(--muted); min-width: 120px; }
+.tq-audit-action { font-weight: 600; }
+.tq-audit-actor { margin-inline-start: auto; color: var(--text2); }
+.tq-audit-detail { flex-basis: 100%; color: var(--muted); font-family: var(--mono, monospace); font-size: 11px; white-space: pre-wrap; word-break: break-word; }
+.tq-audit-err { color: #f87171; font-size: 12px; }
+
+/* Drawer metadata (components/drawer.js; links only for trusted hosts, util/links.js). */
+.tq-meta-row { display: flex; gap: 8px; align-items: baseline; font-size: 12px; padding: 2px 0; }
+.tq-meta-key { color: var(--muted); min-width: 90px; font-family: var(--mono, monospace); font-size: 11px; }
+.tq-meta-text { color: var(--text); word-break: break-word; }
+.tq-meta-link { color: var(--accent); word-break: break-all; }
+.tq-meta-links { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid var(--border); font-size: 12px; }

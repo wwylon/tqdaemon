@@ -9,6 +9,7 @@ Reuses the relocate helpers (backup, running check, path-prefix variants).
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -18,8 +19,9 @@ from typing import Any
 
 from tqdaemon._time import _now
 from tqdaemon.config import load_projects, logs_dir, registry_path
+from tqdaemon.jsonutil import parse_json_list
 from tqdaemon.project_limits import _PROJECT_LIMIT_FIELDS
-from tqdaemon.project_relocate import backup_queue_db, count_running, status_histogram
+from tqdaemon.project_relocate import backup_queue_db, count_running, slash_forms, status_histogram
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -34,6 +36,7 @@ _PLAIN_TABLES = (
     ("usage_snapshot", "project"),
     ("alert_rules", "project"),
     ("submit_keys", "project"),
+    ("messages", "project"),  # F-319: history, acks and dedupe keys follow the project
 )
 # JSON-list columns that may contain the name; (table, column).
 _JSON_LIST_COLUMNS = (("workers", "projects"), ("api_tokens", "projects"))
@@ -157,7 +160,13 @@ def _rename_registry_key(home: Path, old: str, new: str) -> Path:
         raise RenameError(f"could not find exactly one '  {old}:' entry in projects.yaml")
     backup = path.with_name(f"{path.name}.bak-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}")
     shutil.copy2(path, backup)
-    path.write_bytes(pat.sub(lambda m: f"{m.group(1)}{new}{m.group(2)}", text, count=1).encode("utf-8"))
+    # F-398: atomic replace - a crash mid-write used to leave a truncated projects.yaml.
+    import tempfile
+
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(pat.sub(lambda m: f"{m.group(1)}{new}{m.group(2)}", text, count=1).encode("utf-8"))
+    os.replace(tmp, path)
     return backup
 
 
@@ -172,10 +181,7 @@ def _rewrite_json_list(raw: Any, old: str, new: str) -> str | None:
     return json.dumps([new if x == old else x for x in items])
 
 
-def _forms(path: Path) -> list[str]:
-    """The same path spelled with native, forward and back slashes (parallel lists for old/new)."""
-    raw = str(path)
-    return [raw, raw.replace("\\", "/"), raw.replace("/", "\\")]
+_forms = slash_forms  # one implementation, shared with project_relocate
 
 
 def _rewrite_db(conn: sqlite3.Connection, old: str, new: str, *, old_logs: Path, new_logs: Path) -> dict[str, int]:
@@ -209,11 +215,8 @@ def _rewrite_db(conn: sqlite3.Connection, old: str, new: str, *, old_logs: Path,
     for r in _ref_rows(conn, old):  # references live in any project's rows (the renamed ones included)
         sets: dict[str, str] = {}
         for col in _REF_LIST_COLUMNS:
-            try:
-                items = json.loads(r[col] or "[]")
-            except ValueError:
-                continue
-            if isinstance(items, list):
+            items = parse_json_list(r[col])
+            if items:
                 fresh = [_rewrite_ref(x, old, new) if isinstance(x, str) else x for x in items]
                 if fresh != items:
                     sets[col] = json.dumps(fresh)
@@ -325,12 +328,18 @@ def rename_project(home: Path, conn: sqlite3.Connection, old: str, new: str, *, 
 
     summary = plan_rename(home, conn, old, new)
     old_logs, new_logs = logs_dir(home, old), logs_dir(home, new)
+    # F-398: the full DB backup runs before taking the sync lock (it used to stall the tick's sync for its length).
+    db_backup = backup_queue_db(home)
     with _SYNC_LOCK:  # a periodic sync between the yaml edit and the DB update would create NEW/... duplicates
-        db_backup = backup_queue_db(home)
         yaml_backup = _rename_registry_key(home, old, new)
         try:
             conn.commit()
             conn.execute("BEGIN IMMEDIATE")
+            # F-318: plan_rename checked this before the lock; the tick may have admitted a task since. Re-check
+            # under the write lock so no running row moves out from under its runner.
+            running_now = count_running(conn, old)
+            if running_now:
+                raise RenameError(f"{running_now} task(s) started running in {old} meanwhile; stop them and retry")
             done = _rewrite_db(conn, old, new, old_logs=old_logs, new_logs=new_logs)
             if alias:
                 _record_alias(conn, old, new)
@@ -343,6 +352,10 @@ def rename_project(home: Path, conn: sqlite3.Connection, old: str, new: str, *, 
             conn.rollback()
             shutil.copy2(yaml_backup, registry_path(home))  # undo the registry edit
             raise
+        # F-319: once-per-process "sync.error" markers are keyed by project name; the old name is gone.
+        from tqdaemon import yaml_sync
+
+        yaml_sync._SYNC_ERRORS_SEEN.difference_update({k for k in yaml_sync._SYNC_ERRORS_SEEN if k[0] == old})
         moved_files: list[str] = []
         try:
             if old_logs.is_dir():
@@ -356,6 +369,13 @@ def rename_project(home: Path, conn: sqlite3.Connection, old: str, new: str, *, 
                 moved_files.append(f"{arch_old.name} -> {new}.jsonl")
         except OSError as exc:
             summary["warnings"] = [f"DB and projects.yaml renamed, but moving files failed: {exc}"]
+        try:
+            from tqdaemon.messages import rename_project_subscriptions
+
+            if rename_project_subscriptions(home, old, new):  # F-398: subscriptions follow the project
+                moved_files.append(f"messaging.yaml projects.{old} -> {new}")
+        except (OSError, ValueError) as exc:
+            summary.setdefault("warnings", []).append(f"messaging.yaml subscriptions not moved: {exc}")
     summary.update(
         {
             "dry_run": False,

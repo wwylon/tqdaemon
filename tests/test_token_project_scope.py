@@ -13,7 +13,7 @@ from tqdaemon.operator_features import create_token, list_tokens
 from tqdaemon.web import make_handler
 from tqdaemon.web.api_docs import _API_REGISTRY, _register_api_docs
 
-_ALLOWED_GET = ("/api/queue", "/api/history", "/api/audit")
+_ALLOWED_GET = ("/api/queue", "/api/history", "/api/audit", "/api/messages", "/api/messages.atom")
 
 
 @pytest.fixture()

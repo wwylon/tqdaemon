@@ -19,6 +19,7 @@ from typing import Any
 import psutil
 
 from tqdaemon.jsonutil import json_list
+from tqdaemon.platform_proc import apply_task_priority, lower_priority_after_spawn
 from tqdaemon.reap import terminate_tree
 
 _log = logging.getLogger(__name__)
@@ -618,7 +619,11 @@ class WorkerSlot:
                 }
                 if os.name == "nt":
                     popen_kwargs = apply_hide_console_popen_kwargs(popen_kwargs)
+                # Same OS priority policy as master-local tasks (TQ_TASK_CPU_PRIORITY overrides).
+                _prio = os.environ.get("TQ_TASK_CPU_PRIORITY", "below_normal")
+                apply_task_priority(popen_kwargs, _prio)
                 proc = subprocess.Popen(**popen_kwargs)
+                lower_priority_after_spawn(proc.pid, _prio)
                 sl["proc"][0] = proc
                 try:
                     append_entry(home, run_id, {"t": "start", "pid": proc.pid, "started_at": time.time()})

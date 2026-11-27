@@ -5,6 +5,9 @@ import { S } from '../core/state.js';
 import { tqEventSource } from '../core/api.js';
 import { appendLog } from '../util/format.js';
 import { trackLogSse } from './logview.js';
+import { _fetchLog, _sseAppend, _ansiToHtml } from './runlogs.js';
+import { renderHistory } from '../views/history.js';
+import { _drawSparkline } from './sparks.js';
 
 export function applyLogSearch(preId, query, currentIdx) {
   const pre = /** @type {HTMLElement | null} */ (document.getElementById(preId));
@@ -95,7 +98,7 @@ export function logSearchNav(preId, delta) {
  * Open an SSE tail of a running task's log into <pre id=preId>.
  * `maps` = every SSE registry (for the global cap), `map` = this panel's registry,
  * `stateKey` = S-independent key into the `expanded` store so DOM rebuilds restore history.
- * Rendering helpers (_ansiToHtml, _sseAppend, _fetchLog, i18n) are late-bound globals from app.js.
+ * Rendering helpers come from runlogs.js; i18n is the page's classic script.
  */
 export function openLogStream({ runId, maps, map, preId, followId, expanded, stateKey }) {
   const pre = document.getElementById(preId);
@@ -105,7 +108,7 @@ export function openLogStream({ runId, maps, map, preId, followId, expanded, sta
   sse.onmessage = ev => {
     const pre2 = document.getElementById(preId);
     if (!pre2) { sse.close(); delete map[runId]; return; }
-    window._sseAppend(pre2, window._ansiToHtml(ev.data + '\n'));
+    _sseAppend(pre2, _ansiToHtml(ev.data + '\n'));
     const state = expanded[stateKey];
     if (state) appendLog(state, ev.data);
     const follow = /** @type {HTMLInputElement | null} */ (document.getElementById(followId));
@@ -123,7 +126,7 @@ export function openLogStream({ runId, maps, map, preId, followId, expanded, sta
     const closed = ended || sse.readyState === EventSource.CLOSED;
     sse.close(); delete map[runId];
     // Transient stream 404 (stale pool DB snapshot): fall back to a static tail.
-    if (empty) { window._fetchLog(runId, preId); return; }
+    if (empty) { _fetchLog(runId, preId); return; }
     if (pre2 && closed) {
       const endSpan = document.createElement('span');
       endSpan.style.color = 'var(--muted)';
@@ -141,11 +144,11 @@ export function logTailText(text, maxLines) {
   return lines.slice(-maxLines).join('\n');
 }
 
-// ---- History log toggles (state in S.expandedLogs; _fetchLog is still an app.js global) ----
+// ---- History log toggles (state in S.expandedLogs) ----
 export async function toggleHistoryLog(runId, rowId, isRunning) {
   // W3.2: panel-scoped key. Expand rows are mounted only when open (history.js).
   const key = `h:${runId}`;
-  const rerender = () => { try { if (typeof window.renderHistory === 'function') window.renderHistory(); } catch (_) {} };
+  const rerender = () => { try { renderHistory(); } catch (_) {} };
   if (S.expandedLogs[key]) {
     delete S.expandedLogs[key];
     rerender();
@@ -211,7 +214,7 @@ export async function toggleQueueLog(runId, rowId, isRunning) {
   if (btn) btn.textContent = i18n.t('btn.hideLog');
   row.scrollIntoView({ block: 'nearest' });
   if (isRunning && typeof EventSource !== 'undefined') {
-    openLogStream({ runId, maps: [S.logSseMap, S.cardLogSseMap], map: S.logSseMap, preId: `q-log-pre-${runId}`,
+    openLogStream({ runId, maps: [S.logSseMap, S.cardLogSseMap, S.dashLogSseMap], map: S.logSseMap, preId: `q-log-pre-${runId}`,
       followId: `q-log-follow-${runId}`, expanded: S.expandedLogs, stateKey: key });
   } else {
     await _fetchLog(runId, `q-log-pre-${runId}`);

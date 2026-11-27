@@ -1,23 +1,28 @@
 // @ts-check
 // Audit tab: operator audit log table, config rollback and CSV export.
-// Uses app.js globals at call time: tqAct, i18n, showToast, _showPageEmpty, _csvCell.
+// Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
+import { csvCell as _csvCell, downloadBlob } from '../util/download.js';
 import { escHtml, fmt } from '../util/format.js';
 import { fetchJson, latest } from '../core/api.js';
 import { projStyle } from '../util/projcolor.js';
+import { showToast } from '../components/modals.js';
+import { act as tqAct } from '../core/actions.js';
+import { _showPageEmpty } from '../core/loader.js';
 
 
 export async function loadAudit() {
   const live = latest('audit');
   const data = await fetchJson('/api/audit?limit=200', 8000, true);
-  if (!live() || !data) return false;
+  if (!live()) return undefined;  // superseded by a newer load: not a failure (no back-off)
+  if (!data) return false;
   S.auditRows = data.events || [];
   const tb = document.getElementById('audit-tbody');
   if (!tb) return;
   _showPageEmpty('audit-empty', 'audit-wrap', S.auditRows.length === 0);
   tb.innerHTML = S.auditRows.map(r => {
     const pj = r.project
-      ? `<span class="proj-tag" style="${projStyle(r.project)}">${escHtml(r.project)}</span>`
+      ? `<span class="proj-tag" data-style="${projStyle(r.project)}">${escHtml(r.project)}</span>`
       : '';
     return `<tr>
     <td>${escHtml(fmt(r.ts))}</td>
@@ -59,10 +64,5 @@ export function tqExportAudit() {
   for (const r of S.auditRows) {
     lines.push(header.map(k => _csvCell(r[k])).join(','));
   }
-  const blob = new Blob([lines.join('\n')], {type: 'text/csv'});
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'operator-audit.csv';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  downloadBlob(lines.join('\n'), 'text/csv', 'operator-audit.csv');
 }

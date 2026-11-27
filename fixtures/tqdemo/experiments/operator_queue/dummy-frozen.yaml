@@ -4,7 +4,7 @@ command: python
 args: ["scripts/dummy_hang.py", "--hang-sec", "3600"]
 wall_clock_cap_sec: 7200
 priority: 80
-enabled: true
+enabled: false
 resources:
   cpu_cores: 1
 dispatch: local

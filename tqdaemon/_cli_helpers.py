@@ -83,8 +83,9 @@ def _ui_url(home: Path) -> str:
 
     host = "127.0.0.1"
     cfg_host = str(read_config(home).get("bind_host") or "").strip()
-    if cfg_host and cfg_host != "0.0.0.0":  # noqa: S104 - comparing against the wildcard bind address, not binding
-        host = cfg_host
+    # A wildcard bind (IPv4 or IPv6) is reached through loopback; an explicit IPv6 address needs brackets in a URL.
+    if cfg_host and cfg_host not in ("0.0.0.0", "::", "[::]"):  # noqa: S104 - comparing, not binding
+        host = f"[{cfg_host}]" if ":" in cfg_host and not cfg_host.startswith("[") else cfg_host
     return f"http://{host}:{_web_port(home)}"
 
 
@@ -102,13 +103,14 @@ def _ensure_python() -> Path:
     raise SystemExit("Could not find Python executable.")
 
 
-def _split_key(key: str) -> tuple[str, str]:
+def _split_key(key: str, home: Path | None = None) -> tuple[str, str]:
     project, sep, task_id = key.partition("/")
     if not sep or not project or not task_id:
         raise SystemExit(f"Expected 'project/task_id', got: {key!r}")
     from tqdaemon.project_rename import resolve_project_in_home
 
-    return resolve_project_in_home(None, project), task_id  # old id after `tq project rename` still works
+    # Wave E: honour --home (the alias table lives in that home's DB, not always the default one).
+    return resolve_project_in_home(home, project), task_id  # old id after `tq project rename` still works
 
 
 # Statuses where enabled=true does not admit a new run (need tq retry).

@@ -1,8 +1,23 @@
 // @ts-check
 // Queue toolbar: saved filters, status chips, row selection, bulk actions, retry-all and CSV/JSON export.
-// Uses app.js globals at call time (i18n, refresh, renderQueue, openConfirm/openAlert/showToast, ...).
+// Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
+import { csvCell, downloadBlob } from '../util/download.js';
 import { _isRestartStatus } from '../core/nav.js';
+import { _pollJob, _postJson } from './cfgmodal.js';
+import { _populateProjectChips, _updateTagChips } from './filterbars.js';
+import { openConfirm, openModal, showToast } from './modals.js';
+import { _populateSetBar } from './setfilter.js';
+import { postWithOwnership } from './taskactions.js';
+import { act as tqAct, EVENT as TQ_EVENT, THIS as TQ_THIS } from '../core/actions.js';
+import { fetchJson as _fetchJson } from '../core/api.js';
+import { refresh } from '../core/refresh.js';
+import { _syncUrl, setProject, tqViewLink } from '../core/url.js';
+import { tqHiddenQueueCols, tqSetHiddenQueueCols } from './columns.js';
+import { copyText } from '../util/clipboard.js';
+import { escHtml } from '../util/format.js';
+import { _updateGroupChips } from '../views/groups.js';
+import { _queueSelKey, _resetQueueSearchForFilter, _syncQueueSearchClear } from '../views/queue.js';
 
 // v3 queue: saved filters, bulk actions, export, retry-all, empty state
 const _SAVED_FILTER_SEEDS = [
@@ -36,17 +51,36 @@ export function tqFilterLabel(f) {
 export function tqRenderSavedFilters() {
   const pop = document.getElementById('saved-filters-pop');
   if (!pop) return;
+  const linkBtn = (id, title) => `<button type="button" class="sf-link" data-click="${tqAct([['tqCopyViewLink', id, TQ_THIS, TQ_EVENT]])}" title="${escHtml(title)}" aria-label="${escHtml(title)}">🔗</button>`;
+  const current = `<div class="sf-item sf-current">
+      <span class="sf-apply">${escHtml(i18n.t('queue.currentView'))}</span>${linkBtn('', i18n.t('queue.copyViewLink'))}
+    </div>`;
   if (!S.savedFilters.length) {
-    pop.innerHTML = `<div class="sf-empty">${escHtml(i18n.t('queue.savedEmpty'))}</div>`;
+    pop.innerHTML = current + `<div class="sf-empty">${escHtml(i18n.t('queue.savedEmpty'))}</div>`;
     return;
   }
-  pop.innerHTML = S.savedFilters.map(f => {
+  pop.innerHTML = current + S.savedFilters.map(f => {
     const tip = f.today ? ` title="${escHtml(i18n.t('queue.failedTodayNote'))}"` : '';
     return `<div class="sf-item"${tip}>
       <button type="button" class="sf-apply" data-click="${tqAct([['tqApplySavedFilter', String(f.id)]])}">${escHtml(tqFilterLabel(f))}</button>
+      ${linkBtn(String(f.id), i18n.t('queue.copyViewLink'))}
       <button type="button" class="sf-del" data-click="${tqAct([['tqDeleteSavedFilter', String(f.id), TQ_EVENT]])}" title="${escHtml(i18n.t('queue.deleteFilter'))}">×</button>
     </div>`;
   }).join('');
+}
+
+/** Copy a shareable link: to saved view ``id``, or to the current view when ``id`` is empty. */
+export async function tqCopyViewLink(id, btn, ev) {
+  if (ev && ev.stopPropagation) ev.stopPropagation();
+  const f = id ? S.savedFilters.find(x => x.id === id) : null;
+  if (id && !f) return;
+  const link = tqViewLink(f || undefined);
+  try {
+    await copyText(link);
+    showToast(i18n.t('queue.linkCopied'), 'ok');
+  } catch (_) {
+    showToast(link, 'info');  // clipboard blocked (http, permissions): show it so it can be copied by hand
+  }
 }
 export function tqToggleSavedFilters() {
   const pop = document.getElementById('saved-filters-pop');
@@ -84,6 +118,8 @@ export function tqApplySavedFilter(id) {
   if (search) search.value = f.search || '';
   _syncQueueSearchClear();
   tqSyncStatusChips();
+  if (f.sort && f.sort.field) S.queueSort = { field: f.sort.field, dir: f.sort.dir === -1 ? -1 : 1 };
+  if (Array.isArray(f.hide)) tqSetHiddenQueueCols(f.hide);
   const proj = f.project || 'all';
   if (proj !== S.selectedProject) setProject(proj, { keepSearch: true });
   else refresh();
@@ -95,19 +131,35 @@ export function tqDeleteSavedFilter(id, ev) {
   tqPersistSavedFilters();
   tqRenderSavedFilters();
 }
-export function tqSaveCurrentFilter() {
+export async function tqSaveCurrentFilter() {
   const searchEl = /** @type {HTMLInputElement | null} */ (document.getElementById('queue-search'));
   const search = searchEl ? searchEl.value.trim() : '';
   const suggested = [S.queueStatusFilter, search, S.selectedProject].filter(Boolean).join(' · ');
-  const name = window.prompt(i18n.t('queue.saveFilterPrompt'), suggested);
-  if (!name || !name.trim()) return;
+  // F-285: modal prompt instead of window.prompt.
+  const name = await new Promise((resolve) => {
+    openModal({
+      title: i18n.t('queue.saveFilterPrompt'),
+      body: `<input id="tq-save-filter-name" type="text" value="${escHtml(suggested)}" data-style="width:100%">`,
+      actions: [
+        { label: i18n.t('btn.cancel') || 'Cancel', onClick: () => resolve(null) },
+        { label: i18n.t('btn.save') || 'Save', primary: true, onClick: () => {
+          const el = document.getElementById('tq-save-filter-name');
+          resolve(el ? /** @type {HTMLInputElement} */ (el).value : suggested);
+        } },
+      ],
+      onDismiss: () => resolve(null),
+    });
+  });
+  if (!name || !String(name).trim()) return;
   S.savedFilters.push({
     id: 'f-' + Date.now(),
-    name: name.trim(),
+    name: String(name).trim(),
     status: S.queueStatusFilter,
     search: search,
     project: S.selectedProject,
     today: !!S.savedToday,
+    sort: { field: S.queueSort.field, dir: S.queueSort.dir },
+    hide: tqHiddenQueueCols(),
   });
   tqPersistSavedFilters();
   showToast(i18n.t('queue.filterSaved'), 'ok');
@@ -129,14 +181,14 @@ export function tqClearQueueFilter() {
   } catch (e) {}
   _resetQueueSearchForFilter();
   tqSyncStatusChips();
-  if (typeof _updateTagChips === 'function') _updateTagChips();
-  if (typeof _updateGroupChips === 'function') _updateGroupChips();
-  if (typeof _populateSetBar === 'function') _populateSetBar();
-  if (!S.applyingUrl && typeof _syncUrl === 'function') _syncUrl({ replace: false });
+  _updateTagChips();
+  _updateGroupChips();
+  _populateSetBar();
+  if (!S.applyingUrl) _syncUrl({ replace: false });
   if (S.selectedProject !== 'all') {
     setProject('all');
   } else {
-    if (typeof _populateProjectChips === 'function') _populateProjectChips(S.projects);
+    _populateProjectChips(S.projects);
     tqRenderFilterSummary();
     refresh();
   }
@@ -150,7 +202,7 @@ export function tqRenderFilterSummary() {
     chips.push(
       `<span class="fs-chip">${escHtml(label)}`
       + (clearCall
-        ? ` <button type="button" class="cfg-btn" style="padding:0 4px;font-size:11px" data-click="${tqAct(clearCall)}" aria-label="${escHtml(i18n.t('queue.deleteFilter'))}">×</button>`
+        ? ` <button type="button" class="cfg-btn" data-style="padding:0 4px;font-size:11px" data-click="${tqAct(clearCall)}" aria-label="${escHtml(i18n.t('queue.deleteFilter'))}">×</button>`
         : '')
       + `</span>`
     );
@@ -313,8 +365,14 @@ async function _tqBulkActionRun(kind) {
         failed = (res.results || []).length - ok;
       }
     } else {
-      const post = (typeof postWithOwnership === 'function') ? postWithOwnership : _postJson;
-      const res = await post('/api/tasks/retry-batch', { task_ids: sel.map(([p, t]) => `${p}/${t}`) });
+      // F-283: async job when >20 keys (same as archive); poll until done.
+      const ids = sel.map(([p, t]) => `${p}/${t}`);
+      const body = /** @type {Record<string, unknown>} */ ({ task_ids: ids });
+      if (ids.length > 20) body.async = true;
+      let res = await postWithOwnership('/api/tasks/retry-batch', body);
+      if (res && res.job) {
+        res = await _pollJob(res.job) || {};
+      }
       ok = (res.requeued || []).length;
       skipped = (res.skipped || []).length;
     }
@@ -353,8 +411,13 @@ export async function tqRetryAllFailed() {
       let ok = 0, failed = 0;
       if (tasks.length) {
         try {
-          const postAll = (typeof postWithOwnership === 'function') ? postWithOwnership : _postJson;
-          const res = await postAll('/api/tasks/retry-batch', { task_ids: tasks.map(t => `${t.project}/${t.task_id}`) });
+          const ids = tasks.map(t => `${t.project}/${t.task_id}`);
+          const body = /** @type {Record<string, unknown>} */ ({ task_ids: ids });
+          if (ids.length > 20) body.async = true;
+          let res = await postWithOwnership('/api/tasks/retry-batch', body);
+          if (res && res.job) {
+            res = await _pollJob(res.job) || {};
+          }
           ok = (res.requeued || []).length;
           failed = tasks.length - ok - (res.skipped || []).length;
         } catch (e) { failed = tasks.length; }
@@ -383,12 +446,7 @@ export async function tqRetryAllFailed() {
     run();
   }
 }
-export function _csvCell(v) {
-  let s = v == null ? '' : String(v);
-  // Spreadsheet formula injection: neutralise cells that start with = + - @ tab or CR.
-  if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s;
-  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-}
+export { csvCell as _csvCell };  // kept for existing importers / window shim
 export function tqExportQueue(kind) {
   const rows = S.queueExportRows || [];
   const fields = ['project', 'task_id', 'status', 'priority', 'description', 'enqueued_at', 'started_at', 'finished_at', 'progress_pct'];
@@ -402,16 +460,9 @@ export function tqExportQueue(kind) {
     mime = 'application/json';
     ext = 'json';
   } else {
-    body = fields.join(',') + '\n' + rows.map(t => fields.map(k => _csvCell(t[k])).join(',')).join('\n');
+    body = fields.join(',') + '\n' + rows.map(t => fields.map(k => csvCell(t[k])).join(',')).join('\n');
     mime = 'text/csv';
     ext = 'csv';
   }
-  const blob = new Blob([body], { type: mime });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'queue.' + ext;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(a.href);
+  downloadBlob(body, mime, 'queue.' + ext);
 }

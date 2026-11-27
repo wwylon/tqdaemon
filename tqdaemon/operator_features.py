@@ -32,24 +32,43 @@ from tqdaemon.rows import row_get
 _TERMINAL = ("completed", "failed", "interrupted", "suspended", "stopped")
 ALERT_KINDS = ("run_duration", "failed_count", "queued_depth", "vram_pct")
 ALERT_ACTIONS = ("notify", "notify_stop")
-TOKEN_SCOPES = ("read", "write", "admin")
+# `feed` can read exactly one thing: the Atom message feed (feed readers cannot send an Authorization header, so it is
+# the one token that is meant to travel as ?tq_token=). Safe to hand to a reader app.
+TOKEN_SCOPES = ("read", "write", "admin", "feed")
+FEED_PATH = "/api/messages.atom"
 _TOKEN_PREFIX = "tq_live_"  # noqa: S105 - public token prefix, not a secret
 
+# What a `write` token may POST. F-342: one table, consistent by kind - everything an operator does to a task or a
+# project's queue (stop/retry/force/start-now/hold/unhold/priority/enable, freeze/pause and their opposites, bulk
+# and batch forms, rerun, suite/group retry) is allowed; changing the system itself (config, tokens, relocate,
+# rename, YAML editing, workers) is admin-only. `/api/docs` renders this table.
 _WRITE_PREFIXES = (
     "/api/leases",
     "/api/messages/",
     "/api/stop/",
     "/api/retry/",
     "/api/force/",
+    "/api/start-now/",
+    "/api/hold/",
+    "/api/unhold/",
     "/api/enable/",
     "/api/priority/",
     "/api/mark-processed/",
     "/api/project/freeze/",
     "/api/project/unfreeze/",
+    "/api/project/pause/",
+    "/api/project/resume/",
     "/api/project/stop-all/",
     "/api/project-set/",
     "/api/project-sets/",
+    "/api/tasks/bulk",
+    "/api/tasks/retry-batch",
+    # F-382: the bulk form of per-project freeze/pause/stop-all (each is already write) and alert acks.
+    "/api/projects/bulk",
+    "/api/health/ack",
 )
+# Dry-run / ticket POSTs that read tokens may use too (they change nothing).
+_READ_POST_PATHS = frozenset({"/api/sse-ticket", "/api/validate"})
 
 
 _log = logging.getLogger(__name__)
@@ -556,12 +575,15 @@ def list_audit(
     since: str | None = None,
     until: str | None = None,
     before_id: int | None = None,
+    target: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Newest-first audit events. ``since``/``until`` are ISO timestamps (``ts`` is ISO text)."""
+    """Newest-first audit events. ``since``/``until`` are ISO timestamps (``ts`` is ISO text).
+
+    ``target`` is what the action touched; for task actions it is the task id (pair it with ``project``)."""
     limit = max(1, min(int(limit), 2000))
     where: list[str] = []
     params: list[Any] = []
-    for col, val in (("actor", actor), ("action", action), ("project", project)):
+    for col, val in (("actor", actor), ("action", action), ("project", project), ("target", target)):
         if val:
             where.append(f"{col} = ?")
             params.append(val)
@@ -616,25 +638,38 @@ def _clean_projects(projects: Any) -> list[str]:
     return out
 
 
-def create_token(conn: sqlite3.Connection, name: str, scope: str, projects: Any = None) -> dict[str, Any]:
+def create_token(
+    conn: sqlite3.Connection,
+    name: str,
+    scope: str,
+    projects: Any = None,
+    expires_in_days: Any = None,
+    *,
+    commit: bool = True,
+) -> dict[str, Any]:
     name = (name or "").strip()
     allowed = _clean_projects(projects)
-    if allowed and scope.strip() == "admin":
+    scope = (scope or "").strip()  # F-379: normalise before use (scope=None crashed on .strip())
+    if allowed and scope == "admin":
         raise ValueError("admin tokens cannot be limited to projects")
-    scope = (scope or "").strip()
     if not name:
         raise ValueError("name is required")
     if scope not in TOKEN_SCOPES:
         raise ValueError(f"scope must be one of {', '.join(TOKEN_SCOPES)}")
+    days = _clean_expiry_days(expires_in_days)
     secret = _TOKEN_PREFIX + secrets.token_urlsafe(24)
     prefix = secret[:16]
     digest = _hash_token(secret)
-    now = _iso(_now())
+    now_dt = _now()
+    now = _iso(now_dt)
+    expires_at = _iso(now_dt + timedelta(days=days)) if days else None
     cur = conn.execute(
-        "INSERT INTO api_tokens (name, token_hash, prefix, scope, created_at, projects) VALUES (?, ?, ?, ?, ?, ?)",
-        (name, digest, prefix, scope, now, json.dumps(allowed) if allowed else None),
+        "INSERT INTO api_tokens (name, token_hash, prefix, scope, created_at, projects, expires_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (name, digest, prefix, scope, now, json.dumps(allowed) if allowed else None, expires_at),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return {
         "id": cur.lastrowid,
         "name": name,
@@ -642,13 +677,72 @@ def create_token(conn: sqlite3.Connection, name: str, scope: str, projects: Any 
         "scope": scope,
         "projects": allowed,
         "created_at": now,
+        "expires_at": expires_at,
         "token": secret,
     }
 
 
+def _clean_expiry_days(value: Any) -> int | None:
+    """``expires_in_days`` from a request: empty/None = never; otherwise a whole number of days, 1..3650."""
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError  # 1.5 days is not "1 day"
+        days = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("expires_in_days must be a whole number of days") from None
+    if not 1 <= days <= 3650:
+        raise ValueError("expires_in_days must be between 1 and 3650")
+    return days
+
+
+def rotate_token(conn: sqlite3.Connection, token_id: int) -> dict[str, Any] | None:
+    """Replace a token: a new secret with the same name, scope, project list and lifetime; the old one is revoked.
+
+    Returns the new token (secret shown once) or None when the id is unknown, revoked or expired.
+    F-379: one transaction; the guarded revoke makes two concurrent rotates yield one live token, and an
+    expired token is not revived as a fresh one.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute(
+        "SELECT name, scope, projects, created_at, expires_at, revoked_at FROM api_tokens WHERE id = ?", (token_id,)
+    ).fetchone()
+    expired = False
+    if row is not None and row["expires_at"]:
+        try:
+            expired = datetime.fromisoformat(row["expires_at"]) <= _now()
+        except ValueError:
+            expired = True
+    cur = conn.execute(
+        "UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (_iso(_now()), token_id)
+    )
+    if row is None or expired or cur.rowcount != 1:
+        conn.rollback()
+        return None
+    days = None
+    if row["expires_at"]:
+        try:
+            span = datetime.fromisoformat(row["expires_at"]) - datetime.fromisoformat(row["created_at"])
+            days = max(1, round(span.total_seconds() / 86400))
+        except ValueError:
+            days = None
+    try:
+        fresh = create_token(
+            conn, str(row["name"]), str(row["scope"]), _loads_projects(row["projects"]), days, commit=False
+        )
+    except Exception:
+        conn.rollback()
+        raise
+    conn.commit()
+    return fresh
+
+
 def list_tokens(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT id, name, prefix, scope, created_at, last_used_at, revoked_at, projects FROM api_tokens ORDER BY id"
+        "SELECT id, name, prefix, scope, created_at, last_used_at, revoked_at, projects, expires_at "
+        "FROM api_tokens ORDER BY id"
     ).fetchall()
     out = []
     for r in rows:
@@ -666,23 +760,6 @@ def _loads_projects(raw: Any) -> list[str]:
     return [str(x) for x in v] if isinstance(v, list) else []
 
 
-def resolve_token_projects(conn: sqlite3.Connection, provided: str | None) -> list[str] | None:
-    """Project allowlist of a presented API token; ``None`` means unrestricted.
-
-    A token row whose list cannot be parsed fails closed (empty list = nothing allowed).
-    """
-    if not provided:
-        return None
-    try:
-        row = conn.execute(
-            "SELECT projects FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL",
-            (_hash_token(provided),),
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return None
-    return _parse_token_projects(row["projects"] if row is not None else None)
-
-
 def _parse_token_projects(raw: Any) -> list[str] | None:
     """``api_tokens.projects`` → allowlist; None = unrestricted, unparseable fails closed ([])."""
     if not raw:
@@ -696,7 +773,9 @@ def _parse_token_projects(raw: Any) -> list[str] | None:
 
 # Default-deny: a project-scoped token may only call these, and only with ?project= naming
 # allowed projects. Every other route (including unscoped lists) is refused.
-_PROJECT_SCOPED_GET = ("/api/queue", "/api/history", "/api/audit")
+# `/api/messages` and its Atom feed are project-filtered by `?project=` (first value), so a token limited to a project
+# can read that project's own messages (and nothing else); `/api/messages/config` names operator channels: not here.
+_PROJECT_SCOPED_GET = ("/api/queue", "/api/history", "/api/audit", "/api/messages", "/api/messages.atom")
 
 
 def project_scope_allows(projects: list[str], method: str, path: str, query: dict[str, list[str]]) -> bool:
@@ -709,6 +788,14 @@ def project_scope_allows(projects: list[str], method: str, path: str, query: dic
     wanted = [v for v in query.get("project", [])]
     if not wanted or any(v not in projects for v in wanted):
         return False
+    # F-376: ?projects= / ?set= win over ?project= in resolve_set_scope, so a scoped token could name
+    # its own project and still read others. Every name they add must be in the allowlist too; a set
+    # (resolved server-side to arbitrary members) is refused outright for scoped tokens.
+    if query.get("set"):
+        return False
+    for raw in query.get("projects", []):
+        if any(p.strip() and p.strip() not in projects for p in raw.split(",")):
+            return False
     return True
 
 
@@ -760,12 +847,15 @@ def resolve_access_with_projects(
     digest = _hash_token(provided)
     try:
         row = conn.execute(
-            "SELECT id, scope, revoked_at, last_used_at, projects FROM api_tokens WHERE token_hash = ?",
+            "SELECT id, scope, revoked_at, last_used_at, projects, expires_at FROM api_tokens WHERE token_hash = ?",
             (digest,),
         ).fetchone()
     except sqlite3.OperationalError:
         return None, None, None
     if row is None or row["revoked_at"]:
+        return None, None, None
+    expires_at = row_get(row, "expires_at")
+    if expires_at and str(expires_at) <= _iso(_now()):  # expired: as good as revoked
         return None, None, None
     # Wave C3: throttle last_used_at writes (~1/min) to cut SQLite contention on GETs.
     now = _now()
@@ -783,29 +873,78 @@ def resolve_access_with_projects(
         except (TypeError, ValueError):
             should_touch = True
     if should_touch:
-        conn.execute(
-            "UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
-            (_iso(now), row["id"]),
-        )
-        conn.commit()
+        # F-267: never commit on the caller's read TLS conn — open a short write conn.
+        db_file = ""
+        try:
+            db_file = str(conn.execute("PRAGMA database_list").fetchone()[2] or "")
+        except (sqlite3.Error, TypeError, IndexError):
+            db_file = ""
+        if db_file and db_file != ":memory:":
+            from tqdaemon.db import open_write_conn
+
+            try:
+                w = open_write_conn(db_file, timeout=2.0)
+                try:
+                    w.execute(
+                        "UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
+                        (_iso(now), row["id"]),
+                    )
+                    w.commit()
+                finally:
+                    w.close()
+            except sqlite3.Error:
+                pass  # touch is best-effort; auth still succeeds
+        else:
+            try:
+                conn.execute(
+                    "UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
+                    (_iso(now), row["id"]),
+                )
+                conn.commit()
+            except sqlite3.Error:
+                pass
     return str(row["scope"]), "token", _parse_token_projects(row_get(row, "projects"))
+
+
+_WORKER_PREFIXES = (
+    "/api/worker",
+    "/api/transfer/",
+    # F-302: project source, packaged overlays, sync manifests/files and run data carry the same `env:`
+    # content F-117 hides from scoped tokens; only the master auth_token (workers) may fetch them.
+    "/api/bundle/",
+    "/api/package/",
+    "/api/sync/",
+    "/api/data/manifest/",
+    "/api/data/file/",
+    "/api/data/upload/",
+    "/api/data/push/",
+    # (F-381, dropped: /api/data/blob/ and /api/data/snapshot/ already require the run's finalize token.)
+)
 
 
 def is_worker_path(path: str) -> bool:
     path = path.rstrip("/") or "/"
-    return path.startswith("/api/worker") or path == "/api/yield-master" or path.startswith("/api/transfer/")
+    return path == "/api/yield-master" or path.startswith(_WORKER_PREFIXES)
 
 
 def scope_allows(scope: str | None, method: str, path: str) -> bool:
     if scope == "admin":
         return True
     path = path.rstrip("/") or "/"
+    if scope == "feed":
+        return method in ("GET", "HEAD") and path == FEED_PATH
     if method == "GET" or method == "HEAD":
         # F-117: raw YAML (may contain env:) is admin-only for scoped tokens.
-        if path.startswith("/api/tasks/") and path.endswith("/yaml"):
+        if path.startswith("/api/tasks/") and path.endswith(("/yaml", "/yaml-history")):
+            return False
+        # F-305: the token list (names, prefixes, scopes, project lists) is admin-only.
+        if path == "/api/tokens" or path.startswith("/api/tokens/"):
+            return False
+        # F-388: absolute host paths of every project (F-116 keeps paths away from scoped tokens).
+        if path == "/api/project-roots":
             return False
         return scope in ("read", "write")
-    if path == "/api/sse-ticket" and method == "POST":
+    if path in _READ_POST_PATHS and method == "POST":
         return scope in ("read", "write")
     if scope != "write":
         return False
@@ -816,7 +955,12 @@ def scope_allows(scope: str | None, method: str, path: str) -> bool:
         return True
     if path.startswith("/api/groups/") and (path.endswith("/stop") or path.endswith("/retry")):
         return True
-    if path.startswith("/api/tasks/") and path.endswith(("/retry", "/patch", "/priority")):
+    if path.startswith("/api/suites/") and path.endswith("/retry"):
+        return True
+    if path.startswith("/api/runs/") and path.endswith("/rerun"):
+        return True
+    # F-382: claim (take ownership) and hint-reset are per-task operator actions like retry/priority.
+    if path.startswith("/api/tasks/") and path.endswith(("/retry", "/patch", "/priority", "/claim", "/hint-reset")):
         return True
     if path.startswith("/api/project/") and path.endswith("/set"):
         return True
@@ -824,7 +968,11 @@ def scope_allows(scope: str | None, method: str, path: str) -> bool:
 
 
 def pause_task(conn: sqlite3.Connection, project: str, task_id: str) -> tuple[bool, str | None]:
-    """Disable a task (schedule pause). Running tasks are refused."""
+    """Disable a task (schedule pause). Running tasks are refused.
+
+    F-262: when a YAML source exists, the file must be patched successfully before
+    the DB row flips — otherwise a cache-hit sync can push ``enabled: true`` back.
+    """
     row = get_task(conn, project, task_id)
     if row is None:
         return False, "task not found"
@@ -836,15 +984,22 @@ def pause_task(conn: sqlite3.Connection, project: str, task_id: str) -> tuple[bo
 
         try:
             patch_task_yaml(Path(yaml_path), {"enabled": False}, task_id=task_id)
-        except (OSError, ValueError):
-            pass  # DB state still changes; the next YAML sync may re-enable it
+        except (OSError, ValueError) as exc:
+            return False, f"cannot pause: YAML patch failed: {exc}"
     from tqdaemon.db import _now as _db_now
 
+    # F-370: a claim during the YAML patch keeps its 'running' status (no live process on a
+    # 'disabled' row); the task is still disabled for future runs.
     conn.execute(
-        "UPDATE tasks SET enabled = 0, status = 'disabled', updated_at = ? WHERE project = ? AND task_id = ?",
+        "UPDATE tasks SET enabled = 0, "
+        "status = CASE WHEN status = 'running' THEN status ELSE 'disabled' END, updated_at = ? "
+        "WHERE project = ? AND task_id = ?",
         (_db_now(), project, task_id),
     )
     conn.commit()
+    now = conn.execute("SELECT status FROM tasks WHERE project=? AND task_id=?", (project, task_id)).fetchone()
+    if now is not None and now["status"] == "running":
+        return True, "task started meanwhile; it finishes this run and stays paused afterwards"
     return True, None
 
 

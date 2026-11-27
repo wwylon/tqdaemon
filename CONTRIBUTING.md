@@ -13,7 +13,7 @@ uv run tq doctor
 
 ```text
 uv run ruff check tqdaemon/ tests/
-uv run pytest -q -m "not stress"
+uv run pytest -q -n 6 -m "not stress and not slow and not nightly and not flaky"   # same lanes as scripts/ci.ps1 -Mode fast
 uv run python scripts/build_docs.py --check
 ```
 

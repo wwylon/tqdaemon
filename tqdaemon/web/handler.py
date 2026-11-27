@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -45,6 +47,7 @@ from .routes_transfer import TransferRoutes
 from .routes_worker import WorkerRoutes
 from .routes_write import WriteRoutes
 from .sse import SSEMixin
+from .sse import sse_stats as _sse_stats_now
 
 _PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-IP")
 
@@ -77,6 +80,67 @@ def _host_is_local_name(host_header: str) -> bool:
         return False
 
 
+def split_host_port(host_header: str, default_port: int | None = None) -> tuple[str, int | None]:
+    """F-384: one parser for ``Host`` values: ``[::1]:8765``, ``localhost``, ``1.2.3.4:80`` -> (host, port)."""
+    h = (host_header or "").strip().lower()
+    port_s = ""
+    if h.startswith("["):
+        host, _, rest = h[1:].partition("]")
+        port_s = rest[1:] if rest.startswith(":") else ""
+    elif h.count(":") == 1:
+        host, port_s = h.split(":")
+    else:
+        host = h
+    try:
+        port = int(port_s) if port_s else default_port
+    except ValueError:
+        port = default_port
+    return host, port
+
+
+def origin_matches_host(origin: str, host_header: str) -> bool:
+    """F-384: same host AND same port (default ports filled in), IPv6-aware. ``Origin: http://localhost``
+    against ``Host: localhost:8765`` is a different origin (port 80), so it no longer slips through."""
+    o = urlparse(origin)
+    scheme_port = 443 if o.scheme == "https" else 80
+    o_host = (o.hostname or "").lower()
+    try:
+        o_port = o.port or scheme_port
+    except ValueError:
+        return False
+    h_host, h_port = split_host_port(host_header, scheme_port)
+    return o_host == h_host and o_port == h_port
+
+
+def host_gate_ok(cfg: dict, host_header: str) -> bool:
+    """F-298: DNS-rebinding guard. With no ``auth_token`` the API is open, so a page that rebinds
+    ``evil.com`` to 127.0.0.1 would get admin. Refuse API requests whose Host is not this machine
+    (name, hostname, IP literal) or listed in ``allowed_hosts``. With a token set, the token is the gate.
+    """
+    from tqdaemon.auth import token_required
+
+    if token_required(cfg) or _host_is_local_name(host_header):
+        return True
+    h = (host_header or "").strip().lower()
+    h = h[1:].split("]")[0] if h.startswith("[") else (h.split(":")[0] if h.count(":") == 1 else h)
+    extra = {x.strip().lower() for x in str(cfg.get("allowed_hosts") or "").split(",") if x.strip()}
+    return h in extra
+
+
+def _is_loopback_client(client_ip: str) -> bool:
+    """F-345: 127.0.0.1, ::1 and the IPv4-mapped ``::ffff:127.0.0.1`` a dual-stack ``::`` bind reports."""
+    import ipaddress
+
+    if client_ip == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(client_ip.split("%", 1)[0])  # drop an IPv6 zone id
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return bool((mapped or ip).is_loopback)
+
+
 def local_bypass_allowed(cfg: dict, client_ip: str, headers: Any) -> bool:
     """S3: loopback clients skip the token unless ``require_token_local`` is on.
 
@@ -85,7 +149,7 @@ def local_bypass_allowed(cfg: dict, client_ip: str, headers: Any) -> bool:
     """
     if int(cfg.get("require_token_local", 0) or 0):
         return False
-    return client_ip in ("127.0.0.1", "::1", "localhost") and _loopback_bypass_ok(headers)
+    return _is_loopback_client(client_ip) and _loopback_bypass_ok(headers)
 
 
 _query_token_warned = False
@@ -114,13 +178,53 @@ def _loopback_bypass_ok(headers: Any) -> bool:
 
 
 # The UI is same-origin and has no inline scripts (theme-boot.js, data-click delegation).
-# Inline styles remain in rendered markup, so style-src keeps 'unsafe-inline'.
+# No inline styles: markup uses data-style, applied through CSSOM by static/js/util/inlinestyle.js.
 _UI_CSP = (
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "default-src 'self'; script-src 'self'; style-src 'self'; "
     "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
     "worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; "
     "frame-ancestors 'none'; form-action 'self'"
 )
+
+
+_GZIP_STATIC_MAX = 1024 * 1024  # with _GZIP_CACHE_MAX bounds the cache to ~128 MiB worst case
+_GZIP_TYPES = frozenset(
+    {"text/html", "text/css", "text/javascript", "application/javascript", "application/json", "image/svg+xml"}
+)
+_GZIP_CACHE: dict[str, tuple[str, bytes]] = {}  # path -> (etag, gzipped body)
+_GZIP_CACHE_LOCK = threading.Lock()
+_GZIP_CACHE_MAX = 128
+
+
+def _etag_matches(header: str, etag: str) -> bool:
+    """If-None-Match: a list of (possibly weak ``W/``) tags, or ``*``."""
+    if not header:
+        return False
+    want = etag.strip()
+    for tag in header.split(","):
+        tag = tag.strip()
+        if tag == "*" or tag.removeprefix("W/") == want:
+            return True
+    return False
+
+
+def _gzip_static(path: Path, etag: str) -> bytes | None:
+    import gzip
+
+    key = str(path)
+    with _GZIP_CACHE_LOCK:
+        hit = _GZIP_CACHE.get(key)
+    if hit is not None and hit[0] == etag:
+        return hit[1]
+    try:
+        body = gzip.compress(path.read_bytes(), compresslevel=6)
+    except OSError:
+        return None
+    with _GZIP_CACHE_LOCK:
+        if len(_GZIP_CACHE) >= _GZIP_CACHE_MAX:
+            _GZIP_CACHE.pop(next(iter(_GZIP_CACHE)))
+        _GZIP_CACHE[key] = (etag, body)
+    return body
 
 
 class Handler(
@@ -151,7 +255,27 @@ class Handler(
     _commands_condition: threading.Condition
 
     # A client that stalls mid-request (or mid-read) must not pin a pool worker forever.
-    timeout = 120
+    # F-306: but waiting for the request line + headers (before auth) gets a much shorter budget, so a few idle
+    # sockets from the LAN cannot hold every pool thread for minutes. Once headers are in, the body/stream budget applies.
+    timeout = 10
+    BODY_TIMEOUT_SEC = 120
+
+    def _set_socket_timeout(self, seconds: float) -> None:
+        settimeout = getattr(self.connection, "settimeout", None)  # in-process test handlers have no socket
+        if settimeout is not None:
+            try:
+                settimeout(seconds)
+            except OSError:
+                pass
+
+    def parse_request(self) -> bool:
+        ok = super().parse_request()
+        self._set_socket_timeout(self.BODY_TIMEOUT_SEC)
+        return ok
+
+    def handle_one_request(self) -> None:
+        self._set_socket_timeout(self.timeout)  # next request's header wait (keep-alive)
+        super().handle_one_request()
 
     def finish(self) -> None:
         try:
@@ -182,7 +306,15 @@ class Handler(
 
         tls = type(self)._tls
         if not getattr(tls, "conn", None):
-            tls.conn = _open_db(type(self)._db_path, migrate=False)
+            conn = _open_db(type(self)._db_path, migrate=False)
+            # Read-side caches: keep hot pages in RAM so refreshes do not go to disk when the
+            # machine is busy (64 MiB page cache, 256 MiB mmap, in-memory sort temp tables).
+            for pragma in ("cache_size=-65536", "mmap_size=268435456", "temp_store=MEMORY"):
+                try:
+                    conn.execute(f"PRAGMA {pragma}")
+                except (sqlite3.Error, AttributeError):  # AttributeError: test doubles
+                    pass
+            tls.conn = conn
         return tls.conn
 
     def _clear_stale_txn(self) -> None:
@@ -255,6 +387,10 @@ class Handler(
             return True
         cfg = _get_auth_config(self._rconn(), self._db_path)
 
+        if not host_gate_ok(cfg, self.headers.get("Host") or ""):
+            self._send_error_json(421, "Host not allowed (DNS-rebinding guard); set auth_token or allowed_hosts")
+            return False
+
         # W1.1 / F-064: CSRF — reject foreign Origin on state-changing methods.
         # GET /api/worker/next-task mutates queue state (claim), so it is included.
         # Browser same-origin requests typically omit Origin; cross-site navigations send it.
@@ -266,23 +402,10 @@ class Handler(
             return False
         if needs_csrf:
             origin = self.headers.get("Origin") or ""
-            if origin:
-                o = urlparse(origin)
-                host_hdr = (self.headers.get("Host") or "").lower()
-                expected_host = host_hdr.split(":")[0]
-                origin_host = (o.hostname or "").lower()
-                # F-054: host must match; also reject different ports (localhost CSRF).
-                if origin_host != expected_host:
-                    self._send_error_json(403, "Cross-origin request rejected")
-                    return False
-                try:
-                    expected_port = int(host_hdr.split(":")[1]) if ":" in host_hdr else None
-                except ValueError:
-                    expected_port = None
-                origin_port = o.port
-                if expected_port is not None and origin_port is not None and origin_port != expected_port:
-                    self._send_error_json(403, "Cross-origin request rejected")
-                    return False
+            # F-054 / F-384: host and port must match (IPv6-aware, default ports filled in).
+            if origin and not origin_matches_host(origin, self.headers.get("Host") or ""):
+                self._send_error_json(403, "Cross-origin request rejected")
+                return False
 
         # Same-machine localhost bypass: skip token check for loopback clients.
         client_ip = getattr(self, "client_address", (None,))[0] or ""
@@ -291,7 +414,7 @@ class Handler(
 
         qs = self._query()
         qtok = (qs.get("tq_token") or qs.get("token") or [None])[0]
-        if qtok:
+        if qtok and path != "/api/messages.atom":  # the feed token is made for the URL: readers cannot send headers
             _warn_query_token_once()
         provided = extract_request_token(dict(self.headers), qtok)
         ticket = (qs.get("tq_ticket") or [None])[0]
@@ -387,8 +510,18 @@ class Handler(
         self.path = f"/api/tasks/{proj}/{task_id}/retry"
         self._task_retry(proj, task_id)
 
+    def _owner_refused(self, proj: str, task_id: str, qs: dict | None = None) -> bool:
+        """F-383: the cross-operator ownership check stop/hold/priority use; sends the 403 itself."""
+        own_err = self._ownership_gate(proj, task_id, qs if qs is not None else self._query())
+        if own_err:
+            self._json({"ok": False, "error": own_err}, status=403)
+            return True
+        return False
+
     def _post_force(self, mid: str, *, start_now: bool = False) -> None:
         proj, task_id = self._split2(mid)
+        if self._owner_refused(proj, task_id):
+            return
         if start_now:
             from tqdaemon.db import start_now_task
 
@@ -401,6 +534,8 @@ class Handler(
 
     def _post_enable(self, mid: str, qs: dict) -> None:
         proj, task_id = self._split2(mid)
+        if self._owner_refused(proj, task_id, qs):
+            return
         enabled_q = (qs.get("enabled", ["1"])[0] or "1").strip().lower()
         if enabled_q in ("0", "false", "no"):
             ok, err = pause_task(self._wconn(), proj, task_id)
@@ -426,17 +561,29 @@ class Handler(
             self._send_error_json(400, missing)
 
     def _post_task_pair(self, mid: str, fn: Callable[[str, str], None]) -> None:
-        proj, sep, tid = mid.partition("/")
-        if sep:
-            fn(proj, tid)
-        else:
-            self.send_error(400)
+        # F-340: unquote + resolve a renamed project's old id, like every other task route
+        fn(*self._split2(mid))
+
+    def _registered_project(self, mid: str) -> str | None:
+        """F-386: decode, resolve a renamed project's old id, and require a registered project.
+
+        Sends 400/404 itself and returns None; otherwise the canonical name. (Old ids used to answer ok
+        with no effect, and any junk name got a stored flag.)
+        """
+        raw = unquote(mid or "").strip("/")
+        if not raw or "/" in raw:
+            self._send_error_json(400, "project name required")
+            return None
+        name = self._canonical_project(raw)
+        if name not in self._projects_ref():
+            self._send_error_json(404, f"unknown project: {raw}")
+            return None
+        return name
 
     def _post_project_flag(self, mid: str, flag: str, on: bool) -> None:
         """freeze / unfreeze / pause / resume one project."""
-        proj_name = unquote(mid)
-        if not proj_name:
-            self.send_error(400)
+        proj_name = self._registered_project(mid)
+        if proj_name is None:
             return
         from tqdaemon.db import set_project_paused
 
@@ -449,14 +596,17 @@ class Handler(
         self._json({"ok": True})
 
     def _post_project_named(self, mid: str, fn: Callable[[str], None]) -> None:
-        if not mid:
-            self.send_error(400)
+        # relocate / rename / release report unknown projects themselves (with their own status codes);
+        # here only decode and resolve a renamed project's old id (F-386).
+        raw = unquote(mid or "").strip("/")
+        if not raw:
+            self._send_error_json(400, "project name required")
             return
-        fn(mid)
+        fn(self._canonical_project(raw))
 
-    def _post_project_stop_all(self, proj_name: str, qs: dict | None = None) -> None:
-        if not proj_name:
-            self.send_error(400)
+    def _post_project_stop_all(self, mid: str, qs: dict | None = None) -> None:
+        proj_name = self._registered_project(mid)
+        if proj_name is None:
             return
         hard = (((qs or {}).get("hard") or ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
         stopped = 0
@@ -484,9 +634,8 @@ class Handler(
         path = urlparse(self.path).path
         if path.startswith("/api/tasks/") and path.endswith("/yaml"):
             rest = path[len("/api/tasks/") : -len("/yaml")]
-            proj, sep, tid = rest.partition("/")
-            if sep:
-                self._task_save_yaml(proj, tid)
+            if "/" in rest:
+                self._task_save_yaml(*self._split2(rest))  # F-340: alias-aware, unquoted
                 return
         self.send_error(404)
 
@@ -605,6 +754,8 @@ class Handler(
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
+        # F-355: lets a client tell tqdaemon from whatever else may be listening on the port.
+        self.send_header("X-TQ-Service", f"tqdaemon; pid={os.getpid()}")
         super().end_headers()
 
     def _serve_file(self, path: Path, content_type: str) -> None:
@@ -616,26 +767,56 @@ class Handler(
             self.send_error(404)
             return
         etag = f'"{st.st_size:x}-{st.st_mtime_ns:x}"'
-        if self.headers.get("If-None-Match") == etag:
+        if _etag_matches(self.headers.get("If-None-Match", ""), etag):
             self.send_response(304)
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", "no-cache")
+            self.send_header("Vary", "Accept-Encoding")
             self.end_headers()
             return
+        # Small text assets (JS modules, CSS, locales, the help bundle) go out gzipped from an
+        # in-memory cache keyed by the ETag; large or binary files keep streaming below.
+        if (
+            path.is_relative_to(_STATIC)  # UI assets only, never sync / data files
+            and st.st_size <= _GZIP_STATIC_MAX
+            and content_type.split(";")[0].strip() in _GZIP_TYPES
+            and "gzip" in self.headers.get("Accept-Encoding", "").lower()
+        ):
+            gz = _gzip_static(path, etag)
+            if gz is not None:
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Content-Length", str(len(gz)))
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("ETag", etag)
+                if content_type.startswith("text/html"):
+                    self.send_header("Content-Security-Policy", _UI_CSP)
+                self.end_headers()
+                self.wfile.write(gz)
+                return
+        # F-346: stream from the open file. reading the file whole put a sync/data file (up to 256 MiB, data files
+        # uncapped) in memory per request; the length comes from the same handle that is sent.
         try:
-            data = path.read_bytes()
+            fh = open(path, "rb")
         except OSError:
             self.send_error(404)
             return
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("ETag", etag)
-        if content_type.startswith("text/html"):
-            self.send_header("Content-Security-Policy", _UI_CSP)
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            size = os.fstat(fh.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("ETag", etag)
+            self.send_header("Vary", "Accept-Encoding")
+            if content_type.startswith("text/html"):
+                self.send_header("Content-Security-Policy", _UI_CSP)
+            self.end_headers()
+            shutil.copyfileobj(fh, self.wfile, length=1 << 20)
+        finally:
+            fh.close()
 
     def _bulk(self, op: Any) -> None:
         """Run a bulk group/suite op; a refused op becomes its 4xx JSON body (nothing was changed)."""
@@ -649,6 +830,9 @@ class Handler(
         self._json(result)
 
     def _json(self, data: Any, status: int = 200) -> None:
+        if isinstance(data, dict) and "_http_status" in data:  # Wave E: a getter can mark a validation error
+            data = dict(data)
+            status = int(data.pop("_http_status"))
         body = json.dumps(data, default=str).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -658,6 +842,7 @@ class Handler(
 
             body = gzip.compress(body, compresslevel=3)
             self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -727,7 +912,7 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
     "/static/help-bundle.en.json": lambda h: h._serve_file(_STATIC / "help-bundle.en.json", "application/json"),
     "/api/help": lambda h: h._serve_help_api(),
     "/api/status": lambda h: h._json(h._get_status()),
-    "/api/health": lambda h: h._json(h._get_health()),
+    "/api/health": lambda h: h._json({**h._get_health(), "sse": _sse_stats_now()}),
     "/api/dashboard": lambda h: h._get_dashboard_route(),
     "/api/queue": lambda h: h._json(h._get_queue()),
     "/api/tags": lambda h: h._get_tags_route(),
@@ -746,6 +931,7 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/project-roots": lambda h: h._get_project_roots_route(),
     "/api/workers": lambda h: h._json(h._get_workers()),
     "/api/attention": lambda h: h._json(h._get_attention()),
+    "/api/failures/summary": lambda h: h._json(h._get_failure_summary()),
     "/api/capacity": lambda h: h._json(build_capacity(h._rconn(), get_config(h._rconn()))),
     "/api/leases": lambda h: h._get_leases(),
     "/api/messages": lambda h: h._get_messages(),
@@ -821,22 +1007,19 @@ def _logs_route(h: Any, rest: str, path: str) -> None:
 
 
 def _why_route(h: Any, rest: str) -> None:
-    from urllib.parse import unquote
-
     from tqdaemon.why import explain_task
 
-    proj, sep, tid = rest.partition("/")
-    if not sep:
+    if "/" not in rest:
         h.send_error(400)
         return
-    info = explain_task(h._rconn(), unquote(proj), unquote(tid), system=h._system_info or None)
+    proj, tid = h._split2(rest)  # F-340: an old project id resolves through the alias
+    info = explain_task(h._rconn(), proj, tid, system=h._system_info or None)
     h._json(info, status=200 if info.get("ok") else 404)
 
 
 def _task_detail_route(h: Any, rest: str) -> None:
-    proj, sep, tid = rest.partition("/")
-    if sep and tid:
-        h._json(h._get_task_detail(proj, tid))
+    if "/" in rest:
+        h._json(h._get_task_detail(*h._split2(rest)))  # F-340: alias-aware, unquoted
     else:
         h.send_error(400)
 
@@ -892,6 +1075,7 @@ _GET_PREFIX: tuple[_GetRoute, ...] = (
     ("/api/logs/", "", None, lambda h, rest, path: _logs_route(h, rest, path)),
     ("/api/runs/", "", str.isdigit, lambda h, rest, path: h._serve_run_detail(int(rest))),
     ("/api/runs/", "/history", None, lambda h, rest, path: _int_or_400(h, rest, h._serve_run_history)),
+    ("/api/tasks/", "/yaml-history", None, lambda h, rest, path: _split2_or(h, rest, h._serve_yaml_history)),
     ("/api/tasks/", "/yaml", None, lambda h, rest, path: _split2_or(h, rest, h._serve_task_yaml)),
     ("/api/tasks/", "/log-search", None, lambda h, rest, path: _split2_or(h, rest, h._serve_log_search)),
     ("/api/tasks/", "/runs", None, lambda h, rest, path: _split2_or(h, rest, h._serve_task_runs)),
@@ -943,6 +1127,7 @@ _POST_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/yield-master": lambda h: h._post_yield_master(),
     "/api/leases": lambda h: h._post_lease(),
     "/api/message-subscriptions": lambda h: h._post_message_subscription(),
+    "/api/messages/ack-all": lambda h: h._post_messages_ack_all(),
 }
 
 
@@ -961,7 +1146,8 @@ _POST_PREFIX: list[tuple[str, str, Callable[..., None]]] = [
     ("/api/retry/", "", lambda h, m, p, q: h._post_legacy_retry(m)),
     ("/api/force/", "", lambda h, m, p, q: h._post_force(m)),
     ("/api/start-now/", "", lambda h, m, p, q: h._post_force(m, start_now=True)),
-    ("/api/mark-processed/", "", lambda h, m, p, q: h._post_mark_processed(p)),
+    ("/api/mark-processed/", "", lambda h, m, p, q: h._post_mark_processed(p, q)),
+    ("/api/tokens/", "/rotate", lambda h, m, p, q: h._post_token_rotate(m)),
     ("/api/enable/", "", lambda h, m, p, q: h._post_enable(m, q)),
     ("/api/priority/", "", lambda h, m, p, q: h._post_priority(p, q)),
     ("/api/project-limits/", "", lambda h, m, p, q: h._post_project_limits(m)),
@@ -1017,6 +1203,17 @@ def _instrument_handler() -> None:
                     return orig(self)
                 except BadRequest as exc:
                     self._send_error_json(400, str(exc))
+                except (BrokenPipeError, ConnectionError, TimeoutError):
+                    raise  # the client went away; the server's handle_error already treats this as normal
+                except Exception as exc:  # noqa: BLE001 - last resort for a route bug: answer, do not drop the socket
+                    # F-338: an uncaught exception used to close the connection with no response at all (the CLI then
+                    # reported "master did not answer"). If nothing was sent yet, send a JSON 500.
+                    _log.exception("unhandled error in %s %s", self.command, self.path)
+                    if getattr(self, "_tq_status", None) is None:
+                        try:
+                            self._send_error_json(500, f"internal error ({type(exc).__name__}); see daemon.log")
+                        except OSError:
+                            pass
                 finally:
                     _record_request(self, t0)
 

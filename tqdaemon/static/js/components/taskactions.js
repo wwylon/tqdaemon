@@ -1,13 +1,17 @@
 // @ts-check
 // Task and project actions: stop/retry/force/mark-processed/enable, priority editing, project freeze/stop-all,
-// worker sync and the project root bar. Uses app.js globals at call time (refresh, renderQueue, _postJson,
-// openConfirm/openAlert/showToast, _dagRefreshAfterAction, ...).
+// worker sync and the project root bar.
 import { S } from '../core/state.js';
 import { fetchJson } from '../core/api.js';
 import { qrowId, escHtml } from '../util/format.js';
-import { openModal } from './modals.js';
-// showToast / showUndoToast / openConfirm / openAlert / _postJson / toastResult stay
-// call-time globals so tests can stub g.showToast etc.
+import { openModal, openAlert, openConfirm, showToast, showUndoToast } from './modals.js';
+import { copyText } from '../util/clipboard.js';
+import { _postJson, toastResult } from './cfgmodal.js';
+import { tqPaintDrawerBody, tqPaintDrawerHead } from './drawer.js';
+import { _populateProjectChips } from './filterbars.js';
+import { refresh } from '../core/refresh.js';
+import { _dagRefreshAfterAction } from '../views/deps.js';
+import { renderQueue } from '../views/queue.js';
 
 // ---- Task actions ----
 
@@ -42,16 +46,10 @@ function _isOwnershipErr(msg) {
 
 /** Confirm cross-operator override; resolves true/false. */
 function _confirmOwnershipForce(detail) {
-  const confirmFn = (typeof openConfirm === 'function')
-    ? openConfirm
-    : (typeof globalThis !== 'undefined' && typeof globalThis.openConfirm === 'function')
-      ? globalThis.openConfirm
-      : null;
-  if (!confirmFn) return Promise.resolve(false);
   return new Promise(resolve => {
     let settled = false;
     const done = (v) => { if (!settled) { settled = true; resolve(!!v); } };
-    confirmFn(
+    openConfirm(
       i18n.t('confirm.ownershipForce', { detail: String(detail || '') }),
       () => done(true),
       {
@@ -72,19 +70,16 @@ class OwnershipCancelled extends Error {
 
 /**
  * POST JSON with ownership qs; on ownership 403, ask to force and retry once.
- * Uses call-time ``_postJson`` so tests can stub it. Cancel throws OwnershipCancelled
- * (callers should not show a failure alert).
+ * Cancel throws OwnershipCancelled (callers should not show a failure alert).
  */
 export async function postWithOwnership(url, body) {
-  const post = typeof _postJson === 'function' ? _postJson : null;
-  if (!post) throw new Error('postWithOwnership: _postJson missing');
   try {
-    return await post(ownershipUrl(url), body);
+    return await _postJson(ownershipUrl(url), body);
   } catch (e) {
     const msg = String((e && e.message) || e);
     if (!_isOwnershipErr(msg)) throw e;
     if (!(await _confirmOwnershipForce(msg))) throw new OwnershipCancelled();
-    return await post(ownershipUrl(url, { force: true }), body);
+    return await _postJson(ownershipUrl(url, { force: true }), body);
   }
 }
 
@@ -145,10 +140,7 @@ export async function copyTaskYaml(project, taskId, btn) {
     const r = await fetch(`/api/tasks/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}/yaml`);
     if (!r.ok) { openAlert(i18n.t('task.yamlNotFound')); return; }
     const text = await r.text();
-    await navigator.clipboard.writeText(text);
-    const orig = btn.textContent;
-    btn.textContent = i18n.t('btn.copied');
-    setTimeout(() => { btn.textContent = orig; }, 1500);
+    await copyText(text, btn);
   } catch(e) {
     openAlert(i18n.t('modal.copyFailedMsg', {error: e}), i18n.t('modal.copyFailedTitle'));
   }
@@ -218,7 +210,7 @@ export function _optimisticQueueStatus(project, taskId, status) {
 /** History: re-queue a run's task with the args that run used (POST /api/runs/<id>/rerun). */
 export function tqRerunRun(runId) {
   openConfirm(i18n.t('history.rerunConfirm').replace('{id}', runId), () =>
-    toastResult(postWithOwnership(`/api/runs/${encodeURIComponent(runId)}/rerun`), i18n.t('toast.retried'), refresh));
+    toastResult(postWithOwnership(`/api/runs/${encodeURIComponent(runId)}/rerun`), i18n.t('toast.retried'), () => refresh()));
 }
 
 // Stop is sent after a short grace period with an Undo toast (a stopped run cannot be resumed
@@ -245,15 +237,15 @@ function _promptStopReason() {
   }
   return new Promise(resolve => {
     const chips = STOP_REASON_PRESETS.map((p, i) =>
-      `<label class="stop-reason-chip" style="display:inline-flex;align-items:center;gap:4px;margin:2px 6px 2px 0;cursor:pointer">
+      `<label class="stop-reason-chip" data-style="display:inline-flex;align-items:center;gap:4px;margin:2px 6px 2px 0;cursor:pointer">
         <input type="radio" name="tq-stop-reason" value="${escHtml(p.id)}"${i === 0 ? ' checked' : ''}>
         ${escHtml(i18n.t(p.labelKey) || p.id)}</label>`
     ).join('');
     const body = document.createElement('div');
-    body.innerHTML = `<div style="margin-bottom:8px">${escHtml(i18n.t('stopReason.prompt'))}</div>
-      <div style="margin-bottom:8px">${chips}</div>
+    body.innerHTML = `<div data-style="margin-bottom:8px">${escHtml(i18n.t('stopReason.prompt'))}</div>
+      <div data-style="margin-bottom:8px">${chips}</div>
       <input id="tq-stop-reason-custom" type="text" maxlength="200" placeholder="${escHtml(i18n.t('stopReason.customPlaceholder'))}"
-        style="width:100%;box-sizing:border-box;padding:6px 8px">`;
+        data-style="width:100%;box-sizing:border-box;padding:6px 8px">`;
     let settled = false;
     const finish = (val) => { if (!settled) { settled = true; resolve(val); } };
     openModal({
@@ -332,7 +324,7 @@ export async function holdTask(btn, project, taskId, durationSec) {
       const picked = await new Promise(resolve => {
         openModal({
           title: i18n.t('holdReason.title'),
-          body: `<div style="margin-bottom:8px">${escHtml(i18n.t('holdReason.prompt'))}</div>
+          body: `<div data-style="margin-bottom:8px">${escHtml(i18n.t('holdReason.prompt'))}</div>
             <label><input type="radio" name="tq-hold-dur" value="300" checked> ${escHtml(i18n.t('hold.duration.5m'))}</label><br>
             <label><input type="radio" name="tq-hold-dur" value="900"> ${escHtml(i18n.t('hold.duration.15m'))}</label><br>
             <label><input type="radio" name="tq-hold-dur" value="3600"> ${escHtml(i18n.t('hold.duration.1h'))}</label>`,
@@ -636,9 +628,19 @@ export function tqSetPriority(project, taskId, prio) {
     .catch(err => showToast(String(err.message || err), 'err'));
 }
 export function tqPromptPriority(project, taskId, cur) {
-  const v = window.prompt((i18n.t('ctx.promptPriority')), String(cur));
-  if (v === null) return;
-  tqSetPriority(project, taskId, v);
+  // F-285: modal instead of window.prompt.
+  openModal({
+    title: i18n.t('ctx.promptPriority'),
+    body: `<input id="tq-prio-input" type="number" min="0" max="100" value="${escHtml(String(cur))}" data-style="width:100%">`,
+    actions: [
+      { label: i18n.t('btn.cancel') || 'Cancel', onClick: () => {} },
+      { label: i18n.t('btn.save') || 'Save', primary: true, onClick: () => {
+        const el = document.getElementById('tq-prio-input');
+        // Return the promise so openModal awaits the POST (F-295).
+        return el ? tqSetPriority(project, taskId, /** @type {HTMLInputElement} */ (el).value) : undefined;
+      } },
+    ],
+  });
 }
 export function tqSetEnabled(project, taskId, on) {
   return _postJson(`/api/enable/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}?enabled=${on ? 1 : 0}`)

@@ -1,11 +1,17 @@
 // @ts-check
-// In-UI notification bell: unseen badge, panel, alert toasts and alert detail html. Uses app.js globals at call
-// time: tqAct, TQ_THIS, i18n, friendlyErrorText, tab.
+// In-UI notification bell: unseen badge, panel, alert toasts and alert detail html.
+// Repeats are collapsed: one toast per alert kind + error code per 10 minutes, and consecutive identical
+// panel rows show once with a ×N count. Quiet hours (prefs) mute desktop notifications and show on the bell.
+// Helpers are imported; i18n is the page's classic script.
 import { tqInQuietHours } from './prefs.js';
 import { escHtml, dur, fmt } from '../util/format.js';
+import { dismissOnOutsideClick } from '../util/popover.js';
 import { showToast } from './modals.js';
 import { STATUS_HEX } from '../util/colors.js';
 import { projStyle } from '../util/projcolor.js';
+import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
+import { tab } from '../core/nav.js';
+import { friendlyErrorText } from '../util/labels.js';
 
 // W6.5: in-UI notification bell
 let _notifSince = '';
@@ -16,7 +22,59 @@ export function toggleNotifPanel() {
   _notifPanelOpen = !_notifPanelOpen;
   const p = document.getElementById('notif-panel');
   if (p) p.style.display = _notifPanelOpen ? 'block' : 'none';
-  if (_notifPanelOpen) _fetchNotifications(true);
+  if (_notifPanelOpen) { tqSyncQuietIndicator(); _fetchNotifications(true); }
+}
+
+function _quietSpec() {
+  try { return localStorage.getItem('tq_quiet_hours') || ''; } catch (_) { return ''; }
+}
+
+/** Bell + panel show when quiet hours are active (desktop notifications are muted then). */
+export function tqSyncQuietIndicator(now) {
+  const spec = _quietSpec();
+  const quiet = tqInQuietHours(spec, now || new Date());
+  const range = spec.replace(/\s+/g, '');
+  const bell = document.getElementById('notif-bell');
+  if (bell) {
+    bell.classList.toggle('notif-quiet', quiet);
+    const base = i18n.t('notif.title');
+    bell.title = quiet ? base + ' — ' + i18n.t('notif.quietUntil', { t: range.split('-')[1] || '' }) : base;
+  }
+  const banner = document.getElementById('notif-quiet');
+  if (banner) {
+    banner.hidden = !quiet;
+    banner.textContent = quiet ? i18n.t('notif.quietOn', { range }) : '';
+  }
+  return quiet;
+}
+
+/** Dedupe key: kind of event + error code (+ project for panel rows). */
+export function tqNotifKey(ev, withProject) {
+  const d = ev.detail || {};
+  const code = d.error_code || ev.last_error_code || '';
+  const proj = withProject ? String(ev.project || d.project || '') : '';
+  return [String(ev.status || ''), code, proj].join('|');
+}
+
+const TOAST_DEDUPE_MS = 10 * 60 * 1000;
+const _toastSeen = new Map();  // key -> { at: ms of last toast, held: alerts swallowed since }
+
+/** Group new alert events by kind + error code; return the ones to toast, each with how many it stands for. */
+export function tqDedupeAlertToasts(events, nowMs) {
+  const groups = new Map();
+  for (const e of events) {
+    const k = tqNotifKey(e, false);
+    const g = groups.get(k);
+    if (g) { g.n++; g.ev = e; } else groups.set(k, { ev: e, n: 1 });
+  }
+  const out = [];
+  for (const [k, g] of groups) {
+    const seen = _toastSeen.get(k);
+    if (seen && nowMs - seen.at < TOAST_DEDUPE_MS) { seen.held += g.n; continue; }
+    out.push({ ev: g.ev, n: g.n + (seen ? seen.held : 0) });
+    _toastSeen.set(k, { at: nowMs, held: 0 });
+  }
+  return out;
 }
 
 export function _notifMarkRead() {
@@ -82,11 +140,11 @@ function _syncNotifProjectOptions(events) {
 export function tqAlertDetailHtml(ev) {
   const d = ev.detail || {};
   const rows = [];
-  const add = (k, v) => { if (v != null && v !== '') rows.push(`<div><span style="color:var(--muted)">${escHtml(k)}:</span> ${escHtml(String(v))}</div>`); };
+  const add = (k, v) => { if (v != null && v !== '') rows.push(`<div><span class="tq-muted">${escHtml(k)}:</span> ${escHtml(String(v))}</div>`); };
   if (d.project && d.task_id) {
     rows.push(
-      `<div><span style="color:var(--muted)">task:</span> `
-      + `<span class="proj-tag" style="display:inline;${projStyle(d.project)}">${escHtml(d.project)}</span>`
+      `<div><span class="tq-muted">task:</span> `
+      + `<span class="proj-tag" data-style="display:inline;${projStyle(d.project)}">${escHtml(d.project)}</span>`
       + `/<span class="task-id-mono">${escHtml(d.task_id)}</span></div>`
     );
   }
@@ -102,10 +160,10 @@ export function tqAlertDetailHtml(ev) {
   if (d.failed_tasks && d.failed_tasks.length) add(i18n.t('notif.failedTasks'), d.failed_tasks.join(', '));
   if (d.last_hour_runs) add(i18n.t('notif.runsLastHour'), Object.entries(d.last_hour_runs).map(([k, v]) => k + ' ' + v).join(', '));
   const tail = (d.log_tail || []).length
-    ? `<pre style="margin:6px 0 0;padding:6px 8px;background:var(--bg3);border-radius:4px;white-space:pre-wrap;font-size:11px">${escHtml(d.log_tail.join('\n'))}</pre>` : '';
+    ? `<pre data-style="margin:6px 0 0;padding:6px 8px;background:var(--bg3);border-radius:4px;white-space:pre-wrap;font-size:11px">${escHtml(d.log_tail.join('\n'))}</pre>` : '';
   const open = (d.project && d.task_id)
-    ? `<div style="margin-top:6px"><button type="button" class="cfg-btn" data-click="${tqAct([['tqOpenDrawer', String(d.project), String(d.task_id)]])}" data-click-stop>${escHtml(i18n.t('btn.detail'))}</button></div>` : '';
-  return `<div style="font-size:12px;line-height:1.5">${rows.join('')}${tail}${open}</div>`;
+    ? `<div data-style="margin-top:6px"><button type="button" class="cfg-btn" data-click="${tqAct([['tqOpenDrawer', String(d.project), String(d.task_id)]])}" data-click-stop>${escHtml(i18n.t('btn.detail'))}</button></div>` : '';
+  return `<div data-style="font-size:12px;line-height:1.5">${rows.join('')}${tail}${open}</div>`;
 }
 export function tqToggleAlertDetail(el) {
   const d = el.querySelector('.alert-detail');
@@ -136,10 +194,11 @@ export function _fetchNotifications(showAll) {
       const events = data.events || [];
       if (!showAll) {
         if (_notifToastSince !== null) {
-          events.filter(e => (e.ts || '') > _notifToastSince).forEach(e => {
+          const fresh = events.filter(e => (e.ts || '') > _notifToastSince && String(e.status || '').startsWith('alert:'));
+          tqDedupeAlertToasts(fresh, Date.now()).forEach(({ ev: e, n }) => {
             const st = String(e.status || '');
-            if (!st.startsWith('alert:')) return;
-            const msg = e.description || (e.project + '/' + e.task_id + ' ' + st);
+            const more = n > 1 ? '\n' + i18n.t('notif.similar', { n: n - 1 }) : '';
+            const msg = (e.description || (e.project + '/' + e.task_id + ' ' + st)) + more;
             const kind = (st === 'alert:any_failure' || st === 'alert:tq_stopped' || st === 'alert:task_frozen' || st === 'alert:run_anomaly')
               ? 'err' : 'info';
             const ttl = e.detail && e.detail.title;
@@ -147,6 +206,7 @@ export function _fetchNotifications(showAll) {
             _desktopNotify(e, ttl || st, msg);
           });
         }
+        tqSyncQuietIndicator();
         let latest = _notifToastSince || '';
         events.forEach(e => {
           if ((e.ts || '') > latest) latest = e.ts;
@@ -172,40 +232,42 @@ export function _renderNotifPanel(events) {
   _syncNotifProjectOptions(events);
   const filtered = (events || []).filter(_notifPassesFilters);
   if (!filtered.length) {
-    list.innerHTML = `<div style="padding:16px;color:var(--muted);text-align:center">${i18n.t('notif.noNotifications')}</div>`;
+    list.innerHTML = `<div data-style="padding:16px;color:var(--muted);text-align:center">${i18n.t('notif.noNotifications')}</div>`;
     return;
   }
   const STATUS_ICON = {completed:'✓', failed:'✗', interrupted:'⚠', suspended:'⏸', stopped:'⏹', started:'▶'};
   const STATUS_CLR = STATUS_HEX;
-  list.innerHTML = [...filtered].reverse().map(ev => {
+  // Newest first; a run of identical events (same kind, error code and project) shows once with ×N.
+  const rows = [];
+  for (const ev of [...filtered].reverse()) {
+    const prev = rows[rows.length - 1];
+    if (prev && tqNotifKey(prev.ev, true) === tqNotifKey(ev, true)) { prev.n++; prev.unseen = prev.unseen || (ev.ts || '') > _notifSince; continue; }
+    rows.push({ ev, n: 1, unseen: (ev.ts || '') > _notifSince });
+  }
+  list.innerHTML = rows.map(({ ev, n, unseen }) => {
     const st = String(ev.status || '');
     const isAlert = st.startsWith('alert:');
     const icon = isAlert ? '!' : (STATUS_ICON[ev.status] || '•');
     const clr = isAlert ? '#f59e0b' : (STATUS_CLR[ev.status] || '#6b7280');
-    const unseen = (ev.ts || '') > _notifSince;
     const d = ev.ts ? new Date(ev.ts).toLocaleTimeString() : '';
+    const count = n > 1 ? `<span class="notif-count" title="${escHtml(i18n.t('notif.repeatTitle', { n }))}">×${n}</span>` : '';
     const label = isAlert
-      ? `<strong>${escHtml((ev.detail && ev.detail.title) || st)}</strong><div style="white-space:pre-line;font-size:12px">${escHtml(ev.description || '')}</div>
+      ? `<strong>${escHtml((ev.detail && ev.detail.title) || st)}</strong><div data-style="white-space:pre-line;font-size:12px">${escHtml(ev.description || '')}</div>
          <div class="alert-detail" hidden>${tqAlertDetailHtml(ev)}</div>`
-      : `<strong><span class="proj-tag" style="display:inline;${projStyle(ev.project||'')}">${escHtml(ev.project||'')}</span>/${escHtml(ev.task_id||'')}</strong>
-      <span class="notif-status" style="color:${clr}">${escHtml(ev.status||'')}</span>`;
+      : `<strong><span class="proj-tag" data-style="display:inline;${projStyle(ev.project||'')}">${escHtml(ev.project||'')}</span>/${escHtml(ev.task_id||'')}</strong>
+      <span class="notif-status" data-style="color:${clr}">${escHtml(ev.status||'')}</span>`;
     const err = (!isAlert && ev.last_error_code)
       ? `<span class="notif-err" title="${escHtml(ev.last_error_code)}">${escHtml(friendlyErrorText(ev.last_error_code, ev.block_reason || ''))}</span>` : '';
     return `<div class="notif-row${unseen ? ' unseen' : ''}${isAlert ? ' clickable' : ''}" ${isAlert ? `data-click="${tqAct([['tqToggleAlertDetail', TQ_THIS]])}"` : ''}>
-      <span class="notif-icon" style="color:${clr}">${icon}</span>
+      <span class="notif-icon" data-style="color:${clr}">${icon}</span>
       <div class="notif-body">${label}${err}</div>
-      <span class="notif-time">${d}</span>
+      <span class="notif-time">${count}${d}</span>
     </div>`;
   }).join('');
 }
 
 // Close panel on outside click
-if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('click', function(e) {
-  if (!_notifPanelOpen) return;
-  const panel = document.getElementById('notif-panel');
-  const bell = document.getElementById('notif-bell');
-  if (panel && !panel.contains(/** @type {Node} */ (e.target)) && bell && !bell.contains(/** @type {Node} */ (e.target))) {
-    _notifPanelOpen = false;
-    panel.style.display = 'none';
-  }
+dismissOnOutsideClick('notif-panel', 'notif-bell', {
+  isOpen: () => _notifPanelOpen,
+  close: panel => { _notifPanelOpen = false; panel.style.display = 'none'; },
 });

@@ -9,7 +9,6 @@ from typing import Any
 
 # Broad shared namespace so method bodies keep working with minimal churn.
 from .deps import (
-    _live_run_dict,
     _slim_status_payload,
     json,
 )
@@ -17,6 +16,7 @@ from .deps import (
 # T-201 / F-146: one status compute per DB path shared across SSE clients (≤2s TTL).
 _status_snap_lock = threading.Lock()
 _status_snap_by_db: dict[str, dict[str, Any]] = {}
+_status_compute_locks: dict[str, threading.Lock] = {}
 _STATUS_SNAP_TTL_SEC = 2.0
 
 
@@ -31,6 +31,24 @@ def clear_status_snapshot_cache() -> None:
 
 SSE_KEEPALIVE_SEC = 15.0
 
+# Open streams by kind, for /api/status and /api/health (the semaphore only knows how many are free).
+_sse_open = {"events": 0, "logs": 0}
+_sse_open_lock = threading.Lock()
+
+
+def _sse_track(kind: str, delta: int) -> None:
+    with _sse_open_lock:
+        _sse_open[kind] = max(0, _sse_open[kind] + delta)
+
+
+def sse_stats() -> dict[str, int]:
+    """Live-stream slots: open event streams, open log streams, and the daemon-wide cap they share."""
+    from .responses import SSE_MAX_STREAMS
+
+    with _sse_open_lock:
+        events, logs = _sse_open["events"], _sse_open["logs"]
+    return {"events": events, "logs": logs, "open": events + logs, "max": SSE_MAX_STREAMS}
+
 
 class SSEMixin:
     def _shared_status(self) -> dict[str, Any]:
@@ -41,10 +59,18 @@ class SSEMixin:
             entry = _status_snap_by_db.get(db_key)
             if entry is not None and (now - float(entry["ts"])) < _STATUS_SNAP_TTL_SEC:
                 return entry["data"]
-        fresh = self._get_status()
-        with _status_snap_lock:
-            _status_snap_by_db[db_key] = {"ts": _time_mod.monotonic(), "data": fresh}
-        return fresh
+            compute_lock = _status_compute_locks.setdefault(db_key, threading.Lock())
+        # F-352: one thread recomputes when the snapshot expires; the others wait and reuse its result. Before,
+        # every SSE client thread that saw the expiry ran _get_status() itself (a burst of identical queries).
+        with compute_lock:
+            with _status_snap_lock:
+                entry = _status_snap_by_db.get(db_key)
+                if entry is not None and (_time_mod.monotonic() - float(entry["ts"])) < _STATUS_SNAP_TTL_SEC:
+                    return entry["data"]
+            fresh = self._get_status()
+            with _status_snap_lock:
+                _status_snap_by_db[db_key] = {"ts": _time_mod.monotonic(), "data": fresh}
+            return fresh
 
     def _stream_log_sse(self, run_id: int) -> None:
         """E1: GET /api/logs/<run_id>/stream — SSE stream of log output for a run."""
@@ -53,11 +79,13 @@ class SSEMixin:
         if not self._sse_semaphore.acquire(blocking=False):
             self._send_error_json(503, "Too many SSE connections; try again later")
             return
+        _sse_track("logs", 1)
         try:
             self._stream_log_sse_body(run_id)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
+            _sse_track("logs", -1)
             self._sse_semaphore.release()
 
     def _stream_log_sse_body(self, run_id: int) -> None:
@@ -115,8 +143,12 @@ class SSEMixin:
             self.wfile.write(b"retry: 3000\n\n")  # reconnect delay hint for EventSource
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
+        # F-341: a reconnect that cannot send the Last-Event-ID header (a fresh EventSource with a new one-time
+        # ticket) passes the same offset as ?last_id=, so it resumes instead of replaying the last 32 KiB.
+        query = self._query() if getattr(self, "path", None) else {}  # in-process test handlers have no request line
+        raw_resume = self.headers.get("Last-Event-ID") or (query.get("last_id") or [None])[0]
         try:
-            resume_at = int(self.headers.get("Last-Event-ID") or -1)
+            resume_at = int(raw_resume or -1)
         except (TypeError, ValueError):
             resume_at = -1
 
@@ -136,7 +168,9 @@ class SSEMixin:
                 init = raw.decode("utf-8", errors="replace")
                 if start > 0 and "\n" in init:
                     init = init.split("\n", 1)[1]
-                if init and not _send(init):
+                # The tail carries the offset it ends at: without an id, an EventSource that reconnected after
+                # receiving only the tail had nothing to resume from and was sent the whole tail again.
+                if init and not _send(init, offset):
                     return
             except OSError:
                 offset = log_path.stat().st_size if log_path.exists() else 0
@@ -256,15 +290,17 @@ class SSEMixin:
             return False
 
     def _stream_sse(self) -> None:
-        """Stream typed SSE: snapshot on connect, metrics every 2s, transition on start/stop."""
+        """Stream typed SSE: snapshot on connect, a slim default frame every 2s, transition on start/stop."""
         if not self._sse_semaphore.acquire(blocking=False):
             self._send_error_json(503, "Too many SSE connections; try again later")
             return
+        _sse_track("events", 1)
         try:
             self._stream_sse_body()
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
+            _sse_track("events", -1)
             self._sse_semaphore.release()
 
     def _stream_sse_body(self) -> None:
@@ -328,14 +364,8 @@ class SSEMixin:
                             )
                             if not alive:
                                 break
-                    if alive:
-                        alive = self._sse_event(
-                            "metrics",
-                            {
-                                "running": [_live_run_dict(t) for t in running],
-                                "queued_count": status.get("queued_count", 0),
-                            },
-                        )
+                    # (F-405: the per-tick `metrics` frame is gone - nothing read it; the default frame below carries
+                    # the same running list and counts.)
 
                 # T-201: also emit default ``message`` so browser onmessage works.
                 # Named events above carry transitions; keep one slim default payload.

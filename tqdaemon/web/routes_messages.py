@@ -52,6 +52,16 @@ class MessageRoutes:
             self._audit("message_ack", detail=f"message {mid}")  # type: ignore[attr-defined]
         self._json({"ok": ok, "id": mid}, status=200 if ok else 404)  # type: ignore[attr-defined]
 
+    def _post_messages_ack_all(self) -> None:
+        """POST /api/messages/ack-all[?project=P] - close every open message (of one project)."""
+        from tqdaemon.messages import ack_all
+
+        project = self._project_from_qs()  # type: ignore[attr-defined]
+        n = ack_all(self._wconn(), project)  # type: ignore[attr-defined]
+        if n:
+            self._audit("message_ack_all", project or "*", detail=f"{n} message(s)")  # type: ignore[attr-defined]
+        self._json({"ok": True, "acked": n})  # type: ignore[attr-defined]
+
     def _msg_home(self) -> Any:
         from pathlib import Path
 

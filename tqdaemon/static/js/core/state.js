@@ -45,8 +45,10 @@ export const S = {
   queueSelectAnchor: null,  // last clicked row key for shift-click range select
   kbdTaskKey: null,
   drawerTask: null,
+  drawerMeta: null,
   docsCurrentId: null,
   docsSectionId: null,
+  dagFocus: '',  // deps graph focus 'project/task' (ancestors + descendants only); '' = whole graph
   applyingUrl: false,
   queueSearchDebounce: null,
   historySearchDebounce: null,

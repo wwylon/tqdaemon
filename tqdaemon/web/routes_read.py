@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Any
+from urllib.parse import unquote
 
+from tqdaemon import yaml_history
 from tqdaemon._db_tasks import bulk_prior_run_seconds, get_task
 from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.daemon_state import lifecycle_info
+from tqdaemon.failure_summary import failure_summary
 from tqdaemon.rows import has_col, row_get
 from tqdaemon.web.responses import format_server_timing
 
 # Broad shared namespace so method bodies keep working with minimal churn.
 from .deps import (
-    _GIT_SHA,
     _STATIC,
     SCHEMA_VERSION,
     UTC,
@@ -41,6 +44,7 @@ from .deps import (
     datetime,
     get_config,
     get_running_tasks,
+    git_sha,
     hashlib,
     html,
     json,
@@ -66,6 +70,46 @@ from .deps import (
 _workers_cache_by_db: dict[str, tuple[float, list]] = {}
 _workers_cache_ttl = 1.0
 _SQL_IN_CHUNK = 400  # F-147: stay under SQLite's ~999 bind-variable limit
+
+
+def _sse_stats() -> dict[str, int]:
+    from .sse import sse_stats
+
+    return sse_stats()
+
+
+def _count_open_messages(conn: Any) -> int:
+    from tqdaemon.messages import count_open
+
+    return count_open(conn)
+
+
+def _qs_int(qs: dict, key: str, default: int, lo: int, hi: int) -> int:
+    """F-337: an integer query parameter clamped to ``[lo, hi]``; a missing or malformed value is ``default``.
+
+    The copy-pasted ``min(int(...), N)`` parsers had no lower bound: ``?limit=-1`` became SQLite ``LIMIT -1``
+    (no limit at all) on the queue, history and dashboard endpoints.
+    """
+    try:
+        value = int((qs.get(key) or [default])[0])
+    except (TypeError, ValueError, IndexError):
+        return default
+    return max(lo, min(hi, value))
+
+
+def _qs_float(qs: dict, key: str, default: float, lo: float, hi: float) -> float:
+    """F-337: a finite float query parameter clamped to ``[lo, hi]`` (``nan`` / ``inf`` / junk -> ``default``)."""
+    import math
+
+    try:
+        value = float((qs.get(key) or [default])[0])
+    except (TypeError, ValueError, IndexError):
+        return default
+    if not math.isfinite(value):
+        return default
+    return max(lo, min(hi, value))
+
+
 # Secrets / fencing tokens that must never leave the master via the read API.
 _WORKER_SECRET_COLS = frozenset({"credential_hash", "session_id", "instance_id"})
 
@@ -77,6 +121,8 @@ _LOCK_CONTENTION_CACHE: dict[str, tuple[Any, Any]] = {}
 
 # Coalesce identical /api/dashboard builds under load (GIL + SQLite contention).
 _DASH_CACHE_TTL_SEC = 0.8
+# With a dashboard change token the key itself changes when the snapshot must; the TTL only caps memory age.
+_DASH_CACHE_KEYED_TTL_SEC = 10.0
 _dash_cache_lock = threading.Lock()
 # cache_key → (monotonic_ts, etag, uncompressed_body_bytes, phases)
 _dash_cache: dict[str, tuple[float, str, bytes, dict[str, float]]] = {}
@@ -91,6 +137,24 @@ def _dashboard_path_key(path: str) -> str:
     base, qs = path.split("?", 1)
     parts = [p for p in qs.split("&") if p and not p.startswith("timing=")]
     return base + ("?" + "&".join(parts) if parts else "")
+
+
+_log = logging.getLogger(__name__)
+# F-388: generated docs pages: no scripts at all, inline <style> allowed.
+_DOCS_CSP = "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+
+
+def _metadata_obj(raw: Any) -> dict[str, Any]:
+    """Task ``metadata`` (stored as JSON text) as a dict; anything unreadable or not an object is {}."""
+    import json
+
+    if isinstance(raw, dict):
+        return raw
+    try:
+        val = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return val if isinstance(val, dict) else {}
 
 
 class ReadRoutes:
@@ -168,6 +232,21 @@ class ReadRoutes:
             return
         self._json({"operator": op, "projects": list_operator_projects(self._rconn(), operator=op)})
 
+    def _serve_yaml_history(self, project: str, task_id: str) -> None:
+        """GET /api/tasks/<p>/<t>/yaml-history[?version=V] - kept versions of a UI-saved YAML (newest first), or the
+        text of one version. Undo = PUT that text back to /yaml (validated, ownership-gated, audited)."""
+        project = self._canonical_project(unquote(project))
+        task_id = unquote(task_id)
+        version = (self._query().get("version") or [""])[0]
+        if version:
+            text = yaml_history.read_version(self._home, project, task_id, version)
+            if text is None:
+                self._send_error_json(404, "unknown version")
+                return
+            self._json({"ok": True, "version": version, "yaml": text})
+            return
+        self._json({"ok": True, "versions": yaml_history.list_versions(self._home, project, task_id)})
+
     def _serve_help_api(self) -> None:
         from tqdaemon.docs_loader import build_help_payload
 
@@ -177,7 +256,9 @@ class ReadRoutes:
         try:
             self._json(build_help_payload(tab, lang))
         except Exception as exc:  # noqa: BLE001 - any help error becomes a 500
-            self._send_error_json(500, f"help error: {exc}")
+            _log.warning("help payload failed for tab=%s", tab, exc_info=True)  # F-388: details stay in the log
+            del exc
+            self._send_error_json(500, "help error")
 
     def _serve_docs(self, path: str) -> None:
         from tqdaemon.docs_loader import load_manifest, render_guide, render_reference
@@ -221,6 +302,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         raw = page.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Security-Policy", _DOCS_CSP)  # F-388
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -229,6 +311,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         body = _build_api_docs_html().encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Security-Policy", _DOCS_CSP)  # F-388
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -261,7 +344,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             projects_q=projects_q,
         )
 
-    def _get_status(self, timings: dict[str, float] | None = None) -> dict[str, Any]:  # noqa: C901
+    def _get_status(self, timings: dict[str, float] | None = None) -> dict[str, Any]:
         _t0 = time.perf_counter()
         cfg = get_config(self._rconn())
         qs = self._query()
@@ -406,12 +489,14 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             "project_colors": self._project_colors(cfg),
             "version": _ver,
             "schema_version": SCHEMA_VERSION,
-            "git_sha": _GIT_SHA,
+            "git_sha": git_sha(),
             "daemon_cpu_pct": daemon_cpu_pct,
             "daemon_rss_mb": daemon_rss_mb,
             "status_counts": counts,
             "project_states": project_states(self._rconn()),
             "alert_firing": count_system_alert_firing(self._rconn()),
+            "unacked_messages": _count_open_messages(self._rconn()),  # live Messages tab badge
+            "sse": _sse_stats(),  # live-stream slots in use (the UI warns when they run out)
             "health": health,
             "lifecycle": lifecycle_info(cfg),
         }
@@ -513,13 +598,10 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
                 payload["my_projects"] = list_operator_projects(self._rconn(), operator=op)
         elif tab == "history":
             try:
-                offset = int(qs.get("offset", [0])[0])
+                offset = _qs_int(qs, "offset", 0, 0, 1_000_000_000)
             except (ValueError, IndexError):
                 offset = 0
-            try:
-                limit = min(int(qs.get("limit", [100])[0]), 1000)
-            except (ValueError, IndexError):
-                limit = 100
+            limit = _qs_int(qs, "limit", 100, 1, 1000)
             hist_project, hist_projects, hist_err = self._set_scope_from_qs(qs)
             if hist_err:
                 hist_project, hist_projects = None, []
@@ -562,7 +644,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         try:
             from tqdaemon.web.change_tracker import tracker_for
 
-            ver = tracker_for(self._db_path).token()
+            ver = tracker_for(self._db_path).dashboard_token()
             if ver is not None:
                 raw_key = f"{os.getpid()}|{ver}|{_dashboard_path_key(self.path)}"
                 cheap_key = "v" + hashlib.sha256(raw_key.encode()).hexdigest()[:15]
@@ -579,7 +661,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             with _dash_cache_lock:
                 hit = _dash_cache.get(cache_key)
                 now = time.monotonic()
-                if hit is not None and now - hit[0] < _DASH_CACHE_TTL_SEC:
+                if hit is not None and now - hit[0] < (_DASH_CACHE_KEYED_TTL_SEC if cheap_key else _DASH_CACHE_TTL_SEC):
                     self._send_dashboard_bytes(
                         etag=hit[1],
                         body=hit[2],
@@ -651,15 +733,12 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         qs = self._query()
         project, projects, scope_err = self._set_scope_from_qs(qs)
         if scope_err:
-            return {"ok": False, "error": scope_err, "tasks": [], "total": 0}
+            return {"ok": False, "error": scope_err, "tasks": [], "total": 0, "_http_status": 400}
         try:
-            offset = max(0, int(qs.get("offset", [0])[0]))
+            offset = _qs_int(qs, "offset", 0, 0, 1_000_000_000)
         except (ValueError, IndexError):
             offset = 0
-        try:
-            limit = min(int(qs.get("limit", [200])[0]), 5000)
-        except (ValueError, IndexError):
-            limit = 200
+        limit = _qs_int(qs, "limit", 200, 1, 5000)
         return _get_queue_response(
             self._rconn(),
             project=project,
@@ -696,7 +775,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             from tqdaemon.hygiene import build_hygiene_report
 
             try:
-                older = float(qs.get("older_than_days", ["30"])[0])
+                older = _qs_float(qs, "older_than_days", 30.0, 0.0, 3650.0)
             except (ValueError, IndexError, TypeError):
                 older = 30.0
             return build_hygiene_report(self._rconn(), project=project, days=days, older_than_days=older)
@@ -709,11 +788,11 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         qs = self._query()
         project = qs.get("project", [None])[0]
         try:
-            days = max(1, min(int(qs.get("days", ["7"])[0]), 366))
+            days = _qs_int(qs, "days", 7, 1, 366)
         except (ValueError, IndexError):
             days = 7
         try:
-            older = float(qs.get("older_than_days", ["30"])[0])
+            older = _qs_float(qs, "older_than_days", 30.0, 0.0, 3650.0)
         except (ValueError, IndexError, TypeError):
             older = 30.0
         return build_hygiene_report(self._rconn(), project=project, days=days, older_than_days=older)
@@ -723,7 +802,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
 
         qs = self._query()
         try:
-            limit = min(max(int(qs.get("limit", ["20"])[0]), 1), 200)
+            limit = _qs_int(qs, "limit", 20, 1, 200)
         except ValueError:
             limit = 20
         return build_plan(self._rconn(), limit=limit)
@@ -734,23 +813,20 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         project = qs.get("project", [None])[0]
         task_id = qs.get("task_id", [None])[0]
         if not project or not task_id:
-            return {"error": "project and task_id required"}
+            return {"ok": False, "error": "project and task_id required", "_http_status": 400}
         return build_diagnose(self._rconn(), project, task_id, home=self._home)
 
     def _get_history(self) -> dict[str, Any]:
         qs = self._query()
         project_filter, projects_filter, scope_err = self._set_scope_from_qs(qs)
         if scope_err:
-            return {"ok": False, "error": scope_err, "runs": [], "total": 0}
+            return {"ok": False, "error": scope_err, "runs": [], "total": 0, "_http_status": 400}
         search = qs.get("search", [""])[0].strip()
         try:
-            offset = int(qs.get("offset", [0])[0])
+            offset = _qs_int(qs, "offset", 0, 0, 1_000_000_000)
         except (ValueError, IndexError):
             offset = 0
-        try:
-            limit = min(int(qs.get("limit", [100])[0]), 1000)
-        except (ValueError, IndexError):
-            limit = 100
+        limit = _qs_int(qs, "limit", 100, 1, 1000)
         return _get_history_response(
             self._rconn(),
             project=project_filter,
@@ -821,6 +897,18 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             "tag_projects": {t: sorted(ps) for t, ps in tag_projects.items()},
         }
 
+    def _get_failure_summary(self) -> dict[str, Any]:
+        """GET /api/failures/summary?hours=24[&project=|&set=] — failed tasks grouped by error code."""
+        qs = self._query()
+        project, projects, scope_err = self._set_scope_from_qs(qs)
+        if scope_err:
+            return {"ok": False, "error": scope_err, "codes": [], "_http_status": 400}
+        try:
+            hours = min(24.0 * 30, max(0.1, float(qs.get("hours", ["24"])[0])))
+        except ValueError:
+            hours = 24.0
+        return failure_summary(self._rconn(), hours=hours, project=project, projects=projects)
+
     def _get_attention(self) -> dict[str, Any]:
         """Problems needing operator attention."""
 
@@ -867,7 +955,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         qs = self._query()
         project_filter = qs.get("project", [None])[0]
         try:
-            days = max(1, min(int(qs.get("days", ["7"])[0]), 366))  # F-149
+            days = _qs_int(qs, "days", 7, 1, 366)  # F-149
         except ValueError:
             days = 7
         return _get_usage_response(self._rconn(), project=project_filter, days=days)
@@ -904,7 +992,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
 
         qs = self._query()
         try:
-            limit = max(1, min(int(qs.get("limit", ["100"])[0]), 1000))  # F-149
+            limit = _qs_int(qs, "limit", 100, 1, 1000)  # F-149
         except ValueError:
             limit = 100
         self._json({"dead": list_dead_letters(self._rconn(), limit=limit)})
@@ -966,8 +1054,8 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         # F-141: honor documented q/search; page in SQL (not post-slice of a 500 cap).
         search = (qs.get("q", qs.get("search", [""]))[0] or "").strip()
         try:
-            offset = max(0, int(qs.get("offset", [0])[0]))
-            limit = min(10000, max(1, int(qs.get("limit", [2000])[0])))
+            offset = _qs_int(qs, "offset", 0, 0, 1_000_000_000)
+            limit = _qs_int(qs, "limit", 2000, 1, 10000)
         except (ValueError, IndexError):
             offset, limit = 0, 2000
         conn = self._rconn()
@@ -1134,7 +1222,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
                     )
                     return
             except OSError as exc:
-                self._text(f"(read error: {exc})")
+                self._text(f"(read error: {exc.strerror or type(exc).__name__})")  # F-388: no host paths
                 return
         raw_bytes = qs.get("bytes", [None])[0]
         max_bytes = clamp_tail_bytes(
@@ -1144,7 +1232,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         try:
             tail = read_log_tail(log_path, max_bytes=max_bytes)
         except OSError as exc:
-            self._text(f"(read error: {exc})")
+            self._text(f"(read error: {exc.strerror or type(exc).__name__})")  # F-388: no host paths
             return
         headers = {
             "X-Log-Size": str(tail.file_size),
@@ -1308,6 +1396,12 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         qs = self._query()
         since_s = qs.get("since", [None])[0]
         cols = "ts, cpu_pct, ram_gib, vram_gib, gpu_util_pct"
+        if since_s:
+            try:
+                int(since_s)
+            except ValueError:
+                self._json({"ok": False, "error": "since must be an integer (unix seconds)"}, status=400)
+                return
         try:
             if since_s:
                 since = int(since_s)
@@ -1394,7 +1488,10 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
 
         task.update(run_summary(conn, project, task_id))
         task["eta"] = task_eta(conn, project, task_id)
-        return {"task": task}
+        # T-210: metadata as an object, plus the hosts whose URLs in it the drawer may show as links.
+        task["metadata"] = _metadata_obj(task.get("metadata"))
+        hosts = str(get_config(conn).get("link_hosts") or "")
+        return {"task": task, "link_hosts": [h.strip().lower() for h in hosts.split(",") if h.strip()]}
 
     def _serve_task_runs(self, project: str, task_id: str) -> None:
         """GET /api/tasks/<project>/<task_id>/runs — per-task run history (no capability secrets)."""
@@ -1402,11 +1499,11 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
 
         qs = self._query()
         try:
-            limit = min(max(1, int(qs.get("limit", [50])[0])), 200)
+            limit = _qs_int(qs, "limit", 50, 1, 200)
         except (ValueError, IndexError, TypeError):
             limit = 50
         try:
-            offset = max(0, int(qs.get("offset", [0])[0]))
+            offset = _qs_int(qs, "offset", 0, 0, 1_000_000_000)
         except (ValueError, IndexError, TypeError):
             offset = 0
         conn = self._rconn()
@@ -1486,8 +1583,8 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             return (qs.get(name, [None])[0] or "").strip() or None
 
         try:
-            days = int(q("days") or 7)
-            limit = int(q("limit") or 200)
+            days = _qs_int({"days": [q("days")]} if q("days") else {}, "days", 7, 1, 3650)
+            limit = _qs_int({"limit": [q("limit")]} if q("limit") else {}, "limit", 200, 1, 5000)
             self._json(
                 agent_usage(
                     self._rconn(),
@@ -1519,7 +1616,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
     def _get_timeline_route(self) -> None:
         qs = self._query()
         try:
-            hours = int(qs.get("hours", [24])[0])
+            hours = _qs_int(qs, "hours", 24, 1, 24 * 366)
         except (TypeError, ValueError):
             hours = 24
         from tqdaemon.timeline_forecast import cached_forecast
@@ -1545,7 +1642,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
     def _get_audit_route(self) -> None:
         qs = self._query()
         try:
-            limit = max(1, min(int(qs.get("limit", [200])[0]), 5000))  # F-149
+            limit = _qs_int(qs, "limit", 200, 1, 5000)  # F-149
         except (TypeError, ValueError):
             limit = 200
         try:
@@ -1568,6 +1665,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             actor=_q("actor"),
             action=_q("action"),
             project=_q("project"),
+            target=_q("target"),
             since=_q("since"),
             until=_q("until"),
             before_id=before_id,

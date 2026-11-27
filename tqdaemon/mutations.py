@@ -170,6 +170,30 @@ def stop_op(
     return resp if isinstance(resp, dict) else {"ok": bool(resp)}
 
 
+MAX_HOLD_SEC = 7 * 86400.0
+
+
+def parse_hold_seconds(raw: Any, default: float = 600.0) -> tuple[float, str | None]:
+    """F-339: ``(seconds, error)`` for a hold duration. Missing means ``default``.
+
+    Only finite, positive values up to ``MAX_HOLD_SEC`` pass: ``inf`` held a task forever, ``nan`` slipped past
+    ``<= 0``, and ``Infinity`` in the JSON reply then broke the UI's ``JSON.parse``.
+    """
+    import math
+
+    if raw is None or str(raw).strip() == "":
+        return default, None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default, "duration must be a number of seconds"
+    if not math.isfinite(value) or value <= 0:
+        return default, "duration must be a finite number of seconds > 0"
+    if value > MAX_HOLD_SEC:
+        return default, f"duration must be at most {int(MAX_HOLD_SEC)} s (7 days)"
+    return value, None
+
+
 def hold_op(
     home: Path,
     project: str,

@@ -89,8 +89,9 @@ function _actionFailed(name, e) {
   console.error('[tq] action failed', name, e);
   try {
     const msg = String((e && e.message) || e || '');
-    if (typeof window.showToast === 'function') {
-      window.showToast(window.i18n ? window.i18n.t('toast.actionFailed', { error: msg }) : msg, 'err');
+    const w = /** @type {any} */ (window);  // core stays below components: toast looked up at call time
+    if (typeof w.showToast === 'function') {
+      w.showToast(window.i18n ? window.i18n.t('toast.actionFailed', { error: msg }) : msg, 'err');
     }
   } catch (_) { /* toasts are best-effort */ }
 }

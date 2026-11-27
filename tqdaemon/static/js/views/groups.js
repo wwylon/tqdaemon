@@ -1,11 +1,17 @@
 // @ts-check
-// Groups tab and the queue's group filter chips. Uses app.js globals at call time: tqAct, TQ_THIS, i18n, _btnPending,
-// _btnDone, openConfirm, openAlert, refresh, setProject, tab, _syncUrl, _resetQueueSearchForFilter.
+// Groups tab and the queue's group filter chips. Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { isAllProjectsScope } from '../components/filterbars.js';
 import { escHtml } from '../util/format.js';
 import { projStyle } from '../util/projcolor.js';
 import { latest } from '../core/api.js';
+import { openAlert, openConfirm } from '../components/modals.js';
+import { _btnDone, _btnPending } from '../components/taskactions.js';
+import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
+import { tab } from '../core/nav.js';
+import { refresh } from '../core/refresh.js';
+import { _syncUrl, setProject } from '../core/url.js';
+import { _resetQueueSearchForFilter } from './queue.js';
 
 export async function loadGroups() {
   const live = latest('groups');
@@ -17,7 +23,7 @@ export async function loadGroups() {
     const data = await fetch('/api/groups' + qs).then(r => r.ok ? r.json() : Promise.resolve({}));
     if (!live()) return;
     const groups = (data.groups || []).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-    if (!groups.length) { el.innerHTML = `<p style="color:var(--muted)">${i18n.t('groups.noGroups')}</p>`; return; }
+    if (!groups.length) { el.innerHTML = `<p class="tq-muted">${i18n.t('groups.noGroups')}</p>`; return; }
     const STATUS_ORDER = ['running','queued','failed','unknown','interrupted','suspended','stopped','cancelled','completed','disabled'];
     el.innerHTML = groups.map(g => {
       const apiName = g.name;  // real DB value, may be ""
@@ -27,28 +33,28 @@ export async function loadGroups() {
       const viewProject = apiProject || (gProjects.length === 1 ? gProjects[0] : (gProjects.includes(S.selectedProject) ? S.selectedProject : ''));
       const groupLabel = escHtml(g.name || i18n.t('filter.ungrouped'));
       const projTag = g.project
-        ? ` <span class="proj-tag" style="display:inline;${projStyle(g.project)}">${escHtml(g.project)}</span>`
+        ? ` <span class="proj-tag" data-style="display:inline;${projStyle(g.project)}">${escHtml(g.project)}</span>`
         : (gProjects.length
-          ? ' ' + gProjects.map(p => `<span class="proj-tag" style="display:inline;${projStyle(p)}">${escHtml(p)}</span>`).join(' ')
+          ? ' ' + gProjects.map(p => `<span class="proj-tag" data-style="display:inline;${projStyle(p)}">${escHtml(p)}</span>`).join(' ')
           : '');
       const byStatus = g.by_status || {};
       const badges = STATUS_ORDER.filter(s => byStatus[s]).map(s =>
-        `<span style="display:inline-block;margin:2px;padding:2px 8px;border-radius:10px;font-size:11px;background:var(--bg3);color:var(--text)">${s}: ${byStatus[s]}</span>`
+        `<span data-style="display:inline-block;margin:2px;padding:2px 8px;border-radius:10px;font-size:11px;background:var(--bg3);color:var(--text)">${s}: ${byStatus[s]}</span>`
       ).join('');
       const btnStyle = 'font-size:11px;padding:3px 10px;border:1px solid rgba(255,255,255,.2);border-radius:4px;cursor:pointer;margin-left:6px;font-weight:600;';
-      return `<div style="padding:12px 0;border-bottom:1px solid var(--border)">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <strong style="font-size:14px">${groupLabel}${projTag}</strong>
-          <span style="color:var(--muted);font-size:12px">${i18n.t('groups.tasksCount', {n: g.total})}</span>
+      return `<div data-style="padding:12px 0;border-bottom:1px solid var(--border)">
+        <div data-style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong data-style="font-size:14px">${groupLabel}${projTag}</strong>
+          <span data-style="color:var(--muted);font-size:12px">${i18n.t('groups.tasksCount', {n: g.total})}</span>
           ${badges}
-          <button style="${btnStyle}background:var(--bg3);color:var(--text)" data-click="${tqAct([['viewGroupInQueue', apiName, viewProject]])}">${i18n.t('groups.btnViewQueue')}</button>
-          <button style="${btnStyle}background:#c0392b;color:#fff" data-click="${tqAct([['groupStop', TQ_THIS, apiName, apiProject]])}">${i18n.t('groups.btnStopAll')}</button>
-          <button style="${btnStyle}background:#2980b9;color:#fff" data-click="${tqAct([['groupRetry', TQ_THIS, apiName, false, apiProject]])}">${i18n.t('groups.btnRetryFailed')}</button>
-          <button style="${btnStyle}background:#6d28d9;color:#fff" data-click="${tqAct([['groupRetry', TQ_THIS, apiName, true, apiProject]])}">${i18n.t('groups.btnRestartAll')}</button>
+          <button data-style="${btnStyle}background:var(--bg3);color:var(--text)" data-click="${tqAct([['viewGroupInQueue', apiName, viewProject]])}">${i18n.t('groups.btnViewQueue')}</button>
+          <button data-style="${btnStyle}background:#c0392b;color:#fff" data-click="${tqAct([['groupStop', TQ_THIS, apiName, apiProject]])}">${i18n.t('groups.btnStopAll')}</button>
+          <button data-style="${btnStyle}background:#2980b9;color:#fff" data-click="${tqAct([['groupRetry', TQ_THIS, apiName, false, apiProject]])}">${i18n.t('groups.btnRetryFailed')}</button>
+          <button data-style="${btnStyle}background:#6d28d9;color:#fff" data-click="${tqAct([['groupRetry', TQ_THIS, apiName, true, apiProject]])}">${i18n.t('groups.btnRestartAll')}</button>
         </div>
       </div>`;
     }).join('');
-  } catch(e) { el.innerHTML = `<p style="color:red">${escHtml(i18n.t('status.errorMsg', {error: String(e)}))}</p>`; }
+  } catch(e) { el.innerHTML = `<p data-style="color:red">${escHtml(i18n.t('status.errorMsg', {error: String(e)}))}</p>`; }
 }
 
 export function groupStop(btn, name, project) {
@@ -147,12 +153,12 @@ export function _updateGroupChips() {
   const expanded = bar.dataset.expanded === '1';
   const cur = S.groupFilter;
   const label = String(i18n.t('filter.labelGroup')).replace(/[:：]\s*$/, '');
-  let html = `<span class="filter-label" data-click="${tqAct([['_toggleGroupBar']])}" style="cursor:pointer;user-select:none">${escHtml(label)}${expanded ? ' ▴' : ' ▾'}:</span>`;
+  let html = `<span class="filter-label" data-click="${tqAct([['_toggleGroupBar']])}" data-style="cursor:pointer;user-select:none">${escHtml(label)}${expanded ? ' ▴' : ' ▾'}:</span>`;
   if (expanded) {
     html += `<button class="filter-chip${!cur ? ' active' : ''}" data-group="" data-click="${tqAct([['setGroupFilter', null, TQ_THIS]])}">${i18n.t('filter.all')}</button>`;
     named.sort((a, b) => (a.name || '').localeCompare(b.name || '')).forEach(g => {
       const active = cur === g.name;
-      html += `<button class="filter-chip${active ? ' active' : ''}" data-group="${escHtml(g.name)}" data-click="${tqAct([['setGroupFilter', String(g.name), TQ_THIS]])}">${escHtml(g.name)} <span style="opacity:.7">(${g.total})</span></button>`;
+      html += `<button class="filter-chip${active ? ' active' : ''}" data-group="${escHtml(g.name)}" data-click="${tqAct([['setGroupFilter', String(g.name), TQ_THIS]])}">${escHtml(g.name)} <span data-style="opacity:.7">(${g.total})</span></button>`;
     });
     if (hasUngrouped) {
       const active = cur === '__ungrouped__';

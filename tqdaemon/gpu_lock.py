@@ -22,6 +22,15 @@ _lock = threading.Lock()
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    # F-413: never os.kill(pid, 0) here - on Windows that is TerminateProcess(pid, 0): it killed a live GPU
+    # holder, and for some pids it blocked (the test hung until pytest-timeout killed the run).
+    try:
+        import psutil
+
+        return bool(psutil.pid_exists(pid))
+    except Exception:  # noqa: BLE001 - best-effort; fall back to the POSIX probe off Windows only
+        if os.name == "nt":
+            return False
     try:
         os.kill(pid, 0)
         return True
@@ -30,13 +39,7 @@ def _pid_alive(pid: int) -> bool:
     except PermissionError:
         return True  # exists but not ours
     except OSError:
-        # Windows: os.kill(pid, 0) may raise OSError for a dead pid.
-        try:
-            import psutil
-
-            return psutil.pid_exists(pid)
-        except Exception:  # noqa: BLE001 - best-effort
-            return False
+        return False
 
 
 def _read_holders(path: Path) -> list[dict[str, Any]]:

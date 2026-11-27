@@ -1,10 +1,25 @@
 // @ts-check
 // Data refresh: /api/status polling, status pill/title/health indicators, offline + SSE indicators, live-update
-// transport (SSE with polling heartbeat) and per-tab data loading. Uses app.js globals at call time
-// (renderQueue, renderDashboard, _patchDashboardLive, _populateProjectSelect, ...). Refresh bookkeeping is module-local.
+// transport (SSE with polling heartbeat) and per-tab data loading. Views and helpers are imported explicitly
+// (they used to be page globals resolved at call time). Refresh bookkeeping is module-local.
 import { S } from '../core/state.js';
-import { tqPerfEnabled, tqDominantTimingPhase } from './api.js';
-import { inputValue } from '../util/format.js';
+import { tqPerfEnabled, tqDominantTimingPhase, tqEventSource, fetchJsonEtag as _fetchJsonEtag } from './api.js';
+import { inputValue, dur, qrowId } from '../util/format.js';
+import { loadFailureSummary } from '../components/failsummary.js';
+import { _populateProjectChips, _populateProjectSelect, _populateWorkerSelect, _updateBrokenDepsBanner, _updateProjectChipStates, _updateTagChips } from '../components/filterbars.js';
+import { applyLogSearch as _applyLogSearch } from '../components/logpanel.js';
+import { _fetchLog } from '../components/runlogs.js';
+import { _etaRemainingSec, _gaugeStructureKey, _patchDashboardLive, _runningIdentity } from '../components/runmetrics.js';
+import { _populateSetBar } from '../components/setfilter.js';
+import { tqBusy, tqLoadTab, tqRefreshActivePage } from './loader.js';
+import { _captureLogScrollStates, _pageSize, _restoreLogScrollStates, jumpToStatus, setQueueActive } from './nav.js';
+import { renderDashboard, renderWorkers } from '../views/dashboard.js';
+import { _populateGroupChips, _updateGroupChips, loadGroups } from '../views/groups.js';
+import { renderHistory } from '../views/history.js';
+import { renderQueue } from '../views/queue.js';
+import { loadResources } from '../views/resources.js';
+import { loadUsage } from '../views/usage.js';
+import { showToast } from '../components/modals.js';
 
 export function _loadTabData(name) {
   if (name === 'queue' || name === 'history' || name === 'workers' || name === 'dashboard') return refresh();
@@ -37,6 +52,12 @@ export function _dataVersionChanged(dv) {
 }
 
 /** Structural queue identity — ignores live elapsed/idle so SSE metrics do not force renderQueue. */
+/** F-287: cheap project-list fingerprint (avoids JSON.stringify of the full array). */
+export function _projectsFingerprint(projects) {
+  if (!projects || !projects.length) return '';
+  return projects.length + ':' + projects.join('\0');
+}
+
 export function _queueStructuralKey(q, tasks) {
   const parts = (tasks || []).map(t =>
     [t.project, t.task_id, t.status, t.priority, t.run_id || '', t.enabled === false ? 0 : 1,
@@ -93,7 +114,7 @@ export function _patchQueueLiveFromRunning(running) {
           : (live.progress_pct.toFixed(0) + '%');
       }
       const elapsedEl = root.querySelector('[data-q-elapsed]');
-      if (elapsedEl && live.elapsed_sec != null && typeof dur === 'function') {
+      if (elapsedEl && live.elapsed_sec != null) {
         elapsedEl.textContent = dur(live.elapsed_sec);
       }
       const logEl = root.querySelector('[data-q-log]');
@@ -123,6 +144,15 @@ function _scheduleQueueRefresh(delayMs, forceSoon) {
     _lastQueueFullRefresh = Date.now();
     refresh();
   }, Math.max(0, wait));
+}
+
+/** Messages tab badge from the status payload: it used to change only while that tab was open. */
+export function _applyMessagesBadge(n) {
+  const badge = document.getElementById('nav-messages-badge');
+  if (!badge || typeof n !== 'number') return;
+  badge.textContent = String(n);
+  badge.hidden = n === 0;
+  badge.setAttribute('aria-label', `${n} open messages`);  // a bare number means nothing to a screen reader
 }
 
 export function _updateStatusPill(s) {
@@ -231,6 +261,10 @@ window.tqHealthClick = function () {
 };
 window.tqHealthAck = async function () {
   const r = await fetch('/api/health/ack', {method: 'POST'});
+  if (!r.ok) {
+    showToast(i18n.t('common.requestFailed'), 'err');
+    return;
+  }
   const d = await r.json().catch(() => ({}));
   if (d && d.health) _updateHealth(d.health);
   refresh();
@@ -297,6 +331,31 @@ function _capUiMaps() {
   }
 }
 
+const _SLOW_ERR = 'dashboard slow';
+
+/** Change key for the workers table: the fields it renders, not a full JSON.stringify per refresh. */
+function _workersKey(ws) {
+  if (!Array.isArray(ws)) return '';
+  return ws.map(w => [w.worker_id, w.status, w.last_seen, w.version, w.version_ok, w.version_note,
+    w.schema_version, w.cpu_cores, w.ram_gib, w.gpu_vram_gib, w.os, w.arch,
+    Array.isArray(w.projects) ? w.projects.join(',') : w.projects].join('')).join('');
+}
+const _DASH_SNAPSHOT_KEY = 'tq_dash_snapshot';
+
+/** Last dashboard body for this exact request URL (per tab session), or null. */
+function _readDashSnapshot(url) {
+  try {
+    const raw = sessionStorage.getItem(_DASH_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const snap = JSON.parse(raw);
+    return snap && snap.url === url && snap.data && snap.data.status ? snap.data : null;
+  } catch (_) { return null; }
+}
+
+function _writeDashSnapshot(url, data) {
+  try { sessionStorage.setItem(_DASH_SNAPSHOT_KEY, JSON.stringify({ url, data })); } catch (_) { /* quota / private mode */ }
+}
+
 export async function refresh() {
   if (_refreshInFlight) { _refreshPending = true; return; }
   _refreshInFlight = true;
@@ -351,7 +410,15 @@ export async function refresh() {
     if (_perfOn) parts.push('timing=1');
 
     const dashUrl = '/api/dashboard?' + parts.join('&');
-    const { data: resp, etag: newEtag, notModified, wallMs, serverTiming, status: httpStatus } = await _fetchJsonEtag(dashUrl, 15000, S.dashboardEtagUrl === dashUrl && !S.forceQueueRender ? S.dashboardEtag : '');
+    // First paint: show the last snapshot of this view from sessionStorage at once, then fetch
+    // the live one right after (a busy daemon can take seconds to answer).
+    const cached = !S.lastRefreshTime ? _readDashSnapshot(dashUrl) : null;
+    if (cached) _refreshPending = true;
+    const fetched = cached
+      ? { data: cached, etag: '', notModified: false, wallMs: 0, serverTiming: '', status: 200, timedOut: false }
+      : await _fetchJsonEtag(dashUrl, 15000, S.dashboardEtagUrl === dashUrl && !S.forceQueueRender ? S.dashboardEtag : '');
+    const { data: resp, etag: newEtag, notModified, wallMs, serverTiming, status: httpStatus, timedOut } = fetched;
+    if (timedOut) throw new Error(_SLOW_ERR);
 
     function _tqPerfNote(base) {
       if (!_perfOn) return base;
@@ -382,6 +449,8 @@ export async function refresh() {
         pill.textContent = i18n.t('status.tokenRequired');
         pill.title = i18n.t('status.tokenRequiredTitle');
       }
+      // Wave G: persistent auth banner until a token is saved.
+      _setAuthBanner(true);
       S.sseState = 'error';
       _updateSseIndicator();
       S.refreshResolvers.splice(0).forEach(fn => fn());
@@ -392,8 +461,11 @@ export async function refresh() {
       throw new Error('dashboard unreachable');
     }
 
-    S.dashboardEtag = newEtag || '';
-    S.dashboardEtagUrl = dashUrl;
+    if (!cached) {
+      S.dashboardEtag = newEtag || '';
+      S.dashboardEtagUrl = dashUrl;
+      _writeDashSnapshot(dashUrl, resp);
+    }
     const s = resp.status;
     const q = resp.queue || {};
     const h = resp.history || {};
@@ -404,21 +476,22 @@ export async function refresh() {
     _refreshFailStreak = 0;
     S.status = s;
     S.cfg = s.config || {};
+    _applyMessagesBadge(s.unacked_messages);
     _updateStatusPill(s);
     _setOffline(false);
     _setHealthBanner(false);
-    _setLifecycle(s.lifecycle, Array.isArray(s.running) ? s.running.length : 0);
+    const sseFull = !!(s.sse && s.sse.max > 0 && s.sse.open >= s.sse.max);
+    _setLifecycle({ ...(s.lifecycle || {}), sse_full: sseFull }, Array.isArray(s.running) ? s.running.length : 0);
     const dotEarly = document.getElementById('live-dot');
     if (dotEarly) dotEarly.classList.add('live');
     let projectsChanged = false;
-    if (s.projects && JSON.stringify(s.projects) !== JSON.stringify(S.projects)) {
+    if (s.projects && _projectsFingerprint(s.projects) !== _projectsFingerprint(S.projects)) {
       S.projects = s.projects;
       _populateProjectSelect(S.projects);
       projectsChanged = true;
     }
     if (Array.isArray(resp.my_projects)) {
-      const mpStr = JSON.stringify(resp.my_projects);
-      if (mpStr !== JSON.stringify(S.myProjects)) {
+      if (resp.my_projects.join('') !== (S.myProjects || []).join('')) {
         S.myProjects = resp.my_projects;
         projectsChanged = true;
       }
@@ -426,20 +499,13 @@ export async function refresh() {
       S.myProjects = [];
     }
     if (projectsChanged && S.projects) _populateProjectChips(S.projects);
-    else if (typeof _updateProjectChipStates === 'function') _updateProjectChipStates();
+    else _updateProjectChipStates();
 
     if (tg && tg.tags) { S.allTags = tg.tags || []; S.allTagProjects = tg.tag_projects || {}; }
     if (pr && typeof pr === 'object') S.projectRoots = pr;
     if (resp.project_sets && typeof resp.project_sets === 'object') {
       S.projectSets = resp.project_sets;
-      if (typeof _populateSetBar === 'function') _populateSetBar();
-    }
-    if (s.project_set_map && typeof s.project_set_map === 'object') {
-      S.projectSetMap = s.project_set_map;
-    }
-    if (resp.project_sets && typeof resp.project_sets === 'object') {
-      S.projectSets = resp.project_sets;
-      if (typeof _populateSetBar === 'function') _populateSetBar();
+      _populateSetBar();
     }
     if (s.project_set_map && typeof s.project_set_map === 'object') {
       S.projectSetMap = s.project_set_map;
@@ -452,7 +518,7 @@ export async function refresh() {
     // Cheap structural key (not full JSON.stringify) — live elapsed/progress ignored.
     const queueStr = hasQueue ? _queueStructuralKey(q, tasks) : S.prevQueueStr;
     const historyStr = hasHistory ? _historyStructuralKey(h) : S.prevHistoryStr;
-    const workersStr = w != null ? JSON.stringify(w) : S.prevWorkersStr;
+    const workersStr = w != null ? _workersKey(w) : S.prevWorkersStr;
 
     const runningIdentity = _runningIdentity(s.running, s.config || S.cfg);
     const gaugeStruct = _gaugeStructureKey(s, s.config || S.cfg);
@@ -469,11 +535,7 @@ export async function refresh() {
       S.brokenDeps = Array.isArray(q) ? [] : (q.broken_deps || []);
       _updateBrokenDepsBanner();
       if (!Array.isArray(q) && q.error === 'project_required_for_sort') {
-        try {
-          if (typeof window.showToast === 'function') {
-            window.showToast(q.message || i18n.t('queue.pickProjectSort'), 'warn');
-          }
-        } catch (_) {}
+        try { showToast(q.message || i18n.t('queue.pickProjectSort'), 'warn'); } catch (_) {}
         // Fall back to status sort so the next refresh is usable.
         S.queueSort = { field: 'status', dir: 1 };
       }
@@ -520,6 +582,7 @@ export async function refresh() {
     } else if (hasQueue) {
       _patchQueueLiveFromRunning(s.running);
     }
+    if (hasQueue) loadFailureSummary().catch(() => {});  // throttled inside; never blocks the refresh
     _updateTagChips();
 
     if (historyChanged) {
@@ -558,7 +621,11 @@ export async function refresh() {
     S.dashboardEtag = '';  // a 304 next time would skip the re-render and freeze the UI
     // F-207: render bugs must not flip the UI to offline (that is for network/auth).
     const msg = String((e && e.message) || e || '');
-    if (msg.startsWith('renderQueue:') || msg.startsWith('renderDashboard:') || msg.startsWith('renderHistory:') || msg.startsWith('renderWorkers:')) {
+    if (msg === _SLOW_ERR) {
+      // Reachable but slow: keep the data on screen, warn amber, never flip to offline.
+      _refreshFailStreak = 0;
+      _setHealthBanner(true, 'slow');
+    } else if (msg.startsWith('renderQueue:') || msg.startsWith('renderDashboard:') || msg.startsWith('renderHistory:') || msg.startsWith('renderWorkers:')) {
       _refreshFailStreak = 0;
     } else {
       _refreshFailStreak += 1;
@@ -585,6 +652,25 @@ export async function refresh() {
 }
 
 let _isOffline = false;
+let _offlineSince = 0;     // Date.now() when the offline banner went up
+let _nextRetryAt = 0;      // when the heartbeat will try again (0 = unknown)
+let _wakeHeartbeat = null; // resolves the heartbeat's current wait ("Retry now")
+let _retryTick = 0;
+/** Countdown line in the offline banner: "Retrying in 12s". Re-arms itself once a second while offline. */
+function _paintRetryCountdown() {
+  if (_retryTick) clearTimeout(_retryTick);
+  _retryTick = 0;
+  const el = document.getElementById('offline-retry-in');
+  if (!_isOffline) { if (el) el.textContent = ''; return; }
+  const sec = Math.max(0, Math.ceil((_nextRetryAt - Date.now()) / 1000));
+  if (el) el.textContent = _nextRetryAt ? i18n.t('header.retryIn', { s: sec }) : '';
+  _retryTick = setTimeout(_paintRetryCountdown, 1000);
+}
+/** "Retry now" in the offline banner: end the heartbeat's back-off wait and refresh at once. */
+export function tqRetryNow() {
+  if (_wakeHeartbeat) { const w = _wakeHeartbeat; _wakeHeartbeat = null; w(); return; }
+  refresh();
+}
 /** Show the daemon's own state: shutdown stage (stopping or handing over tasks) or drain mode (no new starts). */
 export function _setLifecycle(info, runningCount) {
   const banner = document.getElementById('lifecycle-banner');
@@ -593,6 +679,7 @@ export function _setLifecycle(info, runningCount) {
   let key = '';
   if (i.shutting_down) key = i.keep_runs ? 'lifecycle.shutdownHandover' : 'lifecycle.shutdownStopping';
   else if (i.draining) key = 'lifecycle.draining';
+  else if (i.sse_full) key = 'lifecycle.sseFull';  // every live-stream slot is taken: more tabs/log views get refused
   if (!key) { banner.style.display = 'none'; banner.textContent = ''; _syncBannerLayout(); return; }
   banner.textContent = i18n.t(key, { n: Number(runningCount || 0) });
   banner.style.display = '';
@@ -613,10 +700,43 @@ export function _setOffline(offline) {
   const banner = document.getElementById('offline-banner');
   if (banner) banner.style.display = offline ? '' : 'none';
   _syncBannerLayout();
+  if (offline) {
+    _offlineSince = Date.now();
+    if (!_retryTick) _paintRetryCountdown();
+  } else {
+    _paintRetryCountdown();  // clears the countdown line and stops its timer
+    const away = _offlineSince ? Math.round((Date.now() - _offlineSince) / 1000) : 0;
+    _offlineSince = 0;
+    showToast(i18n.t('status.reconnected', { s: away }), 'ok');
+  }
   _a11yAnnounce(offline
     ? (i18n.t('header.offlineBanner'))
     : (i18n.t('status.online')));
   // Do not call refresh() here — caller already refreshed / is about to.
+}
+
+/** Wave G: show a persistent auth banner when the daemon wants a token. */
+export function _setAuthBanner(on) {
+  let banner = document.getElementById('auth-banner');
+  if (!banner && on) {
+    banner = document.createElement('div');
+    banner.id = 'auth-banner';
+    banner.className = 'tq-banner tq-banner-warn';
+    banner.setAttribute('role', 'status');
+    banner.innerHTML = `<span>${i18n.t('status.tokenRequiredTitle') || 'API token required — open Prefs or the login prompt.'}</span>`
+      + ` <button type="button" class="btn-link" id="auth-banner-login">${i18n.t('auth.tokenPromptTitle') || 'Authenticate'}</button>`;
+    const host = document.getElementById('offline-banner')?.parentElement || document.body;
+    host.insertBefore(banner, host.firstChild);
+    banner.querySelector('#auth-banner-login')?.addEventListener('click', () => {
+      try { localStorage.removeItem('tq_token'); } catch (_) {}
+      _promptApiTokenOnce();
+    });
+  }
+  if (banner) banner.style.display = on ? '' : 'none';
+  if (!on && banner && banner.parentElement) {
+    /* keep element for next 401 */
+  }
+  _syncBannerLayout();
 }
 
 let _healthBannerOn = false;
@@ -633,7 +753,8 @@ export function _setHealthBanner(on, kind) {
   banner.style.display = show ? '' : 'none';
   if (show) {
     const span = banner.querySelector('span') || banner;
-    span.textContent = i18n.t(kind === 'streak' ? 'header.offlineBanner' : 'header.sseStarveBanner');
+    span.textContent = i18n.t(kind === 'streak' ? 'header.offlineBanner'
+      : kind === 'slow' ? 'header.slowBanner' : 'header.sseStarveBanner');
     _a11yAnnounce(span.textContent);
   }
   _syncBannerLayout();
@@ -664,7 +785,7 @@ export function _promptApiTokenOnce() {
   _tokenPromptOpen = true;
   const body = document.createElement('div');
   body.innerHTML = `<p>${(globalThis.i18n ? globalThis.i18n.t('auth.tokenPrompt') : 'API token required')}</p>`
-    + `<input id="tq-auth-token" type="password" autocomplete="off" style="width:100%;box-sizing:border-box" maxlength="256">`;
+    + `<input id="tq-auth-token" type="password" autocomplete="off" data-style="width:100%;box-sizing:border-box" maxlength="256">`;
   om({
     title: globalThis.i18n ? globalThis.i18n.t('auth.tokenPromptTitle') : 'Authentication',
     body,
@@ -680,6 +801,7 @@ export function _promptApiTokenOnce() {
           _tokenPromptOpen = false;
           if (!v) return;
           try { localStorage.setItem('tq_token', v); } catch (_) {}
+          _setAuthBanner(false);
           try { sessionStorage.setItem('tq_token', v); } catch (_) {}
           if (typeof globalThis.showToast === 'function') {
             globalThis.showToast(globalThis.i18n ? globalThis.i18n.t('auth.tokenSaved') : 'Token saved', 'ok');
@@ -783,11 +905,12 @@ export function startLiveUpdates() {
     // Mutate state immediately; schedule one rAF for DOM (F-256).
     S.status = s;
     S.cfg = s.config || {};
-    if (s.projects && JSON.stringify(s.projects) !== JSON.stringify(S.projects)) {
+    _applyMessagesBadge(s.unacked_messages);
+    if (s.projects && _projectsFingerprint(s.projects) !== _projectsFingerprint(S.projects)) {
       S.projects = s.projects;
       _populateProjectSelect(S.projects);
       _populateProjectChips(S.projects);
-    } else if (typeof _updateProjectChipStates === 'function') {
+    } else {
       _updateProjectChipStates();
     }
     S.lastRefreshTime = Date.now();
@@ -818,7 +941,10 @@ export function startLiveUpdates() {
       });
       es.onerror = function() {
         if (_sse !== es) return;
+        const wasActive = _sseActive;
         _sseActive = false; S.sseState = 'error'; _updateSseIndicator();
+        // The heartbeat may be in its 120 s live-SSE wait: start the polling fallback now, not minutes later.
+        if (wasActive && _wakeHeartbeat) { const w = _wakeHeartbeat; _wakeHeartbeat = null; w(); }
         // Do not close or schedule a second reconnect — openStream already remints/reconnects.
       };
     } catch(e) {
@@ -829,7 +955,14 @@ export function startLiveUpdates() {
   // When SSE is down, poll every 5s as the sole update source. Hidden tabs skip both.
   (async function heartbeat() {
     while (true) {
-      await new Promise(r => setTimeout(r, _sseActive ? 120000 : 5000));
+      // SSE down: 5 s, doubling per consecutive failed refresh up to 60 s, with jitter so many
+      // tabs do not hit a struggling daemon in lockstep.
+      const backoff = Math.min(60000, 5000 * 2 ** Math.min(_refreshFailStreak, 4));
+      const wait = _sseActive ? 120000 : backoff + Math.random() * 1000;
+      _nextRetryAt = Date.now() + wait;
+      if (_isOffline) _paintRetryCountdown();
+      await new Promise(r => { _wakeHeartbeat = r; setTimeout(r, wait); });
+      _wakeHeartbeat = null;
       if (!document.hidden) await refresh();
     }
   })();
@@ -845,6 +978,10 @@ export function startLiveUpdates() {
     _hiddenCloseTimer = null;
     if (!document.hidden) return;
     if (_sse) { _sse.onopen = _sse.onmessage = _sse.onerror = null; _sse.close(); _sse = null; }
+    // F-347: a hidden tab also holds log streams; each one is a daemon SSE slot (there are only a few).
+    for (const m of [S.logSseMap, S.cardLogSseMap, S.dashLogSseMap]) {
+      for (const k of Object.keys(m)) { try { m[k].close(); } catch (_) { /* already closed */ } delete m[k]; }
+    }
     _sseActive = false; S.sseState = 'paused'; _updateSseIndicator();
   }
   document.addEventListener('visibilitychange', () => {

@@ -1,8 +1,10 @@
 // @ts-check
-// Generic modal, YAML modal, metrics/compare modal and toasts. Uses app.js globals at call time: i18n,
-// _usageHtml, _etaRemainingSec, _drawSparklineOnCanvas.
+// Generic modal, YAML modal, metrics/compare modal and toasts. Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
-import { escHtml, dur } from '../util/format.js';
+import { escHtml, dur, fmt } from '../util/format.js';
+import { copyText } from '../util/clipboard.js';
+import { _etaRemainingSec, _usageHtml } from './runmetrics.js';
+import { _drawSparklineOnCanvas } from './sparks.js';
 
 // ---- W2.5: Generic modal ----
 
@@ -105,7 +107,7 @@ export function openModal({ title = '', body = '', actions = [], onDismiss = nul
 export function openAlert(msg, title) {
   if (title === undefined) title = i18n.t('modal.noticeTitle');
   // pre-line keeps the message's line breaks (multi-line alerts such as "Why not running?").
-  openModal({ title, body: `<div style="white-space:pre-line">${escHtml(msg)}</div>`, actions: [{ label: i18n.t('btn.ok'), primary: true }] });
+  openModal({ title, body: `<div data-style="white-space:pre-line">${escHtml(msg)}</div>`, actions: [{ label: i18n.t('btn.ok'), primary: true }] });
 }
 
 export function openConfirm(msg, onConfirm, opts) {
@@ -182,12 +184,16 @@ export function yamlModalToggleEdit() {
     btn.textContent = i18n.t('btn.cancel');
     saveBtn.style.display = '';
     if (checkBtn) checkBtn.style.display = '';
+    const prevBtn = document.getElementById('yaml-prev-btn');
+    if (prevBtn) prevBtn.style.display = '';
   } else {
     ta.style.display = 'none';
     pre.style.display = '';
     btn.textContent = i18n.t('btn.edit');
     saveBtn.style.display = 'none';
     if (checkBtn) checkBtn.style.display = 'none';
+    const prevBtn = document.getElementById('yaml-prev-btn');
+    if (prevBtn) prevBtn.style.display = 'none';
   }
 }
 
@@ -270,9 +276,9 @@ export function _resourceModalBodyHtml(t) {
   if (elapsed != null) {
     const etaRem = _etaRemainingSec(t, elapsed, pct);
     const etaPart = etaRem != null ? ` · ${i18n.t('task.etaDur', { dur: dur(etaRem) })}` : '';
-    html += `<div style="margin-top:8px;font-size:11px;color:var(--muted)">${i18n.t('modal.elapsed')} ${dur(elapsed)}${etaPart}${pct != null ? ` · ${pct.toFixed(0)}%` : ''}</div>`;
+    html += `<div data-style="margin-top:8px;font-size:11px;color:var(--muted)">${i18n.t('modal.elapsed')} ${dur(elapsed)}${etaPart}${pct != null ? ` · ${pct.toFixed(0)}%` : ''}</div>`;
   }
-  if (isLive) html += `<div style="margin-top:4px;color:var(--muted);font-size:11px">${i18n.t('modal.autoUpdates')}</div>`;
+  if (isLive) html += `<div data-style="margin-top:4px;color:var(--muted);font-size:11px">${i18n.t('modal.autoUpdates')}</div>`;
   return html;
 }
 export function showResourceModal(runId) {
@@ -360,10 +366,7 @@ export async function yamlModalCopy() {
   const pre = document.getElementById('yaml-modal-pre');
   const btn = document.getElementById('yaml-copy-btn');
   try {
-    await navigator.clipboard.writeText(pre.textContent);
-    const orig = btn.textContent;
-    btn.textContent = i18n.t('btn.copied');
-    setTimeout(() => { btn.textContent = orig; }, 1500);
+    await copyText(pre.textContent, btn);
   } catch(e) {
     openAlert(i18n.t('modal.copyFailedMsg', {error: e}), i18n.t('modal.copyFailedTitle'));
   }
@@ -457,4 +460,19 @@ export function showAnchorToast(anchor, message, kind, ms) {
     anchor._anchorToastEl = null;
     anchor._anchorToastTimer = null;
   };
+}
+
+/** Round-4 open item (YAML undo): load the last version kept before a UI save into the editor. Nothing is written
+ * until Save, which validates, checks ownership and records an audit row like any other save. */
+export async function yamlModalLoadPrevious() {
+  if (!_yamlModalProject || !_yamlModalTaskId) return;
+  const base = '/api/tasks/' + encodeURIComponent(_yamlModalProject) + '/' + encodeURIComponent(_yamlModalTaskId) + '/yaml-history';
+  const list = await fetch(base).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const v = list && list.versions && list.versions[0];
+  if (!v) { showToast(i18n.t('yaml.noHistory'), 'info'); return; }
+  const one = await fetch(base + '?version=' + encodeURIComponent(v.version)).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const ta = /** @type {HTMLTextAreaElement | null} */ (document.getElementById('yaml-modal-edit'));
+  if (!one || typeof one.yaml !== 'string' || !ta) return;
+  ta.value = one.yaml;
+  showToast(i18n.t('yaml.loadedPrevious', { at: fmt(v.saved_at) }), 'info');
 }

@@ -83,3 +83,26 @@ def test_queue_tabs_drawer_and_dashboard_render_without_page_errors(ui_url, page
 
     real = [e for e in errors if "favicon" not in e]
     assert real == [], real
+
+
+def test_auth_required_returns_401_without_token(tmp_path: Path, page):
+    """F-293: with auth_token set, unauthenticated /api/status is 401 (not a blank offline UI)."""
+    from tqdaemon.db import open_db, set_config
+
+    db_path = tmp_path / "queue.db"
+    db = open_db(db_path)
+    seed_master_lease(db)
+    set_config(db, "auth_token", "smoke-secret")
+    set_config(db, "require_token_local", 1)
+    db.commit()
+    handler = make_handler(db, {}, {}, lambda: {}, db_path, "127.0.0.1")
+    server = BoundedThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/api/status"
+        resp = page.request.get(url)
+        assert resp.status == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+        db.close()

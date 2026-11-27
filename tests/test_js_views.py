@@ -14,7 +14,10 @@ JS = Path(__file__).resolve().parent.parent / "tqdaemon" / "static" / "js"
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node not installed")
 
-STUBS = r"""
+LOADER = (Path(__file__).resolve().parent / "js_stub_loader.mjs").as_uri()
+STUBS = (
+    f"import {{ register }} from 'node:module'; register({LOADER!r});\n"
+    + r"""
 globalThis.window = globalThis;
 globalThis.localStorage = { getItem: () => null };
 globalThis.i18n = { t: k => k };
@@ -26,10 +29,10 @@ globalThis.showToast = () => {};
 globalThis.toastResult = (req, ok, after) => Promise.resolve(req).then(d => { showToast(ok, 'ok'); if (after) after(d); return d; }, e => { showToast(String(e.message || e), 'err'); return false; });
 globalThis.empties = [];
 globalThis._showPageEmpty = (e, w, show) => empties.push([e, w, show]);
-globalThis._csvCell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
 globalThis.els = {};
 globalThis.document = { getElementById: id => els[id] || null, querySelectorAll: () => [] };
 """
+)
 
 
 def _run(code: str):
@@ -74,7 +77,10 @@ def test_audit_export_builds_csv_from_state():
     m.tqExportAudit();
     console.log(JSON.stringify({{ blobText, clicked }}));""")
     assert out["clicked"] == 1
-    assert out["blobText"].split("\n") == ["ts,actor,action,project,target,detail", '"t","a","x","p","g","d""q"']
+    assert out["blobText"].split("\n") == [
+        "ts,actor,action,project,target,detail",
+        't,a,x,p,g,"d""q"',
+    ]  # real csvCell: quote only when needed
 
 
 def test_tokens_view_hides_revoke_for_revoked_and_revoke_calls_delete():
@@ -85,13 +91,16 @@ def test_tokens_view_hides_revoke_for_revoked_and_revoke_calls_delete():
     els['tokens-tbody'] = {{ innerHTML: '' }};
     const calls = [];
     globalThis._sendJson = (m, u) => {{ calls.push([m, u]); return Promise.resolve({{}}); }};
+    const asked = [];
+    globalThis.openConfirm = (msg, ok) => {{ asked.push(msg); ok(); }};  // F-409: revoke asks first
     const m = await import({_imp("views/tokens.js")});
     await m.loadApiTokens();
     m.tqRevokeToken(5);
     await new Promise(r => setTimeout(r, 0));
-    console.log(JSON.stringify({{ html: els['tokens-tbody'].innerHTML, calls }}));""")
+    console.log(JSON.stringify({{ html: els['tokens-tbody'].innerHTML, calls, asked }}));""")
     assert out["html"].count("tqRevokeToken") == 1 and "read · a, b" in out["html"]
     assert out["calls"][0] == ["DELETE", "/api/tokens/5"]
+    assert out["asked"] == ["api.revokeConfirm"]
 
 
 def test_schedule_view_selection_state_and_pause_url():
@@ -178,8 +187,6 @@ def test_usage_view_range_type_toggle_and_summary():
 _HISTORY_STUBS = r"""
 globalThis._updateSortTh = (...a) => (globalThis.sortCalls ||= []).push(a);
 globalThis._taskCopyIconBtn = () => '';
-globalThis._isRestartStatus = s => s === 'interrupted';
-globalThis._requeueLabel = s => 'requeue-' + s;
 globalThis._ansiToHtml = s => s;
 globalThis.refresh = () => { globalThis.refreshed = (globalThis.refreshed || 0) + 1; };
 globalThis.fetched = [];

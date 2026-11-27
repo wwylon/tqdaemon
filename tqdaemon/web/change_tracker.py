@@ -7,12 +7,16 @@ watches it and bumps an in-process counter. The connection never writes.
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import threading
 import time
 from pathlib import Path
 
 _MIN_INTERVAL_SEC = 0.25
+# The dashboard token ignores hot metric/progress commits; this bounds how stale the
+# non-task parts of the snapshot (badges, counters) may get.
+DASHBOARD_MAX_AGE_SEC = 10.0
 
 
 class ChangeTracker:
@@ -24,6 +28,9 @@ class ChangeTracker:
         self._last_dv: int | None = None
         self._counter = 0
         self._checked_at = 0.0
+        self._dash_counter: int | None = None
+        self._dash_fp: tuple | None = None
+        self._dash_seen = 0
 
     def token(self) -> int | None:
         """Monotonic counter that changes after any commit; ``None`` if unavailable."""
@@ -46,6 +53,35 @@ class ChangeTracker:
             self._checked_at = now
             return self._counter
 
+    def dashboard_token(self) -> str | None:
+        """Change token for the queue dashboard snapshot.
+
+        ``token()`` moves on every commit, and running tasks commit progress, metrics and resource
+        samples every few seconds, so a cache keyed on it almost never hits under load. This token
+        moves only when task state changes (tasks row count / newest ``updated_at``), a run is
+        created, or ``DASHBOARD_MAX_AGE_SEC`` passes. Live run fields reach the UI over SSE.
+        """
+        counter = self.token()
+        if counter is None:
+            return None
+        bucket = int(time.time() // DASHBOARD_MAX_AGE_SEC)
+        with self._lock:
+            if self._dash_counter != counter or self._dash_fp is None:
+                try:
+                    assert self._conn is not None
+                    row = self._conn.execute(
+                        "SELECT (SELECT COUNT(*) FROM tasks), (SELECT MAX(updated_at) FROM tasks), "
+                        "(SELECT MAX(run_id) FROM runs)"
+                    ).fetchone()
+                except (sqlite3.Error, AssertionError):
+                    return None
+                fp = tuple(row)
+                if fp != self._dash_fp:
+                    self._dash_seen += 1
+                    self._dash_fp = fp
+                self._dash_counter = counter
+            return f"{self._dash_seen}.{bucket}"
+
 
 _TRACKERS: dict[str, ChangeTracker] = {}
 _TRACKERS_LOCK = threading.Lock()
@@ -58,3 +94,15 @@ def tracker_for(db_path: str | Path) -> ChangeTracker:
         if t is None:
             t = _TRACKERS[key] = ChangeTracker(key)
         return t
+
+
+def clear_trackers() -> None:
+    """Close every tracker's watch connection and forget them (tests; the cache registry). Wave E: a leaked
+    connection per test database kept temp files open on Windows."""
+    with _TRACKERS_LOCK:
+        for t in _TRACKERS.values():
+            conn, t._conn = t._conn, None
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error):  # closing is best-effort
+                    conn.close()
+        _TRACKERS.clear()

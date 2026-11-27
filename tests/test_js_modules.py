@@ -14,9 +14,19 @@ NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node not installed")
 
 
+# Same test hook as js_dom_stub.mjs: globalThis.name = stub replaces what modules import.
+_REGISTER = "import { register } from 'node:module'; register(%r);" % (
+    Path(__file__).resolve().parent / "js_stub_loader.mjs"
+).as_uri() + chr(10)
+
+
 def _run(code: str):
     r = subprocess.run(
-        [NODE, "--input-type=module", "-e", code], capture_output=True, text=True, encoding="utf-8", timeout=30
+        [NODE, "--input-type=module", "-e", _REGISTER + code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
     )
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
@@ -48,7 +58,7 @@ def test_dur_and_fmt():
     assert out == ["—", "—", "5s", "1m05s", "1h02m", "—", "not a date"]
 
 
-@pytest.mark.flaky
+@pytest.mark.flaky(since="2026-11-26", reason="fails only in a loaded full run")
 def test_append_log_keeps_bounded_tail():
     # ~5k long lines exceed LOG_CAP (~192 KiB); 20k iterations timed out under load (30s node cap).
     out = _run(
@@ -277,7 +287,7 @@ def test_log_line_html_strips_ansi_escapes_and_classes_level():
     )
     # The task's own ANSI colour is kept as a span (escaped first, so the <b> stays text).
     assert out[0] == (
-        '<div class="tq-log-line log-error"><span style="color:#e74c3c">[ERROR] &lt;b&gt;boom&lt;/b&gt;</span></div>'
+        '<div class="tq-log-line log-error"><span data-style="color:#e74c3c">[ERROR] &lt;b&gt;boom&lt;/b&gt;</span></div>'
     )
     assert out[1] == '<div class="tq-log-line">plain</div>'
     assert "log-warn" in out[2]
@@ -497,7 +507,7 @@ def test_ansi_to_html_colours_keywords_per_line():
         + r"""
     console.log(JSON.stringify(ansiToHtml('ok line\nERROR bad\nfine')));"""
     )
-    assert out == 'ok line\n<span style="color:#e74c3c">ERROR bad</span>\nfine'
+    assert out == 'ok line\n<span data-style="color:#e74c3c">ERROR bad</span>\nfine'
 
 
 def test_i18n_t_does_not_expand_replacement_patterns():
@@ -677,6 +687,6 @@ def test_log_line_html_keeps_ansi_colour_and_uses_issue_classifier():
       logLineHtml('\x1b[2K\x1b[1Gprogress')]));"""
     )
     green, err, info, cursor = out
-    assert '<span style="color:#2ecc71">ok &lt;i&gt;</span>' in green and "<i>" not in green
+    assert '<span data-style="color:#2ecc71">ok &lt;i&gt;</span>' in green and "<i>" not in green
     assert 'class="tq-log-line log-error"' in err and 'class="tq-log-line log-info"' in info
     assert cursor == '<div class="tq-log-line">progress</div>'  # non-colour escapes dropped

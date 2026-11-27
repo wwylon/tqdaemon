@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from tqdaemon._cli_helpers import _db
+from tqdaemon._cli_helpers import EXIT_UNREACHABLE, _db, offline_sqlite_write_blocked
 
 
 def cmd_capacity(home: Path) -> None:
@@ -221,6 +221,11 @@ def cmd_worker_remove(home: Path, worker_id: str) -> int:
     if not db.exists():
         print("No database found.")
         return 1
+
+    block = offline_sqlite_write_blocked(home)  # F-387: never write SQLite behind a running daemon
+    if block:
+        print(f"[ERROR] {block}", file=sys.stderr)
+        return EXIT_UNREACHABLE
     conn = open_db(db)
     removed = conn.execute("DELETE FROM workers WHERE worker_id = ?", (worker_id,)).rowcount
     conn.commit()
@@ -512,6 +517,11 @@ def cmd_worker_set_trust(
     if not db.exists():
         print("No queue DB found.", file=sys.stderr)
         return 1
+
+    block = offline_sqlite_write_blocked(home)  # F-387: never write SQLite behind a running daemon
+    if block:
+        print(f"[ERROR] {block}", file=sys.stderr)
+        return EXIT_UNREACHABLE
     conn = open_db(db)
     try:
         row = conn.execute("SELECT worker_id FROM workers WHERE worker_id = ?", (worker_id,)).fetchone()

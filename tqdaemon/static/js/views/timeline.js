@@ -1,9 +1,11 @@
 // @ts-check
-// Timeline tab: per-project Gantt of running/queued/cron bars as inline SVG. Uses app.js globals at call time: tqAct,
-// TQ_EVENT, i18n, tqLoop, tqProjectQuery, _fetchJson, _showPageEmpty. The last good payload is module-local so a failed
-// poll keeps the previous chart (marked stale).
+// Timeline tab: per-project Gantt of running/queued/cron bars as inline SVG.
+// The last good payload is module-local so a failed poll keeps the previous chart (marked stale).
 import { escHtml, dur } from '../util/format.js';
 import { projColor } from '../util/projcolor.js';
+import { act as tqAct, EVENT as TQ_EVENT } from '../core/actions.js';
+import { _showPageEmpty, tqLoop, tqProjectQuery } from '../core/loader.js';
+import { fetchJson as _fetchJson } from '../core/api.js';
 
 const _TL_COLOR = {
   running: '#9184d9', completed: '#34d399', failed: '#f87171', queued: '#60a5fa',
@@ -142,10 +144,10 @@ export function _renderTimeline(data, hours) {
     ].filter(Boolean).join(' · ');
     const can = b.project && b.task_id;
     const attrs = can
-      ? ` data-click="${tqAct([['tqOpenDrawer', String(b.project), String(b.task_id)]])}" data-contextmenu="${tqAct([['showDagCtxMenu', TQ_EVENT, String(b.project), String(b.task_id), b.status || '', {timeline: true, priority: Number(b.priority) || 0}]])}" style="cursor:pointer"`
+      ? ` data-click="${tqAct([['tqOpenDrawer', String(b.project), String(b.task_id)]])}" data-contextmenu="${tqAct([['showDagCtxMenu', TQ_EVENT, String(b.project), String(b.task_id), b.status || '', {timeline: true, priority: Number(b.priority) || 0}]])}" data-style="cursor:pointer"`
       : '';
     svg += `<rect x="0" y="${y}" width="${labelW + plotW + endPad}" height="${rowH}" fill="transparent"${attrs}/>`;
-    svg += `<text x="4" y="${y + 14}" class="tl-label" style="fill:${projColor(b.project)}"${attrs}>${escHtml(labelTrunc)}</text>`;
+    svg += `<text x="4" y="${y + 14}" class="tl-label" data-style="fill:${projColor(b.project)}"${attrs}>${escHtml(labelTrunc)}</text>`;
     if (range) svg += `<text x="${labelW - 6}" y="${y + 14}" class="tl-axis" text-anchor="end"${attrs}>${escHtml(range)}</text>`;
     svg += `<rect x="${x.toFixed(1)}" y="${y + 4}" width="${w.toFixed(1)}" height="14" rx="3" fill="${fill}" stroke="${projColor(b.project)}" stroke-width="2" opacity="${b.kind === 'running' ? '0.9' : '0.7'}"${attrs}><title>${escHtml(tip)}</title></rect>`;
     if (b.end_at) {

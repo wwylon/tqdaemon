@@ -26,9 +26,12 @@ from tqdaemon.db import SCHEMA_VERSION as _WORKER_SCHEMA
 from tqdaemon.reap import terminate_tree
 
 # F-208: HTTP + auth live in worker_http (re-exported for existing imports).
-from tqdaemon.worker_http import (  # noqa: E402
+from tqdaemon.worker_http import (
     _auth_headers,
     set_auth_token,
+)
+from tqdaemon.worker_http import (
+    auth_token as _auth_token_get,
 )
 from tqdaemon.worker_http import (
     get_json as _get,
@@ -38,7 +41,7 @@ from tqdaemon.worker_http import (
 )
 
 # F-208: outbox helpers live in worker_outbox (re-exported for existing imports).
-from tqdaemon.worker_outbox import (  # noqa: E402
+from tqdaemon.worker_outbox import (
     pending_finalize_dir,
     pending_finalize_is_ack,
     pending_finalize_is_permanent_reject,
@@ -217,6 +220,36 @@ def get_sys_info() -> dict:
     }
 
 
+_GPU_FREE_TTL_SEC = 15.0
+_gpu_free_cache: dict = {"at": -1e9, "val": []}
+
+
+def _nvidia_smi_free_cached() -> list[dict]:
+    now = time.monotonic()
+    if now - _gpu_free_cache.get("at", -1e9) < _GPU_FREE_TTL_SEC:  # .get: the cache registry may clear it
+        return list(_gpu_free_cache.get("val", []))
+    out: list[dict] = []
+    try:
+        _r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if _r.returncode == 0:
+            for _line in _r.stdout.strip().split("\n"):
+                _line = _line.strip()
+                if _line:
+                    try:
+                        out.append({"vram_free_gib": round(float(_line) / 1024, 2)})
+                    except ValueError:
+                        pass
+    except (OSError, subprocess.SubprocessError):
+        pass
+    _gpu_free_cache.update(at=now, val=out)
+    return list(out)
+
+
 def get_live_load() -> dict:
     """R-008: host live load for worker heartbeat (leftover capacity on the master)."""
     ram = psutil.virtual_memory()
@@ -232,24 +265,15 @@ def get_live_load() -> dict:
         vram_used = round(sum(float(g.get("vram_used_gib", 0.0)) for g in gpus), 2)
     except Exception:  # noqa: BLE001 - hardware probes (NVML, nvidia-smi) fail in many ways
         gpus = []
-    # B4: per-device free VRAM (best-effort nvidia-smi live read).
-    try:
-        _r = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],  # noqa: S607
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if _r.returncode == 0:
-            for _line in _r.stdout.strip().split("\n"):
-                _line = _line.strip()
-                if _line:
-                    try:
-                        gpu_free_list.append({"vram_free_gib": round(float(_line) / 1024, 2)})
-                    except ValueError:
-                        pass
-    except (OSError, subprocess.SubprocessError):
-        pass
+    # B4: per-device free VRAM. The probe above already reports total and used per device, so
+    # derive free from it; spawn nvidia-smi only when it lacks those fields (it ran every heartbeat,
+    # slow on Windows), and then at most every _GPU_FREE_TTL_SEC.
+    if gpus and all("vram_gib" in g and "vram_used_gib" in g for g in gpus):
+        gpu_free_list = [
+            {"vram_free_gib": round(max(0.0, float(g["vram_gib"]) - float(g["vram_used_gib"])), 2)} for g in gpus
+        ]
+    else:
+        gpu_free_list = _nvidia_smi_free_cached()
     try:
         cpu_used = sum(psutil.cpu_percent(percpu=True)) / 100.0
     except (OSError, psutil.Error):
@@ -474,7 +498,7 @@ def _recover_journal(home: Path, worker_id: str) -> None:
                             "run_id": _run_id,
                             "worker_id": worker_id,
                             "session_id": str(uuid.uuid4()),
-                            "status": "failed" if _exit_code not in (0,) else "completed",
+                            "status": _journal_exit_status(_exit_code),
                             "exit_code": _exit_code,
                         },
                     )
@@ -497,38 +521,61 @@ def _recover_journal(home: Path, worker_id: str) -> None:
                     )
 
 
-def run_worker(  # noqa: C901
+def run_worker(
     home: Path,
     master_url: str,
     worker_id: str,
     *,
     auth_token: str | None = None,
 ) -> None:
-    master_url = master_url.rstrip("/")
+    """Register with the master, then claim and run tasks until drained (see ``Worker``)."""
+    Worker(home, master_url, worker_id, auth_token=auth_token).run()
 
-    _pin_version, _worker_token = _load_worker_conf(home)
-    # F-206: CLI --token / TQ_AUTH_TOKEN beat worker.yaml (docs already claim this).
-    if auth_token:
-        set_auth_token(auth_token)
-    elif _worker_token:
-        set_auth_token(_worker_token)
-    else:
-        set_auth_token(None)
 
-    sys_info, session_id = _registration_info(worker_id, _worker_token)
-    _worker_instance_id = sys_info["worker_instance_id"]
-    slots_lock = threading.Lock()
-    slots: dict[int, dict] = {}
-    drain_flag: list[bool] = [False]
+class Worker:
+    """One worker process: slot bookkeeping, heartbeat and command threads, and the claim loop."""
 
-    def _slot_count() -> int:
-        with slots_lock:
-            return len(slots)
+    def __init__(self, home: Path, master_url: str, worker_id: str, *, auth_token: str | None = None) -> None:
+        self.home = home
+        self.master_url = master_url.rstrip("/")
+        self.worker_id = worker_id
+        self.pin_version, worker_token = _load_worker_conf(home)
+        # F-206: CLI --token / TQ_AUTH_TOKEN beat worker.yaml (docs already claim this).
+        set_auth_token(auth_token or worker_token or None)
+        self.sys_info, self.session_id = _registration_info(worker_id, worker_token)
+        self.instance_id = self.sys_info["worker_instance_id"]
+        self.slots_lock = threading.Lock()
+        self.slots: dict[int, dict] = {}
+        self.draining = False
+        self._log_seqs: dict[int, int] = {}
+        self._finalize_fail_streak = 0
+        self._last_register = 0.0
+        self._h_thread: threading.Thread | None = None
+        self._c_thread: threading.Thread | None = None
 
-    def _slot_run_ids() -> list[int]:
-        with slots_lock:
-            return list(slots)
+        from tqdaemon.worker_slot import WorkerSlot
 
+        self.slot_runner = WorkerSlot(
+            home=home,
+            master_url=self.master_url,
+            worker_id=worker_id,
+            session_id=self.session_id,
+            finalize_fn=self.finalize,
+            log_chunk_fn=self.log_chunk,
+            slots_lock=self.slots_lock,
+            slots=self.slots,
+        )
+
+    # -- slots ---------------------------------------------------------------------------------------
+    def slot_count(self) -> int:
+        with self.slots_lock:
+            return len(self.slots)
+
+    def slot_run_ids(self) -> list[int]:
+        with self.slots_lock:
+            return list(self.slots)
+
+    @staticmethod
     def _stop_slot(sl: dict) -> None:
         """Flag a slot to stop and write the cooperative-suspend control file."""
         sl["stop_flag"][0] = True
@@ -540,7 +587,7 @@ def run_worker(  # noqa: C901
             except OSError:
                 pass
 
-    def _apply_stop(run_ids, kill_ids=()) -> None:
+    def apply_stop(self, run_ids, kill_ids=()) -> None:
         """Stop the slots for the given run ids (ignores malformed ids and unknown runs).
 
         ``kill_ids``: operator hard stop — the slot's monitor kills the tree without grace."""
@@ -555,209 +602,162 @@ def run_worker(  # noqa: C901
                 irid = int(rid)
             except (TypeError, ValueError):
                 continue
-            with slots_lock:
-                sl = slots.get(irid)
+            with self.slots_lock:
+                sl = self.slots.get(irid)
             if sl is not None:
                 if irid in kills:
                     sl.setdefault("kill_flag", [False])[0] = True
-                _stop_slot(sl)
+                self._stop_slot(sl)
 
-    def _finalize(run_id: int, token: "str | None" = None, **extra: object) -> None:
+    def _add_slot(self, task: dict) -> None:
+        run_id = int(task["run_id"])
+        slot = _new_slot(task.get("lease_ttl_sec"))
+        with self.slots_lock:
+            self.slots[run_id] = slot
+        self.slot_runner.start(task, slot, run_id)
+
+    # -- callbacks used by the slot threads ------------------------------------------------------------
+    def finalize(self, run_id: int, token: "str | None" = None, **extra: object) -> None:
         # F-056: `_post` returns None on failure — must check the result, not
         # exceptions. Persist the payload first so a restart can flush it.
         extra_payload = dict(extra)
-        extra_payload.setdefault("session_id", session_id)
-        finalize_run(
-            home,
-            master_url,
-            run_id,
-            worker_id,
-            token=token,
-            extra=extra_payload,
-        )
+        extra_payload.setdefault("session_id", self.session_id)
+        self._log_seqs.pop(run_id, None)  # F-402: one entry per run must not live for the worker's lifetime
+        finalize_run(self.home, self.master_url, run_id, self.worker_id, token=token, extra=extra_payload)
 
-    _log_seqs: dict[int, int] = {}
-
-    def _log_chunk(run_id: int, text: str) -> None:
+    def log_chunk(self, run_id: int, text: str) -> None:
         # Seeded from the clock so a restarted worker never reuses a seq the
         # master already accepted for this run.
-        seq = _log_seqs.get(run_id, int(time.time() * 1000)) + 1
-        _log_seqs[run_id] = seq
+        seq = self._log_seqs.get(run_id, int(time.time() * 1000)) + 1
+        self._log_seqs[run_id] = seq
         payload = {
             "run_id": run_id,
-            "worker_id": worker_id,
-            "session_id": session_id,
+            "worker_id": self.worker_id,
+            "session_id": self.session_id,
             "seq": seq,
             "chunk_b64": base64.b64encode(text.encode("utf-8")).decode(),
         }
         resp = None
         # F-206: bounded retry — seq is idempotent on the master.
         for _attempt in range(3):
-            resp = _post(f"{master_url}/api/worker/log-chunk", payload)
+            resp = _post(f"{self.master_url}/api/worker/log-chunk", payload)
             if resp is not None:
                 break
             time.sleep(0.5 * (2**_attempt))
         # ds2 §1.7: honor stop piggybacked on log-chunk (not only heartbeat).
         stop_ids = resp.get("stop_run_ids") if resp else None
         if stop_ids:
-            _apply_stop(stop_ids, resp.get("kill_run_ids") or ())
+            self.apply_stop(stop_ids, resp.get("kill_run_ids") or ())
 
-    from tqdaemon.worker_slot import WorkerSlot
-
-    slot_runner = WorkerSlot(
-        home=home,
-        master_url=master_url,
-        worker_id=worker_id,
-        session_id=session_id,
-        finalize_fn=_finalize,
-        log_chunk_fn=_log_chunk,
-        slots_lock=slots_lock,
-        slots=slots,
-    )
-
-    _recover_journal(home, worker_id)
-
-    print(f"[worker] Starting worker '{worker_id}' session={session_id}...")
-    print(
-        f"[worker] System Info: OS={sys_info['os']}, Arch={sys_info['arch']}, RAM={sys_info['ram_gib']}G, Cores={sys_info['cpu_cores']}, VRAM={sys_info['gpu_vram_gib']}G"
-    )
-    print(f"[worker] Master Coordinator: {master_url}")
-    if auth_token():
-        print("[worker] Auth token: set")
-
-    def heartbeat_loop():
+    # -- heartbeat thread ------------------------------------------------------------------------------
+    def heartbeat_loop(self) -> None:
         while True:
             try:
-                _heartbeat_once()
+                self.heartbeat_once()
             except Exception as _e:  # noqa: BLE001 - heartbeat thread guard keeps the loop alive
                 print(f"[worker] heartbeat_loop error: {_e}", file=sys.stderr)
                 time.sleep(5)
 
-    def _heartbeat_once():
+    def heartbeat_once(self) -> None:
         payload: dict = {
-            "worker_id": worker_id,
-            "session_id": session_id,
-            "worker_instance_id": _worker_instance_id,
+            "worker_id": self.worker_id,
+            "session_id": self.session_id,
+            "worker_instance_id": self.instance_id,
             "protocol": PROTOCOL_VERSION,
             "version": _WORKER_VERSION,
             "schema": _WORKER_SCHEMA,
             "load": get_live_load(),
         }
-        run_ids = _slot_run_ids()
+        run_ids = self.slot_run_ids()
         if run_ids:
             payload["run_ids"] = run_ids
-        resp = _post(f"{master_url}/api/worker/heartbeat", payload)
+        resp = _post(f"{self.master_url}/api/worker/heartbeat", payload)
         if resp and resp.get("drain_and_stop"):
             print(
                 f"[worker] master requested drain-and-stop (version mismatch): {resp.get('reason', '')}",
                 file=sys.stderr,
             )
-            drain_flag[0] = True
-            with slots_lock:
-                for sl in slots.values():
-                    sl["stop_flag"][0] = True
+            # F-039: drain = finish running tasks, claim nothing new, then exit (main loop).
+            self.draining = True
         stop_ids = resp.get("stop_run_ids") if resp else None
         if stop_ids:
-            _apply_stop(stop_ids, resp.get("kill_run_ids") or ())
-        elif resp and resp.get("stop_requested"):
-            with slots_lock:
-                targets = list(slots.values()) if slots else []
-            for target in targets:
-                _stop_slot(target)
+            self.apply_stop(stop_ids, resp.get("kill_run_ids") or ())
+        # (F-402: the legacy stop-all branch is gone - the master always sends stop_run_ids with it.)
         if resp and resp.get("sync_requested"):
             # F-206: defer git/uv sync while tasks are running (code under feet).
-            if _slot_count() > 0:
+            if self.slot_count() > 0:
                 print("[worker] sync deferred until idle (tasks running)", file=sys.stderr)
             else:
-                import threading as _threading
-
-                _t = _threading.Thread(target=_do_worker_sync, args=(home,), daemon=True, name="tq-worker-sync")
-                _t.start()
-        if resp and resp.get("file_sync_requested"):
-            if _slot_count() == 0:
-                import threading as _threading
-
-                _t = _threading.Thread(
-                    target=_do_worker_file_sync,
-                    args=(home, master_url),
-                    daemon=True,
-                    name="tq-worker-file-sync",
-                )
-                _t.start()
-        # R-012: if heartbeats fail, stop children before the master reclaims the lease.
-        from tqdaemon.fencing import should_stop_for_lost_lease
-
+                _spawn_sync("sync", self.home, self.master_url)
+        if resp and resp.get("file_sync_requested") and self.slot_count() == 0:
+            _spawn_sync("file_sync", self.home, self.master_url)
         hb_ok = bool(resp and resp.get("ok"))
         if hb_ok:
-            ttl = resp.get("lease_ttl_sec")
-            if ttl is not None:
-                try:
-                    exp = time.time() + float(ttl)
-                except (TypeError, ValueError):
-                    exp = None
-                else:
-                    with slots_lock:
-                        for sl in slots.values():
-                            sl.setdefault("lease_expires_at", [None])[0] = exp
-        now_wall = time.time()
-        with slots_lock:
-            for sl in list(slots.values()):
-                expires = sl.get("lease_expires_at", [None])[0]
-                if not should_stop_for_lost_lease(now_wall, expires, heartbeat_ok=hb_ok):
-                    # ds2 §1.2: if the first heartbeat never succeeded (expires is None)
-                    # and heartbeats keep failing past a grace window, stop the child
-                    # before the master reclaims the lease and re-runs the task.
-                    if expires is None and not hb_ok:
-                        created = sl.get("created_at", [now_wall])[0]
-                        if now_wall - created < 90:
-                            continue
-                    else:
-                        continue
-                sl["stop_flag"][0] = True
-                proc = sl.get("proc", [None])[0]
-                if proc is not None:
-                    try:
-                        terminate_tree(proc, background=True)
-                    except Exception:  # noqa: BLE001 - terminate is best-effort during shutdown
-                        _log.debug("terminate_tree failed during worker shutdown", exc_info=True)
-                print(
-                    "[worker] lease fence: master unreachable; stopping child before lease expiry",
-                    file=sys.stderr,
-                )
+            self._extend_leases(resp.get("lease_ttl_sec"))
+        self._fence_slots(hb_ok)
         from tqdaemon.config import WORKER_HEARTBEAT_SEC
 
         time.sleep(WORKER_HEARTBEAT_SEC)
 
-    h_thread = threading.Thread(target=heartbeat_loop, daemon=True)
+    def _extend_leases(self, ttl: object) -> None:
+        if ttl is None:
+            return
+        try:
+            exp = time.monotonic() + float(ttl)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return
+        with self.slots_lock:
+            for sl in self.slots.values():
+                sl.setdefault("lease_expires_at", [None])[0] = exp
 
-    def _dispatch_command(cmd: dict) -> None:
+    def _fence_slots(self, hb_ok: bool) -> None:
+        """R-012: if heartbeats fail, stop children before the master reclaims the lease.
+
+        Compares local monotonic times only, so an NTP step / VM resume cannot fire it."""
+        from tqdaemon.fencing import should_stop_for_lost_lease
+
+        now = time.monotonic()
+        with self.slots_lock:
+            for sl in list(self.slots.values()):
+                if sl.get("fenced"):
+                    continue  # the fence already terminated it: do not re-terminate and re-log every heartbeat
+                # (A cooperative stop also sets stop_flag; a child that ignores it must still be fenced, or the master
+                # reclaims the lease and the task runs twice.)
+                expires = sl.get("lease_expires_at", [None])[0]
+                if not should_stop_for_lost_lease(now, expires, heartbeat_ok=hb_ok):
+                    # ds2 §1.2: if the first heartbeat never succeeded (expires is None)
+                    # and heartbeats keep failing past a grace window, stop the child
+                    # before the master reclaims the lease and re-runs the task.
+                    if expires is None and not hb_ok:
+                        if now - sl.get("created_at", [now])[0] < 90:
+                            continue
+                    else:
+                        continue
+                sl["stop_flag"][0] = True
+                sl["fenced"] = True
+                proc = sl.get("proc", [None])[0]
+                if proc is not None:
+                    try:
+                        terminate_tree(proc, background=True)
+                    except Exception:  # noqa: BLE001 - terminate is best-effort
+                        _log.debug("terminate_tree failed in lease fence", exc_info=True)
+                print("[worker] lease fence: master unreachable; stopping child before lease expiry", file=sys.stderr)
+
+    # -- command thread --------------------------------------------------------------------------------
+    def dispatch_command(self, cmd: dict) -> None:
         """G1: dispatch a single command dict received from /api/worker/commands."""
         kind = cmd.get("type")
         if kind == "stop_run_ids":
-            stop_ids = cmd.get("run_ids") or []
-            _apply_stop(stop_ids, cmd.get("kill_run_ids") or ())
+            self.apply_stop(cmd.get("run_ids") or [], cmd.get("kill_run_ids") or ())
         elif kind == "drain":
-            drain_flag[0] = True
-            with slots_lock:
-                for sl in slots.values():
-                    sl["stop_flag"][0] = True
-        elif kind == "sync":
-            import threading as _threading
+            self.draining = True  # F-039: running tasks finish; stopping them is stop_run_ids' job
+        elif kind in ("sync", "file_sync") and self.slot_count() > 0:
+            # F-392: same rule as the heartbeat path (F-206) - never change code under running tasks.
+            print(f"[worker] {kind} command deferred until idle (tasks running)", file=sys.stderr)
+        elif kind in ("sync", "file_sync"):
+            _spawn_sync(kind, self.home, self.master_url)
 
-            _t = _threading.Thread(target=_do_worker_sync, args=(home,), daemon=True, name="tq-worker-sync")
-            _t.start()
-        elif kind == "file_sync":
-            import threading as _threading
-
-            _t = _threading.Thread(
-                target=_do_worker_file_sync,
-                args=(home, master_url),
-                daemon=True,
-                name="tq-worker-file-sync",
-            )
-            _t.start()
-
-    def command_loop() -> None:
+    def command_loop(self) -> None:
         """G1: long-poll /api/worker/commands for sub-second command delivery."""
         wait_sec = 25
         while True:
@@ -765,12 +765,13 @@ def run_worker(  # noqa: C901
                 t0 = time.monotonic()
                 # F-206: client timeout must exceed server wait (was 10 vs 25 → spam).
                 resp = _get(
-                    f"{master_url}/api/worker/commands?worker_id={worker_id}&session_id={session_id}&wait={wait_sec}",
+                    f"{self.master_url}/api/worker/commands?worker_id={self.worker_id}"
+                    f"&session_id={self.session_id}&wait={wait_sec}",
                     timeout=float(wait_sec + 10),
                 )
                 if resp and isinstance(resp.get("commands"), list):
                     for cmd in resp["commands"]:
-                        _dispatch_command(cmd)
+                        self.dispatch_command(cmd)
                     # Fast empty return under long-poll budget starvation: do not hot-spin.
                     if not resp["commands"] and (time.monotonic() - t0) < 1.0:
                         time.sleep(1.0)
@@ -780,142 +781,154 @@ def run_worker(  # noqa: C901
                 print(f"[worker] command_loop error: {_e}", file=sys.stderr)
                 time.sleep(5)
 
-    c_thread = threading.Thread(target=command_loop, daemon=True, name="tq-worker-cmd")
+    def _ensure_threads(self) -> None:
+        # W1.7: threads can't be re-started after they die; create new ones.
+        if self._h_thread is None or not self._h_thread.is_alive():
+            self._h_thread = threading.Thread(target=self.heartbeat_loop, daemon=True)
+            self._h_thread.start()
+        if self._c_thread is None or not self._c_thread.is_alive():
+            self._c_thread = threading.Thread(target=self.command_loop, daemon=True, name="tq-worker-cmd")
+            self._c_thread.start()
 
-    last_register = 0.0
-    _finalize_fail_streak = 0
-    while True:
-        # F-039: drain_and_stop means "finish current task then exit" — check after each task
-        if drain_flag[0]:
-            if _slot_count() > 0:
-                time.sleep(1)
-                continue
-            print("[worker] drain-and-stop complete — exiting.", file=sys.stderr)
+    # -- main loop -------------------------------------------------------------------------------------
+    @staticmethod
+    def _check_protocol(master_proto: object) -> None:
+        if master_proto is None:
             return
-        now = time.monotonic()
-        if now - last_register > 60:
-            projects = load_projects(home)
-            sys_info["projects"] = list(projects.keys())
-            reg = _post(f"{master_url}/api/worker/register", sys_info)
-            if reg and reg.get("ok"):
-                master_proto = reg.get("protocol")
-                if master_proto is not None:
-                    try:
-                        mp = int(master_proto)
-                        if mp < MIN_SUPPORTED_PROTOCOL:
-                            print(
-                                f"[worker] FATAL: master protocol v{mp} is too old "
-                                f"(minimum supported: v{MIN_SUPPORTED_PROTOCOL}). Exiting.",
-                                file=sys.stderr,
-                            )
-                            sys.exit(1)
-                        if mp > MAX_SUPPORTED_PROTOCOL:
-                            print(
-                                f"[worker] WARNING: master protocol v{mp} is newer than "
-                                f"this worker (max supported: v{MAX_SUPPORTED_PROTOCOL}). "
-                                "Continuing, but some features may not work.",
-                                file=sys.stderr,
-                            )
-                    except (TypeError, ValueError):
-                        pass
-                last_register = now
-                # W7.5: check for available upgrade when idle
-                if not _pin_version and _slot_count() == 0:
-                    _check_worker_upgrade(
-                        master_url,
-                        home,
-                        pin_version=_pin_version,
-                        active_run=_slot_count() > 0,
-                    )
-                if not h_thread.is_alive():
-                    # W1.7: threads can't be re-started after they die; create a new one.
-                    h_thread = threading.Thread(target=heartbeat_loop, daemon=True)
-                    h_thread.start()
-                if not c_thread.is_alive():
-                    c_thread = threading.Thread(target=command_loop, daemon=True, name="tq-worker-cmd")
-                    c_thread.start()
-            else:
-                err = (reg or {}).get("error") if reg else None
-                print(f"[worker] Registration failed{': ' + err if err else ''}, retrying in 10s...", file=sys.stderr)
-                time.sleep(10)
-                continue
-
-        # F-056: do not claim new work until leftover finalizes are acked.
-        if flush_pending_finalize(home, master_url) > 0:
-            _finalize_fail_streak += 1
-            # ds2 §7.5: exponential backoff so a prolonged master outage doesn't spin at 5s.
-            backoff = min(5 * (2 ** (_finalize_fail_streak - 1)), 300)
+        try:
+            mp = int(master_proto)  # type: ignore[call-overload]
+        except (TypeError, ValueError):
+            return
+        if mp < MIN_SUPPORTED_PROTOCOL:
             print(
-                f"[worker] pending finalize not acked; not claiming new work (retry in {backoff}s)",
+                f"[worker] FATAL: master protocol v{mp} is too old "
+                f"(minimum supported: v{MIN_SUPPORTED_PROTOCOL}). Exiting.",
                 file=sys.stderr,
             )
-            time.sleep(backoff)
-            continue
-        _finalize_fail_streak = 0
+            sys.exit(1)
+        if mp > MAX_SUPPORTED_PROTOCOL:
+            print(
+                f"[worker] WARNING: master protocol v{mp} is newer than "
+                f"this worker (max supported: v{MAX_SUPPORTED_PROTOCOL}). "
+                "Continuing, but some features may not work.",
+                file=sys.stderr,
+            )
 
-        if drain_flag[0]:
-            time.sleep(1)
-            continue
+    def register(self) -> bool:
+        """(Re-)register with the master; False means wait and retry."""
+        self.sys_info["projects"] = list(load_projects(self.home).keys())
+        reg = _post(f"{self.master_url}/api/worker/register", self.sys_info)
+        if not (reg and reg.get("ok")):
+            err = (reg or {}).get("error") if reg else None
+            print(f"[worker] Registration failed{': ' + err if err else ''}, retrying in 10s...", file=sys.stderr)
+            return False
+        self._check_protocol(reg.get("protocol"))
+        # W7.5: check for available upgrade when idle
+        if not self.pin_version and self.slot_count() == 0:
+            _check_worker_upgrade(self.master_url, self.home, pin_version=self.pin_version, active_run=False)
+        self._ensure_threads()
+        return True
 
+    def _outbox_blocked(self) -> bool:
+        """F-056: do not claim new work until leftover finalizes are acked."""
+        if flush_pending_finalize(self.home, self.master_url) <= 0:
+            self._finalize_fail_streak = 0
+            return False
+        self._finalize_fail_streak += 1
+        # ds2 §7.5: exponential backoff so a prolonged master outage doesn't spin at 5s.
+        backoff = min(5 * (2 ** (self._finalize_fail_streak - 1)), 300)
+        print(f"[worker] pending finalize not acked; not claiming new work (retry in {backoff}s)", file=sys.stderr)
+        time.sleep(backoff)
+        return True
+
+    def claim_once(self) -> None:
+        """Long-poll next-task and start a slot for each task the master hands out."""
         wait_sec = max(0, int(WORK_LONGPOLL_MAX_SEC) - 5)
         task_resp = _get(
-            f"{master_url}/api/worker/next-task?worker_id={worker_id}"
-            f"&protocol={PROTOCOL_VERSION}&session_id={session_id}"
+            f"{self.master_url}/api/worker/next-task?worker_id={self.worker_id}"
+            f"&protocol={PROTOCOL_VERSION}&session_id={self.session_id}"
             f"&wait={wait_sec}",
             timeout=float(wait_sec) + 15.0,
         )
         if task_resp and task_resp.get("error") and not task_resp.get("task"):
             print(f"[worker] next-task error: {task_resp['error']}", file=sys.stderr)
             time.sleep(5)
-            continue
-
+            return
         # H5: batch claiming — server returns {"tasks": [...]} for count > 1.
         if task_resp and isinstance(task_resp.get("tasks"), list):
             for single in task_resp["tasks"]:
-                if not single.get("task"):
-                    continue
-                _run_id = int(single["run_id"])
-                _slot = {
-                    "stop_flag": [False],
-                    "control_file": [None],
-                    "proc": [None],
-                    "lease_expires_at": [None],
-                    "created_at": [time.time()],
-                }
-                _ttl = single.get("lease_ttl_sec")
-                if _ttl is not None:
-                    try:
-                        _slot["lease_expires_at"][0] = time.time() + float(_ttl)
-                    except (TypeError, ValueError):
-                        pass
-                with slots_lock:
-                    slots[_run_id] = _slot
-                slot_runner.start(single, _slot, _run_id)
-            continue
+                if single.get("task"):
+                    self._add_slot(single)
+            return
+        if not task_resp:
+            time.sleep(5)
+            return
+        if task_resp.get("task"):
+            self._add_slot(task_resp)
 
-        if not task_resp or not task_resp.get("task"):
-            if not task_resp:
-                time.sleep(5)
-            continue
+    def step(self) -> bool:
+        """One pass of the main loop; False when the worker should exit."""
+        # F-039: drain_and_stop means "finish current tasks then exit".
+        if self.draining:
+            if self.slot_count() > 0:
+                time.sleep(1)
+                return True
+            print("[worker] drain-and-stop complete — exiting.", file=sys.stderr)
+            return False
+        now = time.monotonic()
+        if now - self._last_register > 60:
+            if not self.register():
+                time.sleep(10)
+                return True
+            self._last_register = now
+        if self._outbox_blocked():
+            return True
+        if _SYNC_LOCK.locked():
+            # git pull / uv sync in progress: a task claimed now would start on half-updated code.
+            time.sleep(1)
+            return True
+        self.claim_once()
+        return True
 
-        run_id = int(task_resp["run_id"])
-        slot = {
-            "stop_flag": [False],
-            "control_file": [None],
-            "proc": [None],
-            "lease_expires_at": [None],
-            "created_at": [time.time()],
-        }
-        ttl = task_resp.get("lease_ttl_sec")
-        if ttl is not None:
-            try:
-                slot["lease_expires_at"][0] = time.time() + float(ttl)
-            except (TypeError, ValueError):
-                pass
-        with slots_lock:
-            slots[run_id] = slot
+    def run(self) -> None:
+        _recover_journal(self.home, self.worker_id)
+        si = self.sys_info
+        print(f"[worker] Starting worker '{self.worker_id}' session={self.session_id}...")
+        print(
+            f"[worker] System Info: OS={si['os']}, Arch={si['arch']}, RAM={si['ram_gib']}G, "
+            f"Cores={si['cpu_cores']}, VRAM={si['gpu_vram_gib']}G"
+        )
+        print(f"[worker] Master Coordinator: {self.master_url}")
+        if _auth_token_get():  # F-367: the auth_token parameter shadows the getter
+            print("[worker] Auth token: set")
+        while self.step():
+            pass
 
-        slot_runner.start(task_resp, slot, run_id)
+
+def _new_slot(lease_ttl_sec: object = None) -> dict:
+    """State of one claimed run (lists so the slot thread and heartbeat share mutations)."""
+    slot: dict = {
+        "stop_flag": [False],
+        "control_file": [None],
+        "proc": [None],
+        "lease_expires_at": [None],
+        "created_at": [time.monotonic()],
+    }
+    if lease_ttl_sec is not None:
+        try:
+            slot["lease_expires_at"][0] = time.monotonic() + float(lease_ttl_sec)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            pass
+    return slot
+
+
+def _spawn_sync(kind: str, home: Path, master_url: str) -> None:
+    """Start a code (``sync``: git/uv) or allowlisted-file (``file_sync``) pull in the background."""
+    if kind == "sync":
+        target, args, name = _do_worker_sync, (home,), "tq-worker-sync"
+    else:
+        target, args, name = _do_worker_file_sync, (home, master_url), "tq-worker-file-sync"
+    threading.Thread(target=target, args=args, daemon=True, name=name).start()
 
 
 def _do_worker_file_sync(home: Path, master_url: str) -> None:
@@ -955,6 +968,18 @@ def _do_worker_file_sync(home: Path, master_url: str) -> None:
 _SYNC_LOCK = threading.Lock()
 
 
+def _journal_exit_status(exit_code: int) -> str:
+    """Run status for a journal-replayed exit; same mapping as the live slot (75 = cooperative suspend)."""
+    if exit_code == 0:
+        return "completed"
+    if exit_code == 75:
+        return "suspended"
+    return "failed"
+
+
+_SYNC_CMD_TIMEOUT_SEC = 300
+
+
 def _do_worker_sync(home: Path) -> None:
     """W7.8: git pull + uv sync for every project configured on this worker."""
     if not _SYNC_LOCK.acquire(blocking=False):
@@ -986,6 +1011,7 @@ def _do_worker_sync_locked(home: Path) -> None:
                 cwd=str(root),
                 capture_output=True,
                 text=True,
+                timeout=_SYNC_CMD_TIMEOUT_SEC,  # a credential prompt / network hang must not hold _SYNC_LOCK
                 **_nt,
             )
             if result.returncode == 0:
@@ -1002,6 +1028,7 @@ def _do_worker_sync_locked(home: Path) -> None:
                     cwd=str(root),
                     capture_output=True,
                     text=True,
+                    timeout=_SYNC_CMD_TIMEOUT_SEC,  # a credential prompt / network hang must not hold _SYNC_LOCK
                     **_nt,
                 )
                 if uv.returncode == 0:
@@ -1129,12 +1156,15 @@ def setup_worker(
     new_projects = {}
     for name, p in projs.items():
         git_url = p.get("git_url")
-        if "test_tq_worker" in str(home) or home.name not in (".tqdaemon", ".taskqueue"):
+        # F-307: no machine-specific defaults. TQ_WORKER_PROJECTS_ROOT picks the folder for new checkouts;
+        # otherwise ~/projects for a standard home and <home>/projects for any other (test or dev) home.
+        env_root = (os.environ.get("TQ_WORKER_PROJECTS_ROOT") or "").strip()
+        if env_root:
+            default_root = Path(env_root) / name
+        elif home.name not in (".tqdaemon", ".taskqueue"):
             default_root = home / "projects" / name
         else:
             default_root = Path.home() / "projects" / name
-            if os.name == "nt" and Path("D:\\").is_dir():
-                default_root = Path("D:\\") / "antigravity" / name
 
         if name in existing:
             local_root = Path(existing[name].get("root", str(default_root)))

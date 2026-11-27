@@ -1,7 +1,8 @@
 // @ts-check
 // Dashboard gauge sparklines (rolling in-memory history persisted to localStorage) and the run-metrics canvas chart.
-// Uses app.js globals at call time: _computeGaugeModel. History state is module-local.
+// Helpers are imported; i18n is the page's classic script. History state is module-local.
 import { S } from '../core/state.js';
+import { _computeGaugeModel } from './runmetrics.js';
 
 const _sparkHist = { running: [], queued: [], cpu: [], gpu: [], ram: [], daemon: [] };
 const _sparkColor = { running: '#9184d9', queued: '#fbbf24', cpu: '#9184d9', gpu: '#c4b5fd', ram: '#fbbf24', daemon: '#93c5fd' };

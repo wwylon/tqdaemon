@@ -15,11 +15,12 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from tqdaemon.config import Project
 from tqdaemon.jsonutil import json_list
-from tqdaemon.migrations import (  # noqa: E402,F401
+from tqdaemon.migrations import (
     _CORE_CONFIG_KEYS,
     _DEFAULT_CONFIG,
     _SCHEMA,
@@ -45,7 +46,9 @@ def open_write_conn(
     """Short-lived write connection with WAL + foreign-keys pragmas."""
     conn = sqlite3.connect(str(db_path), timeout=timeout, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    from tqdaemon.migrations import ensure_wal
+
+    ensure_wal(conn)
     conn.execute("PRAGMA synchronous=NORMAL")  # WAL: safe, no fsync per commit
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
@@ -80,18 +83,16 @@ def record_resource_sample(
     Pass commit=False when batching multiple samples in the same transaction;
     the caller is then responsible for calling conn.commit() afterwards.
     """
-    import time as _time
-
     conn.execute(
         "INSERT INTO resource_history (run_id, ts, cpu_pct, ram_gib, vram_gib, gpu_util_pct) VALUES (?,?,?,?,?,?)",
-        (run_id, int(_time.time()), cpu_pct, ram_gib, vram_gib, gpu_util_pct),
+        (run_id, int(time.time()), cpu_pct, ram_gib, vram_gib, gpu_util_pct),
     )
     if commit:
         conn.commit()
 
 
 # re-exported for callers using `from tqdaemon.db import _now`
-from tqdaemon._time import _now, parse_iso  # noqa: F401,E402
+from tqdaemon._time import _now, parse_iso
 
 # --- config ---
 
@@ -120,9 +121,11 @@ def get_config(conn: sqlite3.Connection) -> dict[str, Any]:
         return slot[3]
     gen = _config_gen
     rows = conn.execute("SELECT key, value FROM config").fetchall()
-    cfg = {r["key"]: json.loads(r["value"]) for r in rows}
+    # F-353: read-only view. The same dict is handed to every caller on this thread for up to 5 s, so one
+    # `cfg.setdefault(...)` or `cfg[k] = v` would silently change what the next caller sees. Copy to mutate.
+    cfg = MappingProxyType({r["key"]: json.loads(r["value"]) for r in rows})
     _config_tls.slot = (conn, gen, now, cfg)
-    return cfg
+    return cfg  # type: ignore[return-value]
 
 
 def read_config(home: Path) -> dict[str, Any]:
@@ -341,7 +344,7 @@ def blocked_projects(conn: sqlite3.Connection) -> list[str]:
     return sorted({key.split("_", 2)[2] for key, value in rows if _flag_value(value)})
 
 
-from tqdaemon.project_limits import (  # noqa: E402,F401
+from tqdaemon.project_limits import (
     _PROJECT_LIMIT_FIELDS,
     get_all_effective_project_limits,
     get_all_project_limits,
@@ -376,7 +379,9 @@ def set_project_limit(
         )
     if commit:
         conn.commit()
-    clear_config_cache()  # limits are config keys: apply now, not after the cache TTL
+        clear_config_cache()  # limits are config keys: apply now, not after the cache TTL
+    # commit=False: the caller clears the cache after its own commit; clearing here, before the
+    # write is visible, let another thread re-cache the old value for the whole TTL.
 
 
 def get_project_limits(conn: sqlite3.Connection, project: str) -> dict[str, float]:
@@ -411,7 +416,7 @@ def with_gpu_usage(conn: sqlite3.Connection, project: str, limits: dict[str, flo
 
 
 # --- task + run functions (extracted to submodules) ---
-from tqdaemon._db_tasks import (  # noqa: F401
+from tqdaemon._db_tasks import (
     CAP_AUTO_RETRY_SEMANTICS,
     RETRYABLE_STATUSES,
     SUBMIT_CHANNELS,
@@ -500,7 +505,7 @@ def clear_args_override(conn: sqlite3.Connection, project: str, task_id: str) ->
     conn.commit()
 
 
-from tqdaemon._db_runs import (  # noqa: F401
+from tqdaemon._db_runs import (
     count_recent_runs,
     count_runs_for_task,
     finalize_run_and_task,
@@ -529,7 +534,7 @@ from tqdaemon._db_runs import (  # noqa: F401
 )
 
 # --- yaml parsing (lives in taskspec.py; re-exported here for compatibility) ---
-from tqdaemon.taskspec import (  # noqa: E402,F401
+from tqdaemon.taskspec import (
     _KNOWN_SERVICES,
     _expand_service,
     _parse_raw_task_dict,
@@ -585,20 +590,7 @@ def list_daemon_events(conn: sqlite3.Connection, *, limit: int = 20) -> list[dic
         "FROM daemon_events ORDER BY event_id DESC LIMIT ?",
         (lim,),
     ).fetchall()
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        out.append(
-            {
-                "event_id": row["event_id"],
-                "ts": row["ts"],
-                "kind": row["kind"],
-                "pid": row["pid"],
-                "instance_id": row["instance_id"],
-                "epoch": row["epoch"],
-                "detail_json": row["detail_json"],
-            }
-        )
-    return out
+    return [dict(row) for row in rows]
 
 
 def latest_daemon_event(conn: sqlite3.Connection) -> dict[str, Any] | None:

@@ -4,7 +4,7 @@ command: python
 args: ["scripts/dummy_hold.py", "--seconds", "0.5", "--label", "ask-gpu"]
 wall_clock_cap_sec: 60
 priority: 90
-enabled: true
+enabled: false
 resources:
   cpu_cores: 1
   gpu_vram_gib: 9999.0

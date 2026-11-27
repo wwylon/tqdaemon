@@ -1,8 +1,15 @@
 // @ts-check
 // Mobile FAB task picker: lists runnable tasks and force-runs the chosen one.
-// Uses app.js globals at call time (i18n, badge, refresh, _postJson, openAlert/showToast, ...).
+// Helpers are imported; i18n is the page's classic script.
 
 import { latest } from '../core/api.js';
+import { _postJson } from './cfgmodal.js';
+import { openAlert, showToast } from './modals.js';
+import { _btnDone, _btnPending, _optimisticQueueStatus } from './taskactions.js';
+import { act as tqAct } from '../core/actions.js';
+import { refresh } from '../core/refresh.js';
+import { escHtml } from '../util/format.js';
+import { _taskCopyIconBtn, badge } from '../util/labels.js';
 
 // W6.7: mobile FAB task picker
 export function openMobTaskPicker() {
@@ -20,7 +27,7 @@ export async function renderMobTaskList() {
   const list = document.getElementById('mob-task-list');
   if (!list) return;
   const live = latest('mob-task-list');
-  list.innerHTML = `<div style="color:var(--muted);text-align:center;padding:16px">…</div>`;
+  list.innerHTML = `<div data-style="color:var(--muted);text-align:center;padding:16px">…</div>`;
   let all = [];
   try {
     const statuses = ['queued','stopped','failed','unknown','interrupted','suspended','cancelled'];
@@ -41,17 +48,17 @@ export async function renderMobTaskList() {
     (t.project + '/' + t.task_id + ' ' + (t.description||'')).toLowerCase().includes(q)
   )).slice(0, 30);
   if (!runnable.length) {
-    list.innerHTML = `<div style="color:var(--muted);text-align:center;padding:16px">${i18n.t('mobile.noRunnableTasks')}</div>`;
+    list.innerHTML = `<div data-style="color:var(--muted);text-align:center;padding:16px">${i18n.t('mobile.noRunnableTasks')}</div>`;
     return;
   }
   list.innerHTML = runnable.map(t => `
-    <div style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:10px 12px;display:flex;align-items:center;gap:8px">
-      <div style="flex:1;min-width:0">
-        <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-          ${_taskCopyIconBtn(t.project, t.task_id)}<span style="color:var(--muted)">${escHtml(t.project)}/</span>${escHtml(t.task_id)}
+    <div data-style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:10px 12px;display:flex;align-items:center;gap:8px">
+      <div data-style="flex:1;min-width:0">
+        <div data-style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+          ${_taskCopyIconBtn(t.project, t.task_id)}<span class="tq-muted">${escHtml(t.project)}/</span>${escHtml(t.task_id)}
         </div>
-        <div style="font-size:11px;color:var(--muted);margin-top:2px">${badge(t.status)}</div>
-        ${t.description ? `<div style="font-size:11px;color:var(--text2);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(t.description)}</div>` : ''}
+        <div class="tq-sm-muted tq-mt2">${badge(t.status)}</div>
+        ${t.description ? `<div data-style="font-size:11px;color:var(--text2);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(t.description)}</div>` : ''}
       </div>
       <button class="action-btn blue" data-click="${tqAct([['mobForceTask', String(t.project), String(t.task_id)]])}">${i18n.t('btn.run')}</button>
     </div>`).join('');

@@ -191,12 +191,31 @@ def maybe_hold(*, sleep_sec: float = 1.0, clock: Callable[[], float] = time.time
 def save_checkpoint(path: str | Path, payload: dict) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(payload, indent=2))
-        fh.flush()
-        os.fsync(fh.fileno())  # durable before the rename: a crash must not leave a torn checkpoint
-    os.replace(tmp, p)
+    import tempfile
+
+    # A unique temp name: two writers of the same file (a retry next to a stale run) must not share one temp file.
+    fd, tmp_name = tempfile.mkstemp(dir=p.parent, prefix=p.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, indent=2))
+            fh.flush()
+            os.fsync(fh.fileno())  # durable before the rename: a crash must not leave a torn checkpoint
+        _replace_with_retry(tmp_name, p)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def _replace_with_retry(src: str, dst: Path, attempts: int = 10) -> None:
+    """``os.replace`` that waits out a reader or virus scanner holding ``dst`` open on Windows."""
+    for i in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            time.sleep(0.05 * (i + 1))
 
 
 def load_checkpoint(path: str | Path) -> dict | None:
@@ -254,7 +273,10 @@ class CheckpointCadence:
 
 def maybe_suspend() -> None:
     """If control file asks for suspend, exit 75. Hold is handled by ``maybe_hold``."""
-    if poll_control() == "suspend":
+    data = get_control()  # one read: maybe_hold below handles suspend too
+    if not data:
+        return
+    if data.get("action") == "suspend":
         request_suspend_exit()
     maybe_hold()
 

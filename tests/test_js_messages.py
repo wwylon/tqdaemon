@@ -28,8 +28,6 @@ await g.loadMessages();
 await g.flush();
 const tb = doc.getElementById('messages-tbody');
 r.html = tb.innerHTML;
-const badge = doc.getElementById('nav-messages-badge');
-r.badge = [badge.textContent, badge.hidden];
 console.log('RESULT:' + JSON.stringify(r));
 """
     out = run_js(EV + body)
@@ -37,7 +35,7 @@ console.log('RESULT:' + JSON.stringify(r));
     assert "<img" not in html and "&lt;img" in html and "p&lt;b&gt;" in html
     assert "×3" in html and "ui, mcp" in html
     assert html.count("tqAckMessage") == 1  # only the open message has the ack button
-    assert out["badge"] == ["1", False]
+    # F-408: the nav badge is written by the live SSE count only, not by this (filtered, <=200 row) tab
 
 
 def test_subscriptions_panel_renders_editable_rows_and_saves() -> None:
@@ -70,3 +68,27 @@ console.log('RESULT:' + JSON.stringify(r));
     assert 'id="sub-mask-inbox"' in html and 'value="advice project"' in html
     assert "messages.noMailbox" in html and "x &lt;y&gt;" in html and "tqSaveSubscription" in html
     assert "project=demo" in out["feed"]
+
+
+def test_ack_all_posts_once_to_the_bulk_endpoint() -> None:
+    body = """
+const { g, doc } = await setup({ app: true, routes: { '/api/messages': { messages: [] }, '/api/messages/ack-all': { ok: true, acked: 2 } } });
+await g.flush();
+const calls = [];
+const real = g.fetch;
+g.fetch = async (url, opts) => { calls.push(String(url) + ' ' + ((opts && opts.method) || 'GET')); return real(url, opts); };
+const r = {};
+g.tqAckAllMessages();
+await g.flush();
+r.before = calls.length;  // F-408: nothing is sent until the operator confirms
+const ok = Array.from(doc.querySelectorAll('.btn-primary')).find(b => b.textContent === 'btn.ok');
+r.hasButton = !!ok;
+r.btnText = ok ? ok.textContent : null;
+try { if (ok && ok.onclick) await ok.onclick(); } catch (e) { r.err = String(e); }
+await g.flush();
+r.calls = calls;
+console.log('RESULT:' + JSON.stringify(r));
+"""
+    out = run_js(EV + body)
+    assert out["before"] == 0 and out["hasButton"]
+    assert out["calls"] == ["/api/messages/ack-all POST"], out  # exactly one request, to the bulk endpoint

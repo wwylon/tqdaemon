@@ -84,7 +84,10 @@ export function openStream(path, handlers = {}) {
     }
     if (h._closed) return;
     if (h._es) { try { h._es.close(); } catch (_) {} }
-    const es = new EventSource(path + qs);
+    // A reconnect cannot send Last-Event-ID (a fresh EventSource with a new one-time ticket), so pass the last
+    // id it saw as ?last_id= - the log stream resumes at that byte offset instead of replaying its tail.
+    const resume = h._lastId ? ((path + qs).includes('?') ? '&' : '?') + 'last_id=' + encodeURIComponent(h._lastId) : '';
+    const es = new EventSource(path + qs + resume);
     h._es = es;
     for (const [n, f] of h._ls) es.addEventListener(n, f);
     es.onopen = ev => {
@@ -92,7 +95,10 @@ export function openStream(path, handlers = {}) {
       h._backoff = 500;
       if (h.onopen) h.onopen(ev);
     };
-    es.onmessage = ev => { if (h.onmessage) h.onmessage(ev); };
+    es.onmessage = ev => {
+      if (ev.lastEventId) h._lastId = ev.lastEventId;
+      if (h.onmessage) h.onmessage(ev);
+    };
     es.onerror = ev => {
       h.readyState = es.readyState;
       if (h.onerror) h.onerror(ev);
@@ -125,6 +131,28 @@ export function latest(key) {
   return () => _latest[key] === n;
 }
 
+/** Wave F: a full-width banner when the API is answered by a standby daemon or by something that is not tqdaemon
+ * (F-355 identity header), instead of silently empty tables. Exported for tests. */
+export function noteServiceHeader(r, url) {
+  if (typeof document === 'undefined' || !r || !String(url || '').startsWith('/api/')) return;
+  const hdr = r.headers && typeof r.headers.get === 'function' ? r.headers.get('X-TQ-Service') : null;
+  let kind = '';
+  if (hdr && /mode=standby/.test(hdr)) kind = 'standby';
+  else if (!hdr && !r.ok && r.status !== 401 && r.status !== 403) kind = 'foreign';
+  let el = document.getElementById('tq-service-banner');
+  if (!kind) { if (el) el.hidden = true; return; }
+  if (!el && document.body && typeof document.createElement === 'function') {
+    el = document.createElement('div');
+    el.id = 'tq-service-banner';
+    el.setAttribute('role', 'alert');
+    el.className = 'tq-service-banner';
+    document.body.insertBefore(el, document.body.firstChild);
+  }
+  if (!el) return;
+  const t = (k) => (globalThis.i18n ? globalThis.i18n.t(k) : k);
+  el.textContent = t(kind === 'standby' ? 'service.standby' : 'service.foreign');
+  el.hidden = false;
+}
 export async function fetchJson(url, timeoutMs, soft) {
   const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
@@ -132,6 +160,7 @@ export async function fetchJson(url, timeoutMs, soft) {
   try {
     const r = await fetch(url, opts);
     if (timer) clearTimeout(timer);
+    noteServiceHeader(r, url);
     // `soft` is kept for callers; failures always yield null so loaders can
     // keep the last good rows instead of rendering an empty state.
     if (!r.ok) return null;
@@ -152,6 +181,7 @@ export async function fetchJsonEtag(url, timeoutMs, etag) {
   try {
     const r = await fetch(url, opts);
     if (timer) clearTimeout(timer);
+    noteServiceHeader(r, url);
     const wallMs = Math.round(((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0);
     const hdr = r.headers && typeof r.headers.get === 'function' ? r.headers : null;
     const serverTiming = hdr ? (hdr.get('Server-Timing') || hdr.get('X-TQ-Timing') || '') : '';
@@ -163,7 +193,9 @@ export async function fetchJsonEtag(url, timeoutMs, etag) {
   } catch (e) {
     if (timer) clearTimeout(timer);
     const wallMs = Math.round(((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0);
-    return { data: null, etag, notModified: false, wallMs, serverTiming: '', status: 0 };
+    // timedOut: the daemon is reachable but slow (busy host) — callers should not treat it as offline.
+    const timedOut = !!(e && /** @type {any} */ (e).name === 'AbortError');
+    return { data: null, etag, notModified: false, wallMs, serverTiming: '', status: 0, timedOut };
   }
 }
 

@@ -1,12 +1,16 @@
 // @ts-check
-// Dependencies (DAG) tab. Uses app.js globals at call time: tqAct, TQ_THIS, TQ_EVENT, i18n, friendlyErrorText,
-// setProjectAndWait, tab, _flashQueueRow, loadTimeline, stopTask, retryTaskNew, forceTask, markProcessed, enableTask,
-// openYamlModal, tqOpenDrawer, tqPromptPriority, tqSetPriority, tqSetEnabled, _isRestartStatus, _requeueLabel, _postJson.
+// Dependencies (DAG) tab. Helpers are imported; i18n is the page's classic script.
 import { STATUS_HEX, hexToRgba } from '../util/colors.js';
 import { projColor } from '../util/projcolor.js';
 import { S } from '../core/state.js';
-import { _isRestartStatus, _requeueLabel } from '../core/nav.js';
+import { _isRestartStatus, _requeueLabel, tab } from '../core/nav.js';
 import { escHtml } from '../util/format.js';
+import { enableTask, forceTask, markProcessed, retryTaskNew, stopTask } from '../components/taskactions.js';
+import { act as tqAct, THIS as TQ_THIS, EVENT as TQ_EVENT } from '../core/actions.js';
+import { setProjectAndWait } from '../core/url.js';
+import { friendlyErrorText } from '../util/labels.js';
+import { _flashQueueRow } from './queue.js';
+import { loadTimeline } from './timeline.js';
 
 /** Structural + status key so polls do not rebuild the SVG (and reset pan/zoom) when unchanged. */
 let _depsSig = '';
@@ -24,7 +28,12 @@ export async function loadDeps() {
   // If a specific project is selected globally and the checkbox hasn't been explicitly checked, filter by it.
   const allProjects = allProjectsEl ? allProjectsEl.checked : (S.selectedProject === 'all');
   const proj = (!allProjects && S.selectedProject && S.selectedProject !== 'all') ? S.selectedProject : '';
-  const qs = proj ? `?project=${encodeURIComponent(proj)}` : '';
+  const params = [];
+  if (proj) params.push(`project=${encodeURIComponent(proj)}`);
+  // Focus mode: only the focused task and its transitive ancestors / descendants (server-side prune).
+  if (S.dagFocus) params.push(`focus=${encodeURIComponent(S.dagFocus)}`);
+  const qs = params.length ? '?' + params.join('&') : '';
+  _syncDagFocusNote();
   try {
     const data = await fetch('/api/deps' + qs).then(r => r.ok ? r.json() : null);
     if (!data) return false;  // keep the last graph; tqLoop backs off
@@ -81,6 +90,36 @@ let _dagUserMoved = false;
 let _dagPointers = new Map();
 let _dagPinch = null;
 let _dagLastDragMoved = false;
+
+/** Show the "Focused on …  [Show all]" note above the graph while a focus is set. */
+function _syncDagFocusNote() {
+  const container = document.getElementById('dag-container');
+  if (!container || !container.parentElement) return;
+  let note = document.getElementById('dag-focus-note');
+  if (!S.dagFocus) { if (note) note.remove(); return; }
+  if (!note) {
+    note = Object.assign(document.createElement('div'), { id: 'dag-focus-note', className: 'dag-focus-note' });
+    container.parentElement.insertBefore(note, container);
+  }
+  note.innerHTML = `<span>${escHtml(i18n.t('deps.focusedOn', { task: S.dagFocus }))}</span>`
+    + ` <button type="button" class="action-btn" data-click="${tqAct([['tqDagClearFocus']])}">${escHtml(i18n.t('deps.showAll'))}</button>`;
+}
+
+/** Focus the graph on one task (ancestors + descendants). */
+export function tqDagFocus(project, taskId) {
+  hideDagCtxMenu();
+  S.dagFocus = `${project}/${taskId}`;
+  _depsSig = '';  // different node set: re-render and re-fit
+  _dagResetView();
+  return loadDeps();
+}
+
+export function tqDagClearFocus() {
+  S.dagFocus = '';
+  _depsSig = '';
+  _dagResetView();
+  return loadDeps();
+}
 
 export function _dagScaleLabel(scale) {
   return (scale < 1 ? scale.toFixed(2) : scale.toFixed(1)) + '×';
@@ -471,7 +510,7 @@ export function renderDag(data) {
     const usedStatuses = new Set(nodes.map(n => n.status));
     legendEl.innerHTML = STATUS_COLOR_LEGEND
       .filter(([s]) => usedStatuses.has(s))
-      .map(([s, c]) => `<span style="display:inline-flex;align-items:center;gap:4px"><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${c};opacity:0.85"></span>${s}</span>`)
+      .map(([s, c]) => `<span data-style="display:inline-flex;align-items:center;gap:4px"><span data-style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${c};opacity:0.85"></span>${s}</span>`)
       .join('');
   }
 }
@@ -482,9 +521,9 @@ export function showDagTip(event, el) {
   const id = el.dataset.id || '';
   const status = el.dataset.status || '';
   const desc = el.dataset.desc || '';
-  tip.innerHTML = `<div style="font-weight:600;margin-bottom:4px">${escHtml(id)}</div>`
-    + `<div style="color:var(--muted)">status: ${escHtml(status)}</div>`
-    + (desc ? `<div style="margin-top:4px;color:var(--text2)">${escHtml(desc)}</div>` : '');
+  tip.innerHTML = `<div data-style="font-weight:600;margin-bottom:4px">${escHtml(id)}</div>`
+    + `<div class="tq-muted">status: ${escHtml(status)}</div>`
+    + (desc ? `<div data-style="margin-top:4px;color:var(--text2)">${escHtml(desc)}</div>` : '');
   tip.style.display = 'block';
   const container = document.getElementById('dag-container');
   const cr = container ? container.getBoundingClientRect() : {left:0,top:0};
@@ -548,6 +587,12 @@ export function _dagCtxMenuItems(project, taskId, status, opts) {
     items.push({ sep: true });
   }
   items.push({ label: i18n.t('dagctx.goQueue'), call: ['dagNodeClick', project, taskId] });
+  if (!(opts && opts.timeline)) {
+    const here = `${project}/${taskId}`;
+    items.push(S.dagFocus === here
+      ? { label: i18n.t('deps.showAll'), call: ['tqDagClearFocus'] }
+      : { label: i18n.t('dagctx.focus'), call: ['tqDagFocus', project, taskId] });
+  }
   items.push({ label: i18n.t('dagctx.openYaml'), call: ['openYamlModal', project, taskId] });
   const st = status || '';
   const actionItems = [];

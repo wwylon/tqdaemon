@@ -43,6 +43,34 @@ def test_claim_complete_release_conflict_and_expiry(tmp_path: Path) -> None:
     assert submit_keys.key_error("agent-run-42/step-3") is None
 
 
+def test_two_retries_cannot_both_reclaim_a_stale_reservation(tmp_path: Path) -> None:
+    """F-322: the loser of the reclaim race gets a conflict instead of a second submission."""
+    db = open_db(tmp_path / "q.db")
+    d = submit_keys.body_hash("a: 1\n")
+    assert submit_keys.claim(db, "p", "k", d, now=1000.0) is None  # abandoned reservation
+    later = 1000.0 + submit_keys.PENDING_STALE_SEC + 5
+
+    class Racer:
+        """Another process takes the reservation between our SELECT and our UPDATE."""
+
+        def __init__(self, conn):
+            self._c = conn
+            self.raced = False
+
+        def execute(self, sql, *args):
+            if sql.startswith("UPDATE submit_keys SET created_at") and not self.raced:
+                self.raced = True
+                self._c.execute("UPDATE submit_keys SET created_at = ? WHERE client_key = 'k'", (later - 0.5,))
+                self._c.commit()
+            return self._c.execute(sql, *args)
+
+        def commit(self):
+            self._c.commit()
+
+    with pytest.raises(submit_keys.SubmitKeyConflict, match="in progress"):
+        submit_keys.claim(Racer(db), "p", "k", d, now=later)
+
+
 def _env(tmp_path: Path):
     root = tmp_path / "proj"
     qdir = root / "experiments" / "operator_queue"

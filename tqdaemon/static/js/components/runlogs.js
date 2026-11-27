@@ -4,15 +4,22 @@
 // Uses app.js and other-module globals at call time (i18n, tqAct, showAnchorToast, _applyLogSearch, openLogStream, ...).
 import { S } from '../core/state.js';
 import { latest } from '../core/api.js';
-import { escHtml, taskKey, domIdPart, LOG_CAP_CHARS } from '../util/format.js';
+import { copyText } from '../util/clipboard.js';
+import { escHtml, taskKey, domIdPart, LOG_CAP_CHARS, dur } from '../util/format.js';
 import { trackLogSse, ansiToHtml as _ansiToHtml } from './logview.js';
+import { applyLogSearch as _applyLogSearch, logTailText, openLogStream, toggleQueueLog } from './logpanel.js';
+import { closeResourceModal, openAlert, showAnchorToast } from './modals.js';
+import { fmtCpu } from './runmetrics.js';
 export { _ansiToHtml };
 
 // E2/E3: SSE EventSources keyed by runId live in S.logSseMap / S.cardLogSseMap (core/state.js).
 /** Register a log EventSource (see js/components/logview.js trackLogSse). */
-export function _trackLogSse(map, runId, es) { trackLogSse([S.logSseMap, S.cardLogSseMap], map, runId, es); }
+// F-347: ONE cap across every map. Each caller used to pass only its own maps, so the queue, its cards and the
+// dashboard each kept LOG_SSE_MAX streams and a few tabs could exhaust the daemon's SSE slots.
+export const allLogSseMaps = () => [S.logSseMap, S.cardLogSseMap, S.dashLogSseMap];
+export function _trackLogSse(map, runId, es) { trackLogSse(allLogSseMaps(), map, runId, es); }
 if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('pagehide', () => {
-  [S.logSseMap, S.cardLogSseMap].forEach(m => Object.keys(m).forEach(k => {
+  allLogSseMaps().forEach(m => Object.keys(m).forEach(k => {
     try { m[k].close(); } catch (e) {}
     delete m[k];
   }));
@@ -57,19 +64,19 @@ export async function _loadTaskRunHistoryHtml(project, taskId) {
       || null;
     return _renderTaskRunHistoryHtml(project, taskId, runs, stats, total);
   } catch (e) {
-    return `<em style="color:#EF4444">${i18n.t('runlog.loadFailed')} ${escHtml(String(e))}</em>`;
+    return `<em data-style="color:#EF4444">${i18n.t('runlog.loadFailed')} ${escHtml(String(e))}</em>`;
   }
 }
 
 export function _renderTaskRunHistoryHtml(project, taskId, runs, stats, total) {
   const statsStrip = _taskStatsStripHtml(stats);
   if (!runs.length) {
-    return `${statsStrip}<em style="color:var(--muted)">${i18n.t('runlog.none')}</em>`;
+    return `${statsStrip}<em class="tq-muted">${i18n.t('runlog.none')}</em>`;
   }
   const shown = runs.slice(0, 20);
   const nTotal = total != null ? total : runs.length;
   const more = nTotal > shown.length
-    ? `<div style="font-size:10px;color:var(--muted);padding:4px 8px">${i18n.t('runlog.showingLatest', {shown: shown.length, total: nTotal})}</div>`
+    ? `<div data-style="font-size:10px;color:var(--muted);padding:4px 8px">${i18n.t('runlog.showingLatest', {shown: shown.length, total: nTotal})}</div>`
     : '';
   const statusColors = {running:'#3B82F6',completed:'#10B981',failed:'#EF4444',unknown:'#A855F7',interrupted:'#F59E0B',stopped:'#6B7280',queued:'#8B5CF6'};
   const rows = shown.map(r => {
@@ -82,27 +89,27 @@ export function _renderTaskRunHistoryHtml(project, taskId, runs, stats, total) {
     const ram = r.peak_ram_gib ? r.peak_ram_gib.toFixed(1) + ' GiB' : '—';
     const vram = r.peak_vram_gib ? r.peak_vram_gib.toFixed(1) + ' GiB' : '—';
     const cpu = r.peak_cpu_pct != null ? fmtCpu(r.peak_cpu_pct) : '—';
-    const worker = r.worker_id ? `<span style="font-size:9px;background:#4F46E5;color:#fff;padding:1px 4px;border-radius:3px">@${escHtml(r.worker_id)}</span>` : '—';
+    const worker = r.worker_id ? `<span data-style="font-size:9px;background:#4F46E5;color:#fff;padding:1px 4px;border-radius:3px">@${escHtml(r.worker_id)}</span>` : '—';
     const exitCode = r.exit_code != null ? r.exit_code : '—';
-    return `<tr style="border-bottom:1px solid var(--border)">
-      <td style="padding:3px 8px;color:var(--muted)">#${r.run_id}</td>
-      <td style="padding:3px 8px"><span style="color:${sc};font-weight:600">${escHtml(r.status)}</span></td>
-      <td style="padding:3px 8px">${started}</td>
-      <td style="padding:3px 8px">${durStr}</td>
-      <td style="padding:3px 8px">${ram}</td>
-      <td style="padding:3px 8px">${vram}</td>
-      <td style="padding:3px 8px">${cpu}</td>
-      <td style="padding:3px 8px">${worker}</td>
-      <td style="padding:3px 8px">${exitCode}</td>
+    return `<tr data-style="border-bottom:1px solid var(--border)">
+      <td data-style="padding:3px 8px;color:var(--muted)">#${r.run_id}</td>
+      <td data-style="padding:3px 8px"><span data-style="color:${sc};font-weight:600">${escHtml(r.status)}</span></td>
+      <td data-style="padding:3px 8px">${started}</td>
+      <td data-style="padding:3px 8px">${durStr}</td>
+      <td data-style="padding:3px 8px">${ram}</td>
+      <td data-style="padding:3px 8px">${vram}</td>
+      <td data-style="padding:3px 8px">${cpu}</td>
+      <td data-style="padding:3px 8px">${worker}</td>
+      <td data-style="padding:3px 8px">${exitCode}</td>
     </tr>`;
   }).join('');
-  return `${statsStrip}<table style="width:100%;border-collapse:collapse;font-size:11px">
-    <thead><tr style="color:var(--muted);text-align:left">
-      <th style="padding:3px 8px">${i18n.t('runlog.thRun')}</th><th style="padding:3px 8px">${i18n.t('runlog.thStatus')}</th>
-      <th style="padding:3px 8px">${i18n.t('runlog.thStarted')}</th><th style="padding:3px 8px">${i18n.t('runlog.thDuration')}</th>
-      <th style="padding:3px 8px">${i18n.t('runlog.peakRam')}</th><th style="padding:3px 8px">${i18n.t('runlog.peakVram')}</th>
-      <th style="padding:3px 8px">${i18n.t('runlog.peakCpu')}</th><th style="padding:3px 8px">${i18n.t('runlog.worker')}</th>
-      <th style="padding:3px 8px">${i18n.t('runlog.thExit')}</th>
+  return `${statsStrip}<table data-style="width:100%;border-collapse:collapse;font-size:11px">
+    <thead><tr data-style="color:var(--muted);text-align:left">
+      <th data-style="padding:3px 8px">${i18n.t('runlog.thRun')}</th><th data-style="padding:3px 8px">${i18n.t('runlog.thStatus')}</th>
+      <th data-style="padding:3px 8px">${i18n.t('runlog.thStarted')}</th><th data-style="padding:3px 8px">${i18n.t('runlog.thDuration')}</th>
+      <th data-style="padding:3px 8px">${i18n.t('runlog.peakRam')}</th><th data-style="padding:3px 8px">${i18n.t('runlog.peakVram')}</th>
+      <th data-style="padding:3px 8px">${i18n.t('runlog.peakCpu')}</th><th data-style="padding:3px 8px">${i18n.t('runlog.worker')}</th>
+      <th data-style="padding:3px 8px">${i18n.t('runlog.thExit')}</th>
     </tr></thead><tbody>${rows}</tbody></table>${more}`;
 }
 
@@ -140,7 +147,7 @@ export async function toggleCardLog(runId, project, taskId, isRunning) {
   if (btn) btn.textContent = i18n.t('btn.hideLog');
   wrap.scrollIntoView({ block: 'nearest' });
   if (isRunning && typeof EventSource !== 'undefined') {
-    openLogStream({ runId, maps: [S.logSseMap, S.cardLogSseMap], map: S.cardLogSseMap, preId: `qc-log-pre-${runId}`,
+    openLogStream({ runId, maps: allLogSseMaps(), map: S.cardLogSseMap, preId: `qc-log-pre-${runId}`,
       followId: `qc-log-follow-${runId}`, expanded: S.expandedLogs, stateKey: key });
   } else {
     await _fetchLog(runId, `qc-log-pre-${runId}`);
@@ -206,7 +213,7 @@ export function _sseAppend(pre, html) {
   const nl = text.indexOf('\n', cut);
   const kept = nl >= 0 ? text.slice(nl + 1) : text.slice(cut);
   // Rebuild innerHTML from kept text (re-render ANSI for the kept portion).
-  const banner = `<span style="color:var(--muted);font-style:italic">` +
+  const banner = `<span data-style="color:var(--muted);font-style:italic">` +
     escHtml(i18n.t('runlog.omittedBanner', { kb: Math.round((text.length - kept.length) / 1024) })) + `\n</span>`;
   pre.innerHTML = banner + _ansiToHtml(kept);
 }
@@ -250,7 +257,7 @@ export async function _fetchLog(runId, preId) {
     let banner = inc && r.headers.get('X-Log-From') != null ? (/** @type {any} */ (pre)._logBanner || '') : '';
     if (!inc && truncated && fileSize > 0) {
       const mb = (fileSize / (1024 * 1024)).toFixed(1);
-      banner = `<span style="color:var(--muted);font-style:italic">` +
+      banner = `<span data-style="color:var(--muted);font-style:italic">` +
         escHtml(i18n.t('runlog.largeBanner', { mb })) + `\n</span>`;
     }
 
@@ -319,12 +326,7 @@ export async function copyLogTail(runId, preId, btn) {
     return;
   }
   try {
-    await navigator.clipboard.writeText(tail);
-    if (btn) {
-      const orig = btn.textContent;
-      btn.textContent = i18n.t('btn.copied');
-      setTimeout(() => { btn.textContent = orig; }, 1500);
-    }
+    await copyText(tail, btn);
   } catch (e) {
     openAlert(i18n.t('modal.copyFailedMsg', {error: e}), i18n.t('modal.copyFailedTitle'));
   }

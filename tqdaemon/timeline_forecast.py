@@ -76,8 +76,8 @@ def _next_cron_fire(expr: str, now: datetime, *, hours: int) -> datetime | None:
     return None
 
 
-from tqdaemon.jsonutil import parse_json_list as _parse_json_list  # noqa: E402
-from tqdaemon.jsonutil import parse_json_obj as _parse_json_dict  # noqa: E402
+from tqdaemon.jsonutil import parse_json_list as _parse_json_list
+from tqdaemon.jsonutil import parse_json_obj as _parse_json_dict
 
 
 def normalize_task_id(task_id: str) -> str:

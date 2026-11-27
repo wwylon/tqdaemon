@@ -40,6 +40,7 @@ from tqdaemon.config import load_projects, validate_config
 from tqdaemon.db import (
     _PROJECT_LIMIT_FIELDS,
     SCHEMA_VERSION,
+    clear_config_cache,
     get_all_project_limits,
     get_config,
     holds_master_lease,
@@ -64,7 +65,6 @@ from tqdaemon.operator_features import (
     project_scope_allows,
     resolve_access,
     resolve_access_with_projects,
-    resolve_token_projects,
     revoke_token,
     scope_allows,
     task_stats,
@@ -87,8 +87,6 @@ from tqdaemon.system_alerts import (
 from .api_docs import _API_REGISTRY, _build_api_docs_html
 from .hardware import _get_hardware_data
 from .responses import (
-    _AUTH_CFG_TTL,
-    _GIT_SHA,
     _PROJECTS_CACHE_TTL,
     _STATIC,
     _UNGROUPED,
@@ -97,8 +95,6 @@ from .responses import (
     _attach_lock_waiting_on,
     _attach_log_field,
     _attach_progress_health,
-    _auth_cfg_cache,
-    _auth_cfg_lock,
     _claim_next_remote_task,
     _get_auth_config,
     _get_cost_response,
@@ -120,6 +116,7 @@ from .responses import (
     _slim_status_payload,
     _task_dict,
     _wheel_sha_cache,
+    git_sha,
     relativize_requires_paths,
     stream_request_body_to_file,
 )

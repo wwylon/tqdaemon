@@ -16,7 +16,7 @@ from tqdaemon.rows import has_col, row_resources, row_value
 class AdmitProjectCaches:
     """Mutable caches keyed by project / (project, task) / services JSON."""
 
-    __slots__ = ("frozen", "paused", "limits", "est", "svc", "set_paths", "_all_set_limits", "_set_checker")
+    __slots__ = ("frozen", "paused", "limits", "est", "svc", "svc_code", "set_paths", "_all_set_limits", "_set_checker")
 
     def __init__(self, set_paths: dict[str, str | None] | None = None) -> None:
         self.frozen: dict[str, bool] = {}
@@ -24,6 +24,7 @@ class AdmitProjectCaches:
         self.limits: dict[str, dict] = {}
         self.est: dict[tuple[str, str], dict] = {}
         self.svc: dict[str, str | None] = {}
+        self.svc_code: dict[str, str] = {}  # probe's block code (a cache hit must not flatten it)
         self.set_paths: dict[str, str | None] = dict(set_paths or {})
         self._all_set_limits: dict[str, dict] | None = None
         self._set_checker: Any = None
@@ -115,7 +116,7 @@ class AdmitProjectCaches:
         sk = self.svc_key(svc_raw)
         if sk in self.svc:
             block = self.svc[sk]
-            return block, ("" if block is None else "tq.block.service")
+            return block, self.svc_code.get(sk, "" if block is None else "tq.block.service")
         if not probe_on_miss:
             return "service health unknown (cache miss)", "tq.block.service"
         block, code = check_services_cached(
@@ -124,6 +125,7 @@ class AdmitProjectCaches:
             system_info=system_info,
         )
         self.svc[sk] = block
+        self.svc_code[sk] = code or ""
         return block, code or ""
 
 

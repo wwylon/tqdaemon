@@ -4,13 +4,15 @@ All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 this project uses [Semantic Versioning](https://semver.org/).
 
-### Fixed
-
-- `tq archive` no longer archives a finished task that an unfinished task depends on (the dependent would be blocked forever as "not found"); output reports `kept_as_dependency`.
-- `tq archive` / archive age now uses `finished_at`; `updated_at` is rewritten by every sync, so `--older-than` matched nothing.
-- Scheduler tick could take minutes: YAML cache cleanup resolved every cached path once per project.
-
 ## [Unreleased]
+
+## [0.11.0] - 2026-11-27
+
+### Audit round 5 (2026-11-26)
+
+- **Web UI.** No inline handlers or `style="…"` attributes left (strict CSP without `'unsafe-inline'`); every view is an ES module that imports what it uses. New failure strip, per-task audit history and metadata tabs in the drawer, saved views, and notifications that are no longer shown twice.
+- **Scheduler and workers.** The scheduler loop and admission are split into testable steps; the remote worker is one `Worker` class. A worker's lease fence now terminates a child that ignored a cooperative stop before the lease lapses, so a task can no longer run twice.
+- **Behaviour change.** Drain mode no longer stops running tasks: it only stops new starts.
 
 ### Added
 
@@ -26,6 +28,18 @@ this project uses [Semantic Versioning](https://semver.org/).
 - `docs/agents/queue-rules.md`: when to enqueue, how to wait, what not to do.
 - **`tq project rename <old> <new>`** (`--dry-run`, `--no-alias`; web: project page **Rename…**; `POST /api/project/rename/<old>`) renames a project id with its history: tasks, runs, usage, limits/colour/freeze settings, scoped tokens and workers, `depends_on` references in other projects, the `projects.yaml` key, the log folder and the archive file move in one step, with backups and an undo (rename back). The old name stays an alias (`tq project alias list|rm`) so old YAMLs, CLI keys, MCP and API calls keep working. Admin only; refused while a task of the project runs. Schema 37 (`project_aliases`).
 
+### Audit round 4 (2026-11-25)
+
+- **Port safety.** The daemon binds its port exclusively (on Windows a stray `python -m http.server 8765` used to share it and half the API calls got a 404). Every response carries `X-TQ-Service`; the CLI and MCP report "port answered but is not tqdaemon (pid ...)" instead of "did not answer" and never fall back to SQLite for it; `tq doctor` and a watchdog (`platform.port_conflict` message) detect a second listener. `tq port [--free]`; `web.bat` follows the configured port.
+- **Security.** DNS-rebinding guard (`allowed_hosts`): without an `auth_token` the API refuses non-local `Host` names; `auth_token` cannot be cleared while bound to the network; the standby server refuses cross-site and rebound requests; read tokens can no longer fetch bundles, sync files, run data or the token list; webhook URLs are redacted in the config audit; YAML saves are ownership-gated and audited; a 10 s budget for headers before auth; `tq doctor` warns on a LAN bind.
+- **Correctness.** YAML edits made while a task runs are applied afterwards; database errors during sync are retried instead of marking a file invalid; relocate keeps statuses in one transaction, restores `projects.yaml` on failure, uses a WAL-safe backup and never re-queues finished tasks; rename moves message history and re-checks for running tasks under the write lock; `tq add` offline lands the YAML in the queue folder; submit is atomic and honours the queue cap; preflight failures and block reasons no longer overwrite a task that was claimed meanwhile; remote leases are held for a grace period after a host sleep; message dedupe is race-free and retention is per project.
+- **API / CLI / MCP.** Bounded `limit` parameters, JSON 500s instead of dropped sockets, `hold` rejects `inf`/`nan`, renamed projects resolve on every task route, log streams resume (`?last_id=`), a consistent write-token scope table, project-scoped tokens may read their own messages; MCP `validate_queue`, bounded `my_tasks`, `ack_message` through the master; `tq validate --deep|--json|--project`; `tq messages ack --all`; usage errors exit 2.
+- **Speed / memory.** Files are streamed, one status snapshot is computed per expiry, dependency checks are batched, `usage_snapshot` is pruned, the WAL is size-limited and checkpointed hourly, the config view is read-only.
+- **Web UI.** Live Messages badge, Acknowledge-all, `aria-current` on the active tab, one log-stream cap across views, notification polls coalesced; `npm run typecheck` is clean.
+- **Tokens.** Optional expiry (`expires_in_days`, enforced on every request), rotation (`POST /api/tokens/<id>/rotate`, Rotate button), and a `feed` scope that can read only the Atom message feed (usable as `?tq_token=` without the deprecation warning). The Tokens tab shows the expiry.
+- **SSE health.** `/api/status` and `/api/health` report open event/log streams against the cap (`sse`), and the UI shows a banner when every slot is taken. One toast per finished run when both `toast_notifications` and a `toast` channel are on.
+- **Dev process.** `scripts/ratchets.json` (mypy 44 files, complexity waivers, imports, inline JSON parsing), process-cache registry reset per test, CLI import budget, nightly audits fail on findings, one pre-commit gate that runs the tests importing the staged modules, `check_docs` compares CLI subcommands.
+
 ### Security
 
 - A write-scoped API token can no longer relocate or release a project (admin only). A non-ASCII token header is a clean 401 instead of a server error.
@@ -40,6 +54,9 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `tq archive` no longer archives a finished task that an unfinished task depends on (the dependent would be blocked forever as "not found"); output reports `kept_as_dependency`.
+- `tq archive` / archive age now uses `finished_at`; `updated_at` is rewritten by every sync, so `--older-than` matched nothing.
+- Scheduler tick could take minutes: YAML cache cleanup resolved every cached path once per project.
 - Docs page: "Could not load this guide" for every guide when the sidebar had grouped guides.
 - `tq retry --force` is parsed (the ownership hint told you to pass it, but it was treated as a task id).
 - `tq remove` no longer reports "currently running" when the task was already gone.

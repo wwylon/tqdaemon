@@ -4,6 +4,11 @@
 // app.js calls tqSyncPrefs() once at boot.
 
 import { S } from '../core/state.js';
+import { _populateProjectChips } from './filterbars.js';
+import { showToast } from './modals.js';
+import { refresh } from '../core/refresh.js';
+import { _syncUrl } from '../core/url.js';
+import { tqSyncQuietIndicator } from './notifications.js';
 
 export function tqApplyTheme(pref) {
   let mode = pref || 'dark';
@@ -70,6 +75,7 @@ export function tqInQuietHours(spec, now) {
 export function tqSetQuietHours(el) {
   const v = (el && el.value || '').trim();
   try { localStorage.setItem('tq_quiet_hours', v); } catch (e) {}
+  tqSyncQuietIndicator();
 }
 
 /** R8: load operator + mine-scope from localStorage into S and prefs inputs. */
@@ -111,8 +117,8 @@ export function tqSetOperator(el) {
     try { localStorage.setItem('tq_mine', '1'); } catch (e) {}
   }
   tqSyncOperatorPrefs();
-  if (typeof _populateProjectChips === 'function' && S.projects) _populateProjectChips(S.projects);
-  if (typeof refresh === 'function') refresh();
+  if (S.projects) _populateProjectChips(S.projects);
+  refresh();
 }
 
 export function tqSetMineScope(mine) {
@@ -122,9 +128,9 @@ export function tqSetMineScope(mine) {
   tqSyncOperatorPrefs();
   S.queuePage = 0;
   S.historyPage = 0;
-  if (typeof _populateProjectChips === 'function' && S.projects) _populateProjectChips(S.projects);
-  if (typeof refresh === 'function') refresh();
-  if (!S.applyingUrl && typeof _syncUrl === 'function') _syncUrl({ replace: true });
+  if (S.projects) _populateProjectChips(S.projects);
+  refresh();
+  if (!S.applyingUrl) _syncUrl({ replace: true });
 }
 
 /** F-207: API token field in Preferences (also settable via ?tq_token=). */
@@ -145,5 +151,5 @@ export function tqSetApiToken(el) {
       try { sessionStorage.removeItem('tq_token'); } catch (_) {}
     }
   } catch (e) {}
-  if (typeof showToast === 'function') showToast(v ? i18n.t('prefs.tokenSaved') : i18n.t('prefs.tokenCleared'), 'ok');
+  showToast(v ? i18n.t('prefs.tokenSaved') : i18n.t('prefs.tokenCleared'), 'ok');
 }

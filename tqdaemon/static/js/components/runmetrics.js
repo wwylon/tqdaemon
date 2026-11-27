@@ -1,9 +1,12 @@
 // @ts-check
 // Running-task metrics: ETA, CPU formatting, usage/log-issue chips and in-place live patching of the dashboard gauges
-// and run cards. Uses app.js globals at call time (i18n, tqAct, dur, tqRecordSparks, getResourceModalRunId, ...).
+// and run cards. Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
-import { escHtml } from '../util/format.js';
+import { escHtml, dur } from '../util/format.js';
 import { tqRefreshFitsNow } from './fitsnow.js';
+import { _resourceModalBodyHtml, getResourceModalRunId } from './modals.js';
+import { tqRecordSparks } from './sparks.js';
+import { act as tqAct } from '../core/actions.js';
 
 /**
  * Seconds left for a running task, or null. Uses the whole running time — earlier runs it resumed
@@ -72,8 +75,8 @@ export function _logChipsHtml(t, ctx) {
       ? ` data-click="${tqAct([['openLogIssue', runId, panel, kind, String(project), String(taskId), String(rowId), isRunning]])}" data-click-stop`
       : '';
     const cls = clickable ? ' class="log-issue-chip"' : '';
-    return `<span${cls} style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:2px 8px;white-space:nowrap" title="${title}"${onclick}>` +
-      `<span style="color:${color};font-weight:600;font-size:11px">${label}</span></span>`;
+    return `<span${cls} data-style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:2px 8px;white-space:nowrap" title="${title}"${onclick}>` +
+      `<span data-style="color:${color};font-weight:600;font-size:11px">${label}</span></span>`;
   };
   const parts = [];
   if (w) parts.push(chip(w + ' warn', 'var(--warn)', 'warn'));
@@ -90,20 +93,20 @@ export function _usageHtml(t, ctx) {
   const peakRam = t.peak_ram_gib;
   const peakVram = t.peak_vram_gib;
   const chip = (label, val, peak, color) =>
-    `<span style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:2px 8px;white-space:nowrap">` +
-    `<span style="color:var(--muted);font-size:10px">${label} </span>` +
-    `<span style="color:${color};font-weight:600">${val}</span>` +
-    (peak ? `<span style="color:var(--muted);font-size:10px"> ${i18n.t('metrics.peakSuffix', {v: peak})}</span>` : '') +
+    `<span data-style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:2px 8px;white-space:nowrap">` +
+    `<span class="tq-xs-muted">${label} </span>` +
+    `<span data-style="color:${color};font-weight:600">${val}</span>` +
+    (peak ? `<span class="tq-xs-muted"> ${i18n.t('metrics.peakSuffix', {v: peak})}</span>` : '') +
     `</span>`;
   const parts = [];
   if (cpu != null) {
     const coresUsed = fmtCpu(cpu);
     const peakStr = peakCpu != null ? fmtCpu(peakCpu) : null;
     const cpuTitle = S.cpuTotalCores > 0 ? i18n.t('gauge.cpuTitle', { pct: cpu.toFixed(1), cores: S.cpuTotalCores }) : '';
-    parts.push(`<span style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:2px 8px;white-space:nowrap" title="${cpuTitle}">` +
-      `<span style="color:var(--muted);font-size:10px">CPU </span>` +
-      `<span style="color:${cpu > 80 ? 'var(--warn)' : 'var(--text)'};font-weight:600">${coresUsed}</span>` +
-      (peakStr ? `<span style="color:var(--muted);font-size:10px"> ${i18n.t('metrics.peakSuffix', {v: peakStr})}</span>` : '') +
+    parts.push(`<span data-style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:2px 8px;white-space:nowrap" title="${cpuTitle}">` +
+      `<span class="tq-xs-muted">CPU </span>` +
+      `<span data-style="color:${cpu > 80 ? 'var(--warn)' : 'var(--text)'};font-weight:600">${coresUsed}</span>` +
+      (peakStr ? `<span class="tq-xs-muted"> ${i18n.t('metrics.peakSuffix', {v: peakStr})}</span>` : '') +
       `</span>`);
   } else if (peakCpu != null) {
     const peakStr = fmtCpu(peakCpu);
@@ -136,7 +139,7 @@ export function _usageHtml(t, ctx) {
   const logChips = _logChipsHtml(t, logCtx);
   if (logChips) parts.push(logChips);
   const isLive = (S.status && S.status.running || []).some(r => r.run_id === t.run_id);
-  return parts.length ? parts.join('') : `<span style="color:var(--muted);font-size:10px">${isLive ? i18n.t('status.usagePending') : '—'}</span>`;
+  return parts.length ? parts.join('') : `<span class="tq-xs-muted">${isLive ? i18n.t('status.usagePending') : '—'}</span>`;
 }
 
 export function _computeGaugeModel() {

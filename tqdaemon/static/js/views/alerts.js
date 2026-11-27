@@ -1,10 +1,15 @@
 // @ts-check
-// Alerts tab: system alert toggles plus alert history. Uses app.js globals at call time: tqAct, TQ_THIS,
-// i18n, showToast, refresh, tqAlertDetailHtml, _sendJson, _showPageEmpty.
+// Alerts tab: system alert toggles plus alert history. Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { escHtml, fmt } from '../util/format.js';
 import { fetchJson, latest } from '../core/api.js';
 import { projStyle } from '../util/projcolor.js';
+import { _sendJson } from '../components/cfgmodal.js';
+import { showToast } from '../components/modals.js';
+import { tqAlertDetailHtml } from '../components/notifications.js';
+import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
+import { _showPageEmpty } from '../core/loader.js';
+import { refresh } from '../core/refresh.js';
 
 export const SYSTEM_ALERT_ORDER = ['any_failure', 'all_done', 'task_frozen', 'tq_stopped', 'run_anomaly'];
 
@@ -35,7 +40,8 @@ export async function loadAlerts() {
     fetchJson('/api/alerts/system', 8000, true),
     fetchJson('/api/notifications?kind=alert&limit=100', 8000, true),
   ]);
-  if (!live() || !data) return false;
+  if (!live()) return undefined;  // superseded by a newer load: not a failure (no back-off)
+  if (!data) return false;
   S.systemAlerts = data.alerts || [];
   const hist = ((histData && histData.events) || []).slice().reverse();   // newest first
   const lastByKey = {};
@@ -71,7 +77,7 @@ export async function loadAlerts() {
         aria-label="${escHtml(i18n.t('alerts.windowsToast'))}"></td>
       <td>${a.firing ? escHtml(i18n.t('alerts.firing')) : '—'}</td>
       <td>${escHtml(String(a.fire_count != null ? a.fire_count : 0))}</td>
-      <td>${a.last_fired_at ? escHtml(fmt(a.last_fired_at)) : '—'}${lastByKey[a.key] ? `<div class="alert-sys-desc" style="white-space:pre-line">${escHtml(String(lastByKey[a.key].description || '').split('\n')[0])}</div>` : ''}</td>
+      <td>${a.last_fired_at ? escHtml(fmt(a.last_fired_at)) : '—'}${lastByKey[a.key] ? `<div class="alert-sys-desc" data-style="white-space:pre-line">${escHtml(String(lastByKey[a.key].description || '').split('\n')[0])}</div>` : ''}</td>
     </tr>`;
   }).join('');
   const hb = document.getElementById('alerts-hist-tbody');
@@ -85,16 +91,16 @@ export async function loadAlerts() {
       const k = String(ev.status || '').replace('alert:', '');
       const d = ev.detail || {};
       const taskHtml = (d.project && d.task_id)
-        ? `<span class="proj-tag" style="display:inline;${projStyle(d.project)}">${escHtml(d.project)}</span>/<span class="task-id-mono">${escHtml(d.task_id)}</span>`
+        ? `<span class="proj-tag" data-style="display:inline;${projStyle(d.project)}">${escHtml(d.project)}</span>/<span class="task-id-mono">${escHtml(d.task_id)}</span>`
         : '';
       const lines = String(ev.description || '').split('\n');
       const isOpen = openTs.has(String(ev.ts || ''));
-      return `<tr style="cursor:pointer" data-ts="${escHtml(String(ev.ts || ''))}" data-click="${tqAct([['tqToggleAlertDetail', TQ_THIS]])}">
+      return `<tr data-style="cursor:pointer" data-ts="${escHtml(String(ev.ts || ''))}" data-click="${tqAct([['tqToggleAlertDetail', TQ_THIS]])}">
         <td>${escHtml(fmt(ev.ts))}</td>
         <td>${escHtml(i18n.t('alerts.sys.' + k) || k)}</td>
         <td>${taskHtml}</td>
-        <td><div>${escHtml(lines[0])}</div>${lines.slice(1).map(l => `<div style="color:var(--text2);font-size:12px">${escHtml(l)}</div>`).join('')}
-          <div class="alert-detail"${isOpen ? '' : ' hidden'} style="margin-top:6px">${tqAlertDetailHtml(ev)}</div></td>
+        <td><div>${escHtml(lines[0])}</div>${lines.slice(1).map(l => `<div data-style="color:var(--text2);font-size:12px">${escHtml(l)}</div>`).join('')}
+          <div class="alert-detail"${isOpen ? '' : ' hidden'} data-style="margin-top:6px">${tqAlertDetailHtml(ev)}</div></td>
       </tr>`;
     }).join('');
   }

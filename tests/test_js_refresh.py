@@ -243,3 +243,66 @@ console.log('RESULT:' + JSON.stringify(r));
     assert out["paused"] == [True, "paused", "sse.paused"]
     assert out["reopened"] == [2, True]
     assert out["cancelled"] == [0, False, "live"]
+
+
+def test_offline_banner_counts_down_retry_now_refreshes_and_reconnect_is_toasted():
+    out = run_js(
+        EV
+        + f"""
+let ok = false;
+const {{ g, doc, S }} = await setup({{ app: true, routes: {{ '/api/dashboard': () => (ok ? {json.dumps(DASH)} : null) }} }});
+await g.flush();
+doc.add('daemon-pill'); doc.add('live-dot');
+const toasts = []; g.showToast = (m, k) => toasts.push([m, k]);
+const err = console.error; console.error = () => {{}};
+for (const id of ['offline-banner', 'health-banner', 'lifecycle-banner']) {{ const el = doc.getElementById(id); if (el) el.style.display = 'none'; }}
+const dash = () => g.fetches.filter(f => f.url.startsWith('/api/dashboard')).length;
+const r = {{}};
+S.dashboardEtag = '';
+await g.refresh(); await g.refresh(); await g.refresh();
+r.banner = doc.getElementById('offline-banner').style.display;
+r.countdown = doc.getElementById('offline-retry-in').textContent;
+r.button = (doc.querySelector('.tq-offline-retry-btn') || {{ getAttribute: () => '' }}).getAttribute('data-click');
+// Retry now ends the heartbeat's back-off wait: one more dashboard request goes out
+const n = dash();
+g.tqRetryNow();
+for (let i = 0; i < 5; i++) await g.flush();
+r.retried = dash() - n;
+ok = true; S.dashboardEtag = '';
+await g.refresh();
+r.after = [doc.getElementById('offline-banner').style.display, doc.getElementById('offline-retry-in').textContent];
+r.toast = toasts.find(t => t[0] === 'status.reconnected') || null;
+console.error = err;
+console.log('RESULT:' + JSON.stringify(r));
+"""
+    )
+    assert out["banner"] == "" and out["countdown"] == "header.retryIn"
+    assert out["button"] == '[["tqRetryNow"]]'
+    assert out["retried"] >= 1
+    assert out["after"] == ["none", ""]
+    assert out["toast"] == ["status.reconnected", "ok"]
+
+
+def test_sse_drop_cuts_the_long_heartbeat_wait_short():
+    out = run_js(
+        EV
+        + """
+const { g, doc, S } = await setup({ app: true });
+await g.flush();
+const es = g.eventSources.find(e => e.url.startsWith('/api/events'));
+es.onopen();                                  // stream live: heartbeat's next wait is the long 120 s one
+const dash = () => g.fetches.filter(f => f.url.startsWith('/api/dashboard')).length;
+// let the heartbeat loop come round once so it sits in the 120 s wait
+g.fireTimers(1e9); for (let i = 0; i < 10; i++) await g.flush();
+const n = dash();
+es.onerror();                                 // stream drops
+for (let i = 0; i < 10; i++) await g.flush();
+const r = { polled: dash() - n };
+es.onerror();                                 // further errors while reconnecting do not poll again
+for (let i = 0; i < 10; i++) await g.flush();
+r.again = dash() - n;
+console.log('RESULT:' + JSON.stringify(r));
+"""
+    )
+    assert out["polled"] == 1  # the poll succeeded against the stub, so sseState is back to live
+    assert out["again"] == 1

@@ -100,6 +100,22 @@ def test_clock_jump_detected_on_large_wall_gap(env_st, monkeypatch):
     assert time.time() - st.last_wall < 5  # stamped for the next tick
 
 
+def test_remote_leases_are_not_reclaimed_on_the_tick_after_a_sleep(env_st, monkeypatch):
+    """F-327: after a host sleep every lease looks expired because this master took no renewals. Hold reclaim."""
+    env, st, _, _ = env_st
+    reclaimed = []
+    monkeypatch.setattr(daemon, "_handle_clock_jump", lambda *a, **k: None)
+    monkeypatch.setattr(daemon, "reclaim_expired_leases", lambda *a, **k: reclaimed.append(1) or [])
+    st.last_wall = time.time() - 10_000  # woke from sleep
+    daemon.daemon_tick(env, st)
+    assert reclaimed == [] and st.lease_reclaim_after > time.monotonic()
+    daemon.daemon_tick(env, st)  # still inside the grace window
+    assert reclaimed == []
+    st.lease_reclaim_after = 0.0  # window over: normal reclaim resumes
+    daemon.daemon_tick(env, st)
+    assert reclaimed == [1]
+
+
 def test_no_clock_jump_on_normal_gap(env_st, monkeypatch):
     env, st, _, _ = env_st
     monkeypatch.setattr(daemon, "_handle_clock_jump", lambda *a, **k: pytest.fail("jump"))

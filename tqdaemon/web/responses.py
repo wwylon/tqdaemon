@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -18,14 +20,26 @@ from tqdaemon._db_tasks import (
     bulk_prior_run_seconds,
     lock_occupancy,
 )
+from tqdaemon.config_audit import _SECRET_KEYS, _URL_KEYS
 from tqdaemon.db import (
     blocked_projects,
     get_config,
 )
 from tqdaemon.jsonutil import json_list
+from tqdaemon.migrations import STATUS_RANK_SQL
 from tqdaemon.resources import task_requires_gpu
 from tqdaemon.rows import has_col, row_get
 from tqdaemon.win_console import hide_console_check_output_kwargs
+
+
+@functools.cache
+def git_sha() -> str:
+    """F-406: computed on first use (was a git subprocess on every import, 80-220 ms), and only inside a source
+    checkout - from an installed wheel the parent folder is site-packages, which may sit in an unrelated repo."""
+    root = Path(__file__).resolve().parent.parent.parent
+    if not (root / ".git").exists():
+        return "unknown"
+    return _read_git_sha()
 
 
 def _read_git_sha() -> str:
@@ -46,8 +60,6 @@ def _read_git_sha() -> str:
         return "unknown"
 
 
-_GIT_SHA: str = _read_git_sha()
-
 _STATIC = Path(__file__).resolve().parent.parent / "static"
 
 # F-146: cache "all projects ever seen" per DB path — refreshed at most once per 10s.
@@ -60,31 +72,17 @@ _projects_cache_ts: float = 0.0
 
 
 _wheel_sha_cache: dict[str, Any] = {"mtime": None, "sha256": None}
-_auth_cfg_cache: dict[str, Any] = {"ts": 0.0, "cfg": None, "db": None}
-_AUTH_CFG_TTL = 5.0
-_auth_cfg_lock = threading.Lock()
 
 
 def _get_auth_config(conn: sqlite3.Connection, db_path: Path | str | None = None) -> dict[str, Any]:
-    """Cached get_config for auth hot path (5s TTL), keyed by DB path."""
-    import time as _time
+    """Config for the auth hot path.
 
-    now = _time.monotonic()
-    db_key = str(db_path) if db_path is not None else ""
-    with _auth_cfg_lock:
-        cached = _auth_cfg_cache["cfg"]
-        if (
-            cached is not None
-            and _auth_cfg_cache.get("db") == db_key
-            and now - float(_auth_cfg_cache["ts"]) < _AUTH_CFG_TTL
-        ):
-            return cached
-    cfg = get_config(conn)
-    with _auth_cfg_lock:
-        _auth_cfg_cache["cfg"] = cfg
-        _auth_cfg_cache["ts"] = _time.monotonic()
-        _auth_cfg_cache["db"] = db_key
-    return cfg
+    F-378: delegates to ``db.get_config`` (per-thread cache, invalidated by ``_config_gen`` on every config
+    write). The old private 5 s cache ignored that, so a cleared or rotated ``auth_token`` kept working for
+    up to 5 s, and its single slot thrashed between two databases.
+    """
+    del db_path  # kept for call-site compatibility
+    return get_config(conn)
 
 
 _TASK_SECRET_FIELDS = ("env", "args_override", "yaml_source")
@@ -317,11 +315,15 @@ def relativize_requires_paths(paths: list[Any], project_root: Path) -> list[str]
 
 
 def _redact_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    # F-380: the same secret lists as the audit log (ollama_unload_url leaked via /api/status and SSE).
+
     out = dict(cfg)
-    if out.get("auth_token"):
-        out["auth_token"] = "***"  # noqa: S105 - redaction marker, not a password
-    if out.get("notify_url"):
-        out["notify_url"] = _redact_url(str(out["notify_url"]))
+    for key in _SECRET_KEYS:
+        if out.get(key):
+            out[key] = "***"
+    for key in _URL_KEYS:
+        if out.get(key):
+            out[key] = _redact_url(str(out[key]))
     return out
 
 
@@ -367,19 +369,7 @@ _INCOMPLETE_FOR_DEPS = frozenset(
     }
 )
 
-_STATUS_RANK = (
-    "CASE t.status"
-    " WHEN 'running' THEN 0"
-    " WHEN 'interrupted' THEN 1"
-    " WHEN 'failed' THEN 2"
-    " WHEN 'unknown' THEN 2"
-    " WHEN 'cancelled' THEN 2"
-    " WHEN 'queued' THEN 3"
-    " WHEN 'stopped' THEN 4"
-    " WHEN 'completed' THEN 5"
-    " WHEN 'disabled' THEN 6"
-    " ELSE 7 END"
-)
+_STATUS_RANK = STATUS_RANK_SQL  # shared with the idx_tasks_status_rank expression index
 
 
 def _queue_order_by(sort: str, sort_dir: str) -> str:
@@ -442,7 +432,8 @@ _STATUS_RANK_MAP = {
 }
 
 
-# Unscoped sort=deps|order materializes every matching row in Python — refuse past this.
+# F-276: Unscoped sort=deps|order materializes every matching row in Python (O(n) memory/CPU).
+# Refuse past this; UI should pass project= or use the default SQL sorts. Dashboard uses slim=.
 HEAVY_SORT_TOTAL_THRESHOLD = 2000
 
 
@@ -1386,7 +1377,7 @@ def _get_history_response(
 
 
 from tqdaemon.worker_api import (
-    claim_next_remote_task as _claim_next_remote_task,  # noqa: E402,F401 (re-exported via deps)
+    claim_next_remote_task as _claim_next_remote_task,  # noqa: F401 (re-exported via deps)
 )
 
 # F-073: fixed chunk size for streaming request bodies to disk.
@@ -1429,6 +1420,16 @@ class BoundedThreadingHTTPServer(HTTPServer):
     # once; on Windows a full backlog refuses the connection outright, so modules failed to load and
     # the UI never booted. The executor and _max_inflight still bound the work actually done.
     request_queue_size = 128
+
+    # F-354: http.server.HTTPServer sets allow_reuse_address=True. On Windows SO_REUSEADDR means *co-bind*:
+    # a stray `python -m http.server 8765` can listen on the daemon's port at the same time and the OS splits
+    # connections between them (half the API calls 404, "master did not answer"). Take the port exclusively.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def __init__(
         self,

@@ -30,6 +30,23 @@ class LogTail:
 GZ_CACHE_DIR = ".gz-cache"  # beside the logs; entries end in .log.txt so log globs skip them
 
 
+def rotate_by_rename(path: Path, max_bytes: int, *, dry_run: bool = False) -> bool:
+    """Rotate ``path`` to ``<path>.1`` (replacing an older ``.1``) once it exceeds ``max_bytes``.
+
+    For files nothing holds open: the daemon log before it is reopened at start, and the append-only notify/prune logs.
+    A log the running daemon has open as stdout cannot be renamed on Windows - that one is copy-truncated by
+    ``daemon.rotate_own_log``. Returns True when it rotated (or would, with ``dry_run``).
+    """
+    try:
+        if not path.is_file() or path.stat().st_size <= max_bytes:
+            return False
+        if not dry_run:
+            path.replace(path.with_name(path.name + ".1"))
+        return True
+    except OSError:
+        return False
+
+
 def gz_path(path: Path | str) -> Path:
     return Path(str(path) + ".gz")
 

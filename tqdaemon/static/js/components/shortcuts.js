@@ -1,7 +1,24 @@
 // @ts-check
 // Keyboard shortcuts: help/shortcuts overlay toggles, queue-row navigation (j/k/a/Enter/r/s) and the global keydown handler.
-// Uses app.js globals at call time (tab, openHelp/closeHelp, tqOpenDrawer, tqFindTask, refresh, ...).
+// Uses globals at call time (tab, openHelp/closeHelp, tqOpenDrawer, tqFindTask, refresh, openConfirm, ...).
 import { S } from '../core/state.js';
+import { openConfirm } from './modals.js';
+import { setQueueFilter, _queueSelKey } from '../views/queue.js';
+import { tqOpenLogPanel, tqLogJumpFirstError, tqCloseLog } from './logdock.js';
+import { toastResult } from './cfgmodal.js';
+import { tqCloseDrawer, tqFindTask, tqOpenDrawer } from './drawer.js';
+import { tqClearSelection, tqToggleSelectVisible } from './queuefilters.js';
+import { postWithOwnership } from './taskactions.js';
+import { tab } from '../core/nav.js';
+import { closeHelp, openHelp } from '../views/docs.js';
+import { refresh } from '../core/refresh.js';
+
+/** After `e` opens the log panel, jump to the first error once lines have arrived (polls up to ~3 s). */
+function _jumpToFirstErrorWhenLoaded(tries = 10) {
+  const body = document.getElementById('tq-log-body');
+  if (body && body.querySelector('.log-error')) { tqLogJumpFirstError(); return; }
+  if (tries > 0) setTimeout(() => _jumpToFirstErrorWhenLoaded(tries - 1), 300);
+}
 
 export function tqQueueActive() {
   const q = document.getElementById('queue');
@@ -102,6 +119,20 @@ export function tqHandleKey(e) {
   if (e.key === 'j') { tqMoveQueueRow(1); return; }
   if (e.key === 'k') { tqMoveQueueRow(-1); return; }
   if (e.key === 'a') { tqToggleSelectVisible(true); return; }
+  if (e.key === 'f') {
+    // Failure triage: toggle the Failed filter (then j/k, e for the log, r to retry).
+    const next = S.queueStatusFilter === 'failed' ? 'all' : 'failed';
+    setQueueFilter(next, document.querySelector(`.filter-chip[data-status="${next}"]`));
+    return;
+  }
+  if (e.key === 'e') {
+    const t = tqHighlightedTask();
+    if (!t || !t.run_id) return;
+    e.preventDefault();
+    tqOpenLogPanel(t.run_id, t.project, t.task_id, t.status === 'running');
+    _jumpToFirstErrorWhenLoaded();
+    return;
+  }
   if (e.key === 'Enter') {
     // Enter on a focused button/link activates that control, not the highlighted row.
     if (e.target && e.target.closest && e.target.closest('button, a, summary, [role="button"]')) return;
@@ -115,20 +146,21 @@ export function tqHandleKey(e) {
     e.preventDefault();
     if (e.key === 'r') {
       if (!['failed','interrupted','stopped','suspended','cancelled','completed'].includes(t.status)) return;
-      if (!window.confirm(i18n.t('confirm.retryTask', { task: t.task_id }))) return;
-      // F-260: ownership qs + force confirm (postWithOwnership from taskactions / window).
-      const post = (typeof postWithOwnership === 'function') ? postWithOwnership : _postJson;
-      toastResult(post(`/api/retry/${encodeURIComponent(t.project)}/${encodeURIComponent(t.task_id)}`),
-        i18n.t('toast.retried'), refresh);
+      // F-285: openConfirm instead of window.confirm.
+      openConfirm(i18n.t('confirm.retryTask', { task: t.task_id }), () => {
+        // Return the promise so openModal awaits the POST (F-295).
+        return toastResult(postWithOwnership(`/api/retry/${encodeURIComponent(t.project)}/${encodeURIComponent(t.task_id)}`),
+          i18n.t('toast.retried'), () => refresh());
+      });
     } else if (t.status === 'running' || t.status === 'queued') {
-      if (!window.confirm(i18n.t('confirm.stopTask', { task: t.task_id }))) return;
-      const reason = (typeof window !== 'undefined' && /** @type {any} */ (window).tqStopReasonDefault != null)
-        ? String(/** @type {any} */ (window).tqStopReasonDefault)
-        : 'owner_request';
-      const q = reason ? `?reason=${encodeURIComponent(reason)}` : '';
-      const post = (typeof postWithOwnership === 'function') ? postWithOwnership : _postJson;
-      toastResult(post(`/api/stop/${encodeURIComponent(t.project)}/${encodeURIComponent(t.task_id)}${q}`),
-        i18n.t('toast.stopped'), refresh);
+      openConfirm(i18n.t('confirm.stopTask', { task: t.task_id }), () => {
+        const reason = (typeof window !== 'undefined' && /** @type {any} */ (window).tqStopReasonDefault != null)
+          ? String(/** @type {any} */ (window).tqStopReasonDefault)
+          : 'owner_request';
+        const q = reason ? `?reason=${encodeURIComponent(reason)}` : '';
+        return toastResult(postWithOwnership(`/api/stop/${encodeURIComponent(t.project)}/${encodeURIComponent(t.task_id)}${q}`),
+          i18n.t('toast.stopped'), () => refresh());
+      });
     }
   }
 }

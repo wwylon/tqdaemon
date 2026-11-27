@@ -627,8 +627,10 @@ def test_api_errors_are_json_not_html():
 
 def test_project_stop_all_stops_only_that_projects_running_tasks(tmp_path):
     from tests.helpers.master_worker import http_request, make_handler_env, seed_queued_task
+    from tqdaemon.config import Project
 
-    H, db, _ = make_handler_env(tmp_path)
+    reg = {n: Project(name=n, root=tmp_path, queue_dir=tmp_path / n) for n in ("a", "b")}
+    H, db, _ = make_handler_env(tmp_path, projects=reg)
     for proj, tid in (("a", "t1"), ("a", "t2"), ("b", "t3")):
         seed_queued_task(db, project=proj, task_id=tid, dispatch="local")
     db.execute("UPDATE tasks SET status='running'")

@@ -374,7 +374,7 @@ def test_cli_check_and_test_and_list(tmp_path: Path, capsys) -> None:
     assert len(list(box.glob("*.md"))) == 1 and "written:" in capsys.readouterr().out
     assert cmd_messages(home, ["list", "--project", "demo"]) == 0
     assert "platform.test" in capsys.readouterr().out
-    assert cmd_messages(home, ["bogus"]) == 1
+    assert cmd_messages(home, ["bogus"]) == 2  # F-344: usage errors exit 2
 
 
 def test_task_terminal_event_becomes_a_message(tmp_path: Path) -> None:

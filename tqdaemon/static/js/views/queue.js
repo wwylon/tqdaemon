@@ -1,14 +1,20 @@
 // @ts-check
 // Queue tab: task table, mobile cards, search, filters, pagination, row flash and dependency jumps.
-// Uses app.js globals at call time (i18n, badge, refresh, _syncUrl, _pageSize, _stripLive helpers, etc.).
+// Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
-import { _isRestartStatus, _requeueLabel } from '../core/nav.js';
+import { debounceSearch } from '../util/search.js';
+import { _isRestartStatus, _requeueLabel, _pageSize, tab } from '../core/nav.js';
 import { projStyle } from '../util/projcolor.js';
 import { escHtml, taskKey, qrowId, domIdPart, fmt, dur, isMobileLayout, onLayoutChange, progressHealthHtml } from '../util/format.js';
-import { _taskCopyIconBtn } from '../util/labels.js';
+import { _taskCopyIconBtn, badge, waitReasonHtml, res, _updateSortTh } from '../util/labels.js';
 import { showToast } from '../components/modals.js';
-import { _gpuBadgeHtml, _logChipsHtml } from '../components/runmetrics.js';
+import { _gpuBadgeHtml, _logChipsHtml, _etaRemainingSec, _usageHtml } from '../components/runmetrics.js';
 import { _ansiToHtml } from '../components/runlogs.js';
+import { tqSyncDrawerLive } from '../components/drawer.js';
+import { tqSyncQueueChrome, tqSyncSelectAll, tqSyncStatusChips } from '../components/queuefilters.js';
+import { act as tqAct, THIS as TQ_THIS, EVENT as TQ_EVENT } from '../core/actions.js';
+import { refresh } from '../core/refresh.js';
+import { _syncUrl, setProject } from '../core/url.js';
 
 /** Must match queue table <th> count in index.html (incl. Started / Finished). */
 export const QUEUE_COLS = 9;
@@ -17,15 +23,10 @@ export const QUEUE_FLASH_MS = 12000;
 export function onQueueSearchInput() {
   S.queuePage = 0;
   _syncQueueSearchClear();
-  const inp = document.getElementById('queue-search');
-  if (inp) inp.classList.add('tq-searching');
-  if (S.queueSearchDebounce) clearTimeout(S.queueSearchDebounce);
-  S.queueSearchDebounce = setTimeout(() => {
-    S.queueSearchDebounce = null;
-    if (inp) inp.classList.remove('tq-searching');
+  debounceSearch('queue-search', 'queueSearchDebounce', 350, () => {
     refresh();
     _syncUrl({ replace: true });
-  }, 350);
+  });
 }
 
 export function _syncQueueSearchClear() {
@@ -107,6 +108,7 @@ export function sortQueue(field) {
   if (S.queueSort.field === field) S.queueSort.dir *= -1;
   else { S.queueSort.field = field; S.queueSort.dir = 1; }
   S.queuePage = 0;
+  if (!S.applyingUrl) _syncUrl({ replace: true });
   refresh();
 }
 
@@ -207,14 +209,14 @@ export function _renderQueuePagination() {
     for (const p of pageNums) {
       if (last >= 0 && p > last + 1) items.push('…');
       const active = p === S.queuePage;
-      items.push(`<button style="${active ? btnStyle + ';background:var(--accent);color:#fff;font-weight:700;border-color:var(--accent)' : btnStyle}" data-click="${tqAct([['goQueuePage', p]])}">${p + 1}</button>`);
+      items.push(`<button data-style="${active ? btnStyle + ';background:var(--accent);color:#fff;font-weight:700;border-color:var(--accent)' : btnStyle}" data-click="${tqAct([['goQueuePage', p]])}">${p + 1}</button>`);
       last = p;
     }
-    return `<div style="display:flex;align-items:center;gap:6px;padding:8px 12px;font-size:12px;flex-wrap:wrap">
-      <button style="${prev ? btnStyle : disStyle}" ${prev ? `data-click="${tqAct([['goQueuePage', S.queuePage - 1]])}"` : 'disabled'}>${i18n.t('queue.prev')}</button>
-      <span class="mob-pag-pages" style="display:contents">${items.join('')}</span>
-      <button style="${next ? btnStyle : disStyle}" ${next ? `data-click="${tqAct([['goQueuePage', S.queuePage + 1]])}"` : 'disabled'}>${i18n.t('queue.next')}</button>
-      <span style="color:var(--muted);margin-left:4px">${S.queuePage + 1} / ${totalPages} · ${S.queueTotal}</span>
+    return `<div data-style="display:flex;align-items:center;gap:6px;padding:8px 12px;font-size:12px;flex-wrap:wrap">
+      <button data-style="${prev ? btnStyle : disStyle}" ${prev ? `data-click="${tqAct([['goQueuePage', S.queuePage - 1]])}"` : 'disabled'}>${i18n.t('queue.prev')}</button>
+      <span class="mob-pag-pages" data-style="display:contents">${items.join('')}</span>
+      <button data-style="${next ? btnStyle : disStyle}" ${next ? `data-click="${tqAct([['goQueuePage', S.queuePage + 1]])}"` : 'disabled'}>${i18n.t('queue.next')}</button>
+      <span data-style="color:var(--muted);margin-left:4px">${S.queuePage + 1} / ${totalPages} · ${S.queueTotal}</span>
     </div>`;
   })();
   document.querySelectorAll('.queue-pagination-ctrl').forEach(el => { el.innerHTML = html; });
@@ -304,7 +306,7 @@ export function _queueDepHtml(t, statusMap) {
     const dead = missingSet.has(d) || ['failed', 'stopped', 'interrupted', 'disabled', 'cancelled'].includes(stOf(d));
     const cls = dead ? 'dep-tag dead' : 'dep-tag wait';
     const tip = dead ? (missingSet.has(d) ? 'missing' : stOf(d)) : (stOf(d) || 'waiting');
-    return `<button type="button" class="${cls}" style="max-width:7rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle"
+    return `<button type="button" class="${cls}" data-style="max-width:7rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle"
       title="${escHtml(tip)} — ${escHtml(d)}" data-click="${tqAct([['gotoQueueDep', String(t.project), String(d)]])}">${escHtml(d)}</button>`;
   }).join(' ');
   const moreBit = more ? ` <span class="dep-more" title="${escHtml(i18n.t('task.depsMore'))}">…</span>` : '';
@@ -336,7 +338,7 @@ export function _buildQueueRow(t, statusMap) {
     }
     if (t.status === 'completed') {
       if (t.processed_at) {
-        actions.push(`<span title="${escHtml(i18n.t('queue.processedAt', { when: fmt(t.processed_at) }))}" style="font-size:10px;color:var(--muted);padding:2px 4px">${i18n.t('status.processed')}</span>`);
+        actions.push(`<span title="${escHtml(i18n.t('queue.processedAt', { when: fmt(t.processed_at) }))}" data-style="font-size:10px;color:var(--muted);padding:2px 4px">${i18n.t('status.processed')}</span>`);
       } else {
         actions.push(`<button class="action-btn" title="${i18n.t('queue.markProcessedTitle')}" data-click="${tqAct([['markProcessed', TQ_THIS, String(t.project), String(t.task_id)]])}">${i18n.t('btn.markDone')}</button>`);
       }
@@ -362,18 +364,18 @@ export function _buildQueueRow(t, statusMap) {
       <td colspan="${QUEUE_COLS}" class="inline-log-wrap">
         <div class="inline-log-toolbar">
           <span>${i18n.t('common.runNo', {id: t.run_id})} · ${escHtml(t.project)}/${escHtml(t.task_id)}</span>
-          <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);cursor:pointer">
+          <label data-style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);cursor:pointer">
             <input type="checkbox" id="q-log-follow-${t.run_id}" checked> ${i18n.t('log.follow')}
           </label>
           <button class="action-btn" data-click="${tqAct([['_fetchLog', t.run_id, `q-log-pre-${t.run_id}`]])}">${i18n.t('btn.refresh')}</button>
           <button class="action-btn" data-click="${tqAct([['tailQueueLog', t.run_id]])}">${i18n.t('btn.tail')}</button>
           <button class="action-btn" data-click="${tqAct([['copyLogTail', t.run_id, `q-log-pre-${t.run_id}`, TQ_THIS]])}" title="${i18n.t('log.copyTitle')}">${i18n.t('btn.copyLog')}</button>
-          <button class="action-btn" data-click="${tqAct([['toggleQueueLog', t.run_id, String(rowId), t.status==='running']])}" style="margin-left:auto">×</button>
+          <button class="action-btn tq-ml-auto" data-click="${tqAct([['toggleQueueLog', t.run_id, String(rowId), t.status==='running']])}">×</button>
           <div class="log-search-row">
-            <input type="text" class="log-search-input" id="log-search-inp-q-log-pre-${t.run_id}" placeholder="${i18n.t('log.searchPlaceholder')}" data-input="${tqAct([['searchLog', TQ_THIS, t.run_id, `q-log-pre-${t.run_id}`]])}" style="padding:2px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-size:11px">
+            <input type="text" class="log-search-input tq-input-sm" id="log-search-inp-q-log-pre-${t.run_id}" placeholder="${i18n.t('log.searchPlaceholder')}" data-input="${tqAct([['searchLog', TQ_THIS, t.run_id, `q-log-pre-${t.run_id}`]])}">
             <button class="action-btn" data-click="${tqAct([['logSearchNav', `q-log-pre-${t.run_id}`, -1]])}" title="${i18n.t('log.prevMatch')}">↑</button>
             <button class="action-btn" data-click="${tqAct([['logSearchNav', `q-log-pre-${t.run_id}`, 1]])}" title="${i18n.t('log.nextMatch')}">↓</button>
-            <span id="log-search-count-q-log-pre-${t.run_id}" style="font-size:10px;color:var(--muted)"></span>
+            <span id="log-search-count-q-log-pre-${t.run_id}" class="tq-xs-muted"></span>
           </div>
         </div>
         <pre class="inline-pre" id="q-log-pre-${t.run_id}">${S.expandedLogs[`q:${t.run_id}`] ? _ansiToHtml(S.expandedLogs[`q:${t.run_id}`].content || i18n.t('log.loading')) : i18n.t('log.loading')}</pre>
@@ -383,10 +385,10 @@ export function _buildQueueRow(t, statusMap) {
     const histRowHtml = `<tr class="inline-log-row${histExpanded ? ' open' : ''}" id="${histRowId}">
       <td colspan="${QUEUE_COLS}" class="inline-log-wrap">
         <div class="inline-log-toolbar">
-          <span style="font-weight:600">${i18n.t('history.runHistory')} · ${escHtml(t.project)}/${escHtml(t.task_id)}</span>
-          <button class="action-btn" data-click="${tqAct([['toggleTaskHistory', String(t.project), String(t.task_id), String(histRowId)]])}" style="margin-left:auto">×</button>
+          <span class="tq-fw600">${i18n.t('history.runHistory')} · ${escHtml(t.project)}/${escHtml(t.task_id)}</span>
+          <button class="action-btn tq-ml-auto" data-click="${tqAct([['toggleTaskHistory', String(t.project), String(t.task_id), String(histRowId)]])}">×</button>
         </div>
-        <div id="q-hist-content-${domIdPart(t.project)}-${domIdPart(t.task_id)}" style="padding:6px;font-size:11px">
+        <div id="q-hist-content-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-style="padding:6px;font-size:11px">
           ${histExpanded ? (S.expandedHistory[histKey] || '<em>' + i18n.t('log.loading') + '</em>') : '<em>' + i18n.t('log.loading') + '</em>'}
         </div>
       </td>
@@ -395,7 +397,7 @@ export function _buildQueueRow(t, statusMap) {
     const activeRun = (S.status.running || []).find(r => r.project === t.project && r.task_id === t.task_id);
     // Show worker badge: purple for workers, grey for master; use last_worker_id for completed/failed tasks
     const _workerLabel = activeRun ? (activeRun.worker_id || null) : (t.last_worker_id || null);
-    const workerTag = _workerLabel ? `<span class="worker-tag" style="background:${_workerLabel !== null ? '#4F46E5' : '#6B7280'};color:#fff;font-size:9px;padding:1px 4px;border-radius:3px;font-weight:bold;margin-left:4px" title="${i18n.t('queue.ranOn', {worker: escHtml(_workerLabel)})}">@${escHtml(_workerLabel)}</span>` : '';
+    const workerTag = _workerLabel ? `<span class="worker-tag" data-style="background:${_workerLabel !== null ? '#4F46E5' : '#6B7280'};color:#fff;font-size:9px;padding:1px 4px;border-radius:3px;font-weight:bold;margin-left:4px" title="${i18n.t('queue.ranOn', {worker: escHtml(_workerLabel)})}">@${escHtml(_workerLabel)}</span>` : '';
     // J2: worker health chip for remote tasks
     let workerHealthChip = '';
     if (t.status === 'running' && activeRun && activeRun.worker_id) {
@@ -403,7 +405,7 @@ export function _buildQueueRow(t, statusMap) {
       if (ageSec != null) {
         const wColor = ageSec < 30 ? '#22c55e' : ageSec < 120 ? '#f59e0b' : '#ef4444';
         const truncId = activeRun.worker_id.length > 12 ? activeRun.worker_id.slice(0,12)+'…' : activeRun.worker_id;
-        workerHealthChip = `<span title="${i18n.t('queue.lastSeen', {s: ageSec.toFixed(0)})}" style="background:var(--bg3);border:1px solid ${wColor};color:${wColor};font-size:9px;padding:1px 5px;border-radius:8px;margin-left:4px">${escHtml(truncId)}</span>`;
+        workerHealthChip = `<span title="${i18n.t('queue.lastSeen', {s: ageSec.toFixed(0)})}" data-style="background:var(--bg3);border:1px solid ${wColor};color:${wColor};font-size:9px;padding:1px 5px;border-radius:8px;margin-left:4px">${escHtml(truncId)}</span>`;
       }
     }
     const qrowIdAttr = escHtml(qrowId(t.project, t.task_id));
@@ -415,17 +417,17 @@ export function _buildQueueRow(t, statusMap) {
     ) : '';
 
     // N2: priority cell — click to edit
-    const prioCell = `<td class="mob-hide"><span class="prio-span" style="cursor:pointer;padding:2px 6px;border-radius:5px;background:var(--bg3);border:1px solid var(--border);font-size:12px" title="${i18n.t('task.editPriority')}" data-click="${tqAct([['startPrioEdit', TQ_THIS, String(t.project), String(t.task_id), t.priority]])}">${t.priority}</span></td>`;
+    const prioCell = `<td class="mob-hide"><span class="prio-span" data-style="cursor:pointer;padding:2px 6px;border-radius:5px;background:var(--bg3);border:1px solid var(--border);font-size:12px" title="${i18n.t('task.editPriority')}" data-click="${tqAct([['startPrioEdit', TQ_THIS, String(t.project), String(t.task_id), t.priority]])}">${t.priority}</span></td>`;
 
     return `<tr id="${qrowIdAttr}" data-project="${escHtml(t.project)}" data-task="${escHtml(t.task_id)}"${S.kbdTaskKey === _queueSelKey(t.project, t.task_id) ? ' class="qrow-kbd"' : ''}>
       <td class="q-check">${_queueCheckHtml(t)}</td>
       ${prioCell}
-      <td class="task-cell" style="max-width:320px;cursor:pointer" title="${escHtml(t.project)}/${escHtml(t.task_id)}" data-click="${tqAct([['tqOnTaskCellClick', TQ_EVENT, String(t.project), String(t.task_id)]])}"><span class="proj-tag" style="${projStyle(t.project)}">${escHtml(t.project)}</span>${_taskCopyIconBtn(t.project, t.task_id)}<span class="task-id-mono">${escHtml(t.task_id)}</span>${gpuBadge}${workerTag}${workerHealthChip}${logChips ? ' ' + logChips : ''}${depHtml}</td>
+      <td class="task-cell" data-style="max-width:320px;cursor:pointer" title="${escHtml(t.project)}/${escHtml(t.task_id)}" data-click="${tqAct([['tqOnTaskCellClick', TQ_EVENT, String(t.project), String(t.task_id)]])}"><span class="proj-tag" data-style="${projStyle(t.project)}">${escHtml(t.project)}</span>${_taskCopyIconBtn(t.project, t.task_id)}<span class="task-id-mono">${escHtml(t.task_id)}</span>${gpuBadge}${workerTag}${workerHealthChip}${logChips ? ' ' + logChips : ''}${depHtml}</td>
       <td>${badge(t.status, t.last_error_code, t.block_reason)}${waitReasonHtml(t)}${
         // W3.7: progress bar + ETA in queue table
         t.status === 'running' && t.progress_pct != null
-          ? `<div class="pbar-wrap pbar-3"><div class="pbar" data-q-pbar style="width:${t.progress_pct.toFixed(1)}%"></div></div>`
-            + `<span data-q-eta style="font-size:10px;color:var(--muted)">${
+          ? `<div class="pbar-wrap pbar-3"><div class="pbar" data-q-pbar data-style="width:${t.progress_pct.toFixed(1)}%"></div></div>`
+            + `<span data-q-eta class="tq-xs-muted">${
                 _etaRemainingSec(t, t.elapsed_sec, t.progress_pct) != null
                   ? i18n.t('task.pctEta', { pct: t.progress_pct.toFixed(0), dur: dur(_etaRemainingSec(t, t.elapsed_sec, t.progress_pct)) })
                   : `${t.progress_pct.toFixed(0)}%`
@@ -434,9 +436,9 @@ export function _buildQueueRow(t, statusMap) {
           : (_progressPct(t) != null ? _lastRunProgressHtml(t, _progressPct(t)) : '')
       }</td>
       <td class="mob-hide">${fmt(t.started_at)}</td>
-      <td class="mob-hide">${t.finished_at ? fmt(t.finished_at) : (t.status==='running' ? '<span style="color:var(--muted)">—</span>' : '')}</td>
-      <td class="mob-hide">${res(t.resources, t.peak_ram_gib, t.peak_vram_gib)}${t.run_id ? `<button class="action-btn" data-click="${tqAct([['showResourceModal', t.run_id]])}" style="margin-top:4px;display:block;font-size:10px">${i18n.t('task.metricsBtn')}</button>` : ''}</td>
-      <td class="mob-hide desc-cell" style="color:var(--text2)">${escHtml(t.description||'')}</td>
+      <td class="mob-hide">${t.finished_at ? fmt(t.finished_at) : (t.status==='running' ? '<span class="tq-muted">—</span>' : '')}</td>
+      <td class="mob-hide">${res(t.resources, t.peak_ram_gib, t.peak_vram_gib)}${t.run_id ? `<button class="action-btn" data-click="${tqAct([['showResourceModal', t.run_id]])}" data-style="margin-top:4px;display:block;font-size:10px">${i18n.t('task.metricsBtn')}</button>` : ''}</td>
+      <td class="mob-hide desc-cell" data-style="color:var(--text2)">${escHtml(t.description||'')}</td>
       <td data-click="${tqAct([])}" data-click-stop>${actions.join('')}</td>
     </tr>${logRowHtml}${histRowHtml}`;
 }
@@ -451,8 +453,8 @@ export function _progressPct(t) {
 }
 
 export function _lastRunProgressHtml(t, pct) {
-  return `<div class="pbar-wrap pbar-3 pbar-last" title="${escHtml(i18n.t('progress.lastRunTitle'))}"><div class="pbar pbar-${escHtml(t.status)}" style="width:${Math.min(pct, 100).toFixed(1)}%"></div></div>`
-    + `<span style="font-size:10px;color:var(--muted)">${pct.toFixed(0)}% · ${escHtml(i18n.t('progress.lastRun'))}</span>`;
+  return `<div class="pbar-wrap pbar-3 pbar-last" title="${escHtml(i18n.t('progress.lastRunTitle'))}"><div class="pbar pbar-${escHtml(t.status)}" data-style="width:${Math.min(pct, 100).toFixed(1)}%"></div></div>`
+    + `<span class="tq-xs-muted">${pct.toFixed(0)}% · ${escHtml(i18n.t('progress.lastRun'))}</span>`;
 }
 
 export function _buildQueueCard(t, liveMap, statusMap) {
@@ -474,8 +476,8 @@ export function _buildQueueCard(t, liveMap, statusMap) {
   const elapsed = (live.elapsed_sec || merged.elapsed_sec) ? dur(live.elapsed_sec || merged.elapsed_sec) : '';
   const lastTs = isRunning && idleSec > 5 ? ` · ${i18n.t('task.lastOutputAgo', {dur: dur(idleSec)})}` : '';
   const taskTags = Array.isArray(t.tags) && t.tags.length
-    ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px">${t.tags.map(tag =>
-        `<button data-click="${tqAct([['toggleTagFilter', String(tag)]])}" style="font-size:10px;padding:1px 6px;border-radius:8px;border:1px solid var(--accent);color:var(--accent);background:transparent;cursor:pointer">${escHtml(tag)}</button>`
+    ? `<div data-style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px">${t.tags.map(tag =>
+        `<button data-click="${tqAct([['toggleTagFilter', String(tag)]])}" data-style="font-size:10px;padding:1px 6px;border-radius:8px;border:1px solid var(--accent);color:var(--accent);background:transparent;cursor:pointer">${escHtml(tag)}</button>`
       ).join('')}</div>` : '';
   const cardDepHtml = _queueDepHtml(t, statusMap || {});
 
@@ -494,7 +496,7 @@ export function _buildQueueCard(t, liveMap, statusMap) {
     acts.push(_forceBtnHtml(t));
   if (t.status === 'completed') {
     if (t.processed_at)
-      acts.push(`<span style="font-size:10px;color:var(--muted)">${i18n.t('status.processed')}</span>`);
+      acts.push(`<span class="tq-xs-muted">${i18n.t('status.processed')}</span>`);
     else
       acts.push(`<button class="action-btn" data-click="${tqAct([['markProcessed', TQ_THIS, String(t.project), String(t.task_id)]])}">${i18n.t('btn.markDone')}</button>`);
   }
@@ -509,29 +511,29 @@ export function _buildQueueCard(t, liveMap, statusMap) {
   }
 
   // Embedded log panel (card-scoped IDs: qc- prefix)
-  const cardLogHtml = t.run_id ? `<div id="qc-log-wrap-${t.run_id}" style="display:${cardLogOpen?'block':'none'};margin-top:8px">
+  const cardLogHtml = t.run_id ? `<div id="qc-log-wrap-${t.run_id}" data-style="display:${cardLogOpen?'block':'none'};margin-top:8px">
     <div class="inline-log-toolbar">
       <span>${i18n.t('common.runNo', {id: t.run_id})} · ${escHtml(t.project)}/${escHtml(t.task_id)}</span>
       <button class="action-btn" data-click="${tqAct([['_fetchLog', t.run_id, `qc-log-pre-${t.run_id}`]])}">${i18n.t('btn.refresh')}</button>
       <button class="action-btn" data-click="${tqAct([['copyLogTail', t.run_id, `qc-log-pre-${t.run_id}`, TQ_THIS]])}" title="${i18n.t('log.copyTitle')}">${i18n.t('btn.copyLog')}</button>
-      <button class="action-btn" data-click="${tqAct([['toggleCardLog', t.run_id, String(t.project), String(t.task_id), false]])}" style="margin-left:auto">×</button>
+      <button class="action-btn tq-ml-auto" data-click="${tqAct([['toggleCardLog', t.run_id, String(t.project), String(t.task_id), false]])}">×</button>
       <div class="log-search-row">
-        <input type="text" class="log-search-input" id="log-search-inp-qc-log-pre-${t.run_id}" placeholder="${i18n.t('log.searchPlaceholder')}" data-input="${tqAct([['searchLog', TQ_THIS, t.run_id, `qc-log-pre-${t.run_id}`]])}" style="padding:2px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-size:11px">
+        <input type="text" class="log-search-input tq-input-sm" id="log-search-inp-qc-log-pre-${t.run_id}" placeholder="${i18n.t('log.searchPlaceholder')}" data-input="${tqAct([['searchLog', TQ_THIS, t.run_id, `qc-log-pre-${t.run_id}`]])}">
         <button class="action-btn" data-click="${tqAct([['logSearchNav', `qc-log-pre-${t.run_id}`, -1]])}">↑</button>
         <button class="action-btn" data-click="${tqAct([['logSearchNav', `qc-log-pre-${t.run_id}`, 1]])}">↓</button>
-        <span id="log-search-count-qc-log-pre-${t.run_id}" style="font-size:10px;color:var(--muted)"></span>
+        <span id="log-search-count-qc-log-pre-${t.run_id}" class="tq-xs-muted"></span>
       </div>
     </div>
     <pre class="inline-pre" id="qc-log-pre-${t.run_id}">${cardLogOpen ? _ansiToHtml(S.expandedLogs[cardLogKey].content || i18n.t('log.loading')) : ''}</pre>
   </div>` : '';
 
   // Embedded history panel
-  const cardHistHtml = `<div id="qc-hist-wrap-${domIdPart(t.project)}-${domIdPart(t.task_id)}" style="display:${cardHistOpen?'block':'none'};margin-top:8px">
+  const cardHistHtml = `<div id="qc-hist-wrap-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-style="display:${cardHistOpen?'block':'none'};margin-top:8px">
     <div class="inline-log-toolbar">
-      <span style="font-weight:600">${i18n.t('history.runHistory')}</span>
-      <button class="action-btn" data-click="${tqAct([['toggleCardHistory', String(t.project), String(t.task_id)]])}" style="margin-left:auto">×</button>
+      <span class="tq-fw600">${i18n.t('history.runHistory')}</span>
+      <button class="action-btn tq-ml-auto" data-click="${tqAct([['toggleCardHistory', String(t.project), String(t.task_id)]])}">×</button>
     </div>
-    <div id="qc-hist-content-${domIdPart(t.project)}-${domIdPart(t.task_id)}" style="font-size:11px;padding:4px 0">
+    <div id="qc-hist-content-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-style="font-size:11px;padding:4px 0">
       ${cardHistOpen ? (S.expandedHistory[cardHistKey] || '<em>' + i18n.t('log.loading') + '</em>') : ''}
     </div>
   </div>`;
@@ -546,16 +548,16 @@ export function _buildQueueCard(t, liveMap, statusMap) {
         <span class="run-proj">${escHtml(t.project)}</span>
         <span class="run-id">${escHtml(t.task_id)}</span>
         ${_gpuBadgeHtml(t)}
-        <span class="run-worker" style="background:${live.worker_id ? '#4F46E5' : '#6B7280'};color:#fff;font-size:11px;padding:2px 6px;border-radius:4px;font-weight:bold;margin-left:4px">${escHtml(workerLabel)}</span>
+        <span class="run-worker" data-style="background:${live.worker_id ? '#4F46E5' : '#6B7280'};color:#fff;font-size:11px;padding:2px 6px;border-radius:4px;font-weight:bold;margin-left:4px">${escHtml(workerLabel)}</span>
         ${elapsed ? `<span class="run-elapsed" data-q-elapsed>${elapsed}</span>` : ''}
         ${pctKnown ? `<span class="run-eta" data-q-eta>${pct.toFixed(0)}%${isRunning ? eta : ' · ' + escHtml(i18n.t('progress.lastRun'))}</span>` : ''}
         ${isFrozen ? `<span class="frozen-badge">${i18n.t('task.frozenBadge', {dur: dur(idleSec)})}</span>` : ''}
         <div class="run-actions">${acts.join('')}</div>
       </div>
-      <div class="pbar-wrap${isRunning ? '' : ' pbar-last'}"><div class="pbar${isRunning ? '' : ' pbar-' + escHtml(t.status)}" data-q-pbar style="width:${Math.min(pct, 100)}%"></div></div>
+      <div class="pbar-wrap${isRunning ? '' : ' pbar-last'}"><div class="pbar${isRunning ? '' : ' pbar-' + escHtml(t.status)}" data-q-pbar data-style="width:${Math.min(pct, 100)}%"></div></div>
       <div class="run-log" data-q-log>${lastLine ? escHtml(lastLine) : i18n.t('log.noOutput')}</div>
       ${lastTs ? `<div class="run-last-ts">${lastTs}</div>` : ''}
-      ${merged.run_id ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${_usageHtml(merged, { panel: 'qc', project: t.project, taskId: t.task_id, isRunning })}</div>` : ''}
+      ${merged.run_id ? `<div data-style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${_usageHtml(merged, { panel: 'qc', project: t.project, taskId: t.task_id, isRunning })}</div>` : ''}
       ${taskTags}
       ${cardDepHtml}
       ${cardLogHtml}${cardHistHtml}
@@ -569,17 +571,17 @@ export function _buildQueueCard(t, liveMap, statusMap) {
       <span class="run-proj">${escHtml(t.project)}</span>
       <span class="run-id">${escHtml(t.task_id)}</span>
       ${_gpuBadgeHtml(t)}
-      ${workerLabel ? `<span class="run-worker" style="background:#6B7280;color:#fff;font-size:11px;padding:2px 6px;border-radius:4px;font-weight:bold">${escHtml(workerLabel)}</span>` : ''}
-      <span style="margin-left:auto">${badge(t.status, t.last_error_code, t.block_reason)}${waitReasonHtml(t)}</span>
+      ${workerLabel ? `<span class="run-worker" data-style="background:#6B7280;color:#fff;font-size:11px;padding:2px 6px;border-radius:4px;font-weight:bold">${escHtml(workerLabel)}</span>` : ''}
+      <span class="tq-ml-auto">${badge(t.status, t.last_error_code, t.block_reason)}${waitReasonHtml(t)}</span>
     </div>
-    <div class="pbar-wrap"><div class="pbar" style="width:${Math.min(pct,100)}%"></div></div>
+    <div class="pbar-wrap"><div class="pbar" data-style="width:${Math.min(pct,100)}%"></div></div>
     ${lastLine ? `<div class="run-log">${escHtml(lastLine)}</div>` : ''}
-    ${t.description ? `<div class="desc-cell" style="font-size:11px;color:var(--text2);margin-top:3px">${escHtml(t.description)}</div>` : ''}
-    ${res(t.resources, t.peak_ram_gib, t.peak_vram_gib) ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">${res(t.resources, t.peak_ram_gib, t.peak_vram_gib)}</div>` : ''}
-    ${t.started_at ? `<div style="font-size:10px;color:var(--muted);margin-top:2px">${t.enqueued_at ? 'q ' + fmt(t.enqueued_at) + ' · ' : ''}started ${fmt(t.started_at)}</div>` : (t.enqueued_at ? `<div style="font-size:10px;color:var(--muted);margin-top:2px">queued ${fmt(t.enqueued_at)}</div>` : '')}
+    ${t.description ? `<div class="desc-cell" data-style="font-size:11px;color:var(--text2);margin-top:3px">${escHtml(t.description)}</div>` : ''}
+    ${res(t.resources, t.peak_ram_gib, t.peak_vram_gib) ? `<div class="tq-sm-muted tq-mt2">${res(t.resources, t.peak_ram_gib, t.peak_vram_gib)}</div>` : ''}
+    ${t.started_at ? `<div class="tq-xs-muted tq-mt2">${t.enqueued_at ? 'q ' + fmt(t.enqueued_at) + ' · ' : ''}started ${fmt(t.started_at)}</div>` : (t.enqueued_at ? `<div class="tq-xs-muted tq-mt2">queued ${fmt(t.enqueued_at)}</div>` : '')}
     ${taskTags}
     ${cardDepHtml}
-    <div class="run-actions" style="margin-top:8px;margin-left:0;flex-wrap:wrap;gap:4px">${acts.join('')}</div>
+    <div class="run-actions" data-style="margin-top:8px;margin-left:0;flex-wrap:wrap;gap:4px">${acts.join('')}</div>
     ${cardLogHtml}${cardHistHtml}
   </div>`;
 }

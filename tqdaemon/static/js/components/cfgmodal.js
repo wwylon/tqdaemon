@@ -1,11 +1,13 @@
 // @ts-check
 // Settings dialog: tabs (Limits tree + schema-driven settings), every change staged, one Save.
-// Uses app.js globals at call time (i18n, openAlert, openConfirm, refresh).
+// Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { escHtml } from '../util/format.js';
 import { act } from '../core/actions.js';
 import { showToast } from './modals.js';
 import { limitsTabHtml, formHtml, treeHtml } from './limittree.js';
+import { refresh } from '../core/refresh.js';
+import { setProject } from '../core/url.js';
 
 const TABS = ['limits', 'scheduling', 'memory', 'stopping', 'notifications', 'server', 'retention', 'advanced'];
 
@@ -88,9 +90,9 @@ export async function tqArchiveProject() {
   body.innerHTML = `<p>${escHtml(tr('archive.body'))}</p>`
     + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('archive.olderThan'))}</span><input id="arch-days" type="number" min="0" step="1" value="14"></label>`
     + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('archive.statuses'))}</span><span>`
-    + ['completed', 'failed', 'interrupted', 'disabled'].map(s => `<label style="margin-right:8px"><input type="checkbox" class="arch-st" value="${s}"${s === 'completed' ? ' checked' : ''}> ${escHtml(s)}</label>`).join('')
+    + ['completed', 'failed', 'interrupted', 'disabled'].map(s => `<label data-style="margin-right:8px"><input type="checkbox" class="arch-st" value="${s}"${s === 'completed' ? ' checked' : ''}> ${escHtml(s)}</label>`).join('')
     + `</span></label>`
-    + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('archive.taskGlob'))}</span><input id="arch-glob" type="text" placeholder="localize_*" style="width:14em"></label>`
+    + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('archive.taskGlob'))}</span><input id="arch-glob" type="text" placeholder="localize_*" data-style="width:14em"></label>`
     + `<p id="arch-preview" class="lim-note"></p>`;
   const req = (dry) => ({
     projects: [p],
@@ -101,25 +103,24 @@ export async function tqArchiveProject() {
     // A real run can outlast the HTTP timeout: the daemon answers {job} and we poll it.
     async: dry ? undefined : true,
   });
-  const preview = async () => {
+  const preview = async (isLatest = () => true) => {
     const el = body.querySelector('#arch-preview');
     try {
       const r = await _postJson('/api/cli/archive', req(true));
+      if (!isLatest()) return;
       el.textContent = tr('archive.preview', { n: (r && r.archived) || 0, project: p })
         + (r && r.kept_as_dependency ? ' ' + tr('archive.kept', { n: r.kept_as_dependency }) : '');
     } catch (e) { el.textContent = String((e && e.message) || e); }
   };
-  body.addEventListener('input', preview);
+  body.addEventListener('input', debouncedLatest(preview));
   om({
     title: tr('archive.title', { project: p }),
     body,
     actions: [
       { label: tr('btn.cancel') },
       { label: tr('archive.run'), primary: true, onClick: () => toastResult(_postJson('/api/cli/archive', req(false)).then(r => (r && r.job ? _pollJob(r.job) : r)), null, (r) => {
-        const toast = typeof window !== 'undefined' && typeof window.showToast === 'function' ? window.showToast : showToast;
-        toast(tr('archive.done', { n: (r && r.archived) || 0, project: p }), 'ok');
-        const rfn = typeof window !== 'undefined' ? window.refresh : null;
-        if (typeof rfn === 'function') rfn();
+        showToast(tr('archive.done', { n: (r && r.archived) || 0, project: p }), 'ok');
+        refresh();
       }) },
     ],
   });
@@ -135,7 +136,7 @@ export async function tqRenameProject() {
   if (typeof om !== 'function') return;
   const body = document.createElement('div');
   body.innerHTML = `<p>${escHtml(tr('rename.body'))}</p>`
-    + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('rename.newName'))}</span><input id="ren-new" type="text" value="${escHtml(p)}" style="width:16em"></label>`
+    + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('rename.newName'))}</span><input id="ren-new" type="text" value="${escHtml(p)}" data-style="width:16em"></label>`
     + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('rename.alias'))}</span><input id="ren-alias" type="checkbox" checked></label>`
     + `<p id="ren-preview" class="lim-note"></p>`;
   const val = () => /** @type {HTMLInputElement} */ (body.querySelector('#ren-new')).value.trim();
@@ -145,29 +146,27 @@ export async function tqRenameProject() {
     alias: /** @type {HTMLInputElement} */ (body.querySelector('#ren-alias')).checked,
   });
   const url = '/api/project/rename/' + encodeURIComponent(p);
-  const preview = async () => {
+  const preview = async (isLatest = () => true) => {
     const el = body.querySelector('#ren-preview');
     if (!val() || val() === p) { el.textContent = ''; return; }
     try {
       const r = await _postJson(url, req(true));
+      if (!isLatest()) return;
       const rows = r && r.rows ? Object.values(r.rows).reduce((a, b) => a + Number(b || 0), 0) : 0;
       el.textContent = tr('rename.preview', { n: rows, keys: ((r && r.config_keys) || []).length, project: p, name: val() })
         + ((r && r.stale_yaml_mentions && r.stale_yaml_mentions.length) ? ' ' + tr('rename.stale', { n: r.stale_yaml_mentions.length }) : '');
     } catch (e) { el.textContent = String((e && e.message) || e); }
   };
-  body.addEventListener('input', preview);
+  body.addEventListener('input', debouncedLatest(preview));
   om({
     title: tr('rename.title', { project: p }),
     body,
     actions: [
       { label: tr('btn.cancel') },
       { label: tr('rename.run'), primary: true, onClick: () => toastResult(_postJson(url, req(false)), null, () => {
-        const toast = typeof window !== 'undefined' && typeof window.showToast === 'function' ? window.showToast : showToast;
-        toast(tr('rename.done', { project: p, name: val() }), 'ok');
-        const sp = typeof window !== 'undefined' ? window.setProject : null;
-        if (typeof sp === 'function') sp(val());
-        const rfn = typeof window !== 'undefined' ? window.refresh : null;
-        if (typeof rfn === 'function') rfn();
+        showToast(tr('rename.done', { project: p, name: val() }), 'ok');
+        setProject(val());
+        refresh();
       }) },
     ],
   });
@@ -266,6 +265,11 @@ function _settingsHtml(tab) {
     if (f) keys = keys.filter(k => k.key.includes(f) || (k.help || '').toLowerCase().includes(f));
   }
   if (tab === 'memory' || tab === 'scheduling') head += `<p class="lim-note">${escHtml(t('settings.capsInLimits'))}</p>`;
+  if (tab === 'retention') {
+    head += `<p class="lim-note">${escHtml(t('retention.presetsNote'))} `
+      + Object.keys(RETENTION_PRESETS).map(n => `<button type="button" class="cfg-btn" data-click="${act([['tqCfgRetentionPreset', n]])}">${escHtml(t('retention.preset.' + n))}</button>`).join(' ')
+      + '</p>';
+  }
   const rows = keys.map(k => {
     const changed = k.key in C.draftCfg ? ' dirty' : '';
     const meta = tab === 'advanced' ? `<span class="cfg-meta">${escHtml(k.section)} · ${escHtml(t('settings.default', { v: k.default == null ? '–' : String(k.default) }))}</span>` : '';
@@ -381,19 +385,17 @@ export function _postJson(url, body) { return _sendJson('POST', url, body); }
 /** Poll GET /api/jobs/<id> until the background job finishes; resolves to its result, throws on error.
  * Shows a short-lived progress toast while the job is running (archive / bulk retry). */
 export async function _pollJob(id, delayMs = 1500) {
-  const toast = (m, k, ms) => (typeof window !== 'undefined' && typeof window.showToast === 'function'
-    ? window.showToast(m, k, ms) : showToast(m, k, ms));
   const tr = (k, a) => (globalThis.i18n ? globalThis.i18n.t(k, a) : k);
-  toast(tr('archive.running', { id }), 'info', 2500);
+  showToast(tr('archive.running', { id }), 'info', 2500);
   for (let i = 0; i < 2400; i++) {
     const j = await _sendJson('GET', '/api/jobs/' + encodeURIComponent(id));
     if (j.state === 'done') return j.result || {};
     if (j.state === 'error') throw new Error(j.error || t('archive.jobFailed'));
     const p = j.progress;
     if (p && p.total != null) {
-      toast(tr('archive.progress', { id, done: p.done || 0, total: p.total }), 'info', 2000);
+      showToast(tr('archive.progress', { id, done: p.done || 0, total: p.total }), 'info', 2000);
     } else if (i > 0 && i % 4 === 0) {
-      toast(tr('archive.running', { id }), 'info', 2000);
+      showToast(tr('archive.running', { id }), 'info', 2000);
     }
     if (delayMs > 0) await new Promise(res => setTimeout(res, delayMs));
   }
@@ -405,7 +407,7 @@ export async function _pollJob(id, delayMs = 1500) {
  * (e.g. `_postJson(url)`); resolves to the response data, or `false` after showing the error.
  */
 export function toastResult(request, okMsg, after) {
-  const toast = (m, k) => (typeof window !== 'undefined' && typeof window.showToast === 'function' ? window.showToast : showToast)(m, k);
+  const toast = (m, k) => showToast(m, k);
   return Promise.resolve(request)
     .then(data => { if (okMsg) toast(okMsg, 'ok'); if (after) after(data); return data; })
     .catch(err => { toast(String((err && err.message) || err), 'err'); return false; });
@@ -433,8 +435,7 @@ export async function saveCfg() {
   closeCfg(true);
   if (n) showToast(t('settings.saved', { n }), 'ok');
   try {
-    const rfn = typeof window !== 'undefined' ? window.refresh : null;
-    if (typeof rfn === 'function') await rfn();
+    await refresh();
   } catch (_) {}
 }
 
@@ -449,4 +450,28 @@ export async function _sendJson(method, url, body) {
   if (!r.ok) throw new Error(data.error || (r.status + ' ' + url));
   if (data.ok === false) throw new Error(data.error || t('common.requestFailed'));
   return data;
+}
+
+/** F-407: wait for typing to pause (250 ms) and drop replies to all but the newest request. */
+export function debouncedLatest(fn, ms = 250) {
+  let timer = null;
+  let seq = 0;
+  return () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; const mine = ++seq; fn(() => mine === seq); }, ms);
+  };
+}
+
+/** Round-4 open item: retention presets. They only fill the draft - nothing is pruned until the operator saves. */
+export const RETENTION_PRESETS = {
+  lean: { retention_enabled: 1, retention_log_days: 14, retention_run_days: 90, retention_audit_days: 90, retention_usage_days: 30, retention_log_gzip_days: 3 },
+  balanced: { retention_enabled: 1, retention_log_days: 30, retention_run_days: 180, retention_audit_days: 365, retention_usage_days: 90, retention_log_gzip_days: 7 },
+  keep: { retention_enabled: 0 },
+};
+
+export function tqCfgRetentionPreset(name) {
+  const preset = RETENTION_PRESETS[name];
+  if (!preset) return;
+  Object.assign(C.draftCfg, preset);
+  _render();
 }

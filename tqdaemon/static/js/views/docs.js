@@ -4,6 +4,10 @@
 // module-local help bundle and docs manifest caches.
 import { S } from '../core/state.js';
 import { escHtml } from '../util/format.js';
+import { tqCloseShortcuts } from '../components/shortcuts.js';
+import { act as tqAct } from '../core/actions.js';
+import { _syncUrl } from '../core/url.js';
+import { tab } from '../core/nav.js';
 
 // ---- Built-in help drawer ----
 let _helpBundle = null;

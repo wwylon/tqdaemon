@@ -112,12 +112,19 @@ def cmd_add(home: Path, yaml_path: str, project_name: str) -> None:
     if not path.is_file():
         raise SystemExit(f"YAML not found: {path}")
     yaml_text = path.read_text(encoding="utf-8")
-    resp = via_master(
-        home,
-        "POST",
-        "/api/cli/add",
-        body={"project": project_name, "yaml_text": yaml_text, "filename": path.name},
-    )
+    # Idempotent retry: a timed-out add may still have landed, so the same key (content + 10-minute
+    # bucket) makes a retry, ours or the user's, return the original task ids instead of a duplicate.
+    import time
+
+    from tqdaemon.submit_keys import body_hash
+
+    bucket = int(time.time() // 600)
+    client_key = f"cli-{body_hash(yaml_text, path.name)[:32]}-{bucket}"
+    body = {"project": project_name, "yaml_text": yaml_text, "filename": path.name, "client_key": client_key}
+    resp = via_master(home, "POST", "/api/cli/add", body=body)
+    if resp is not None and resp.get("unreachable") and "did not answer" in str(resp.get("error", "")):
+        time.sleep(2.0)
+        resp = via_master(home, "POST", "/api/cli/add", body=body, timeout=30.0)
     if resp is not None:
         if not resp.get("ok"):
             raise SystemExit(f"add failed: {resp.get('error', resp)}")
@@ -130,33 +137,40 @@ def cmd_add(home: Path, yaml_path: str, project_name: str) -> None:
     if _daemon_silent(home):
         raise SystemExit(EXIT_UNREACHABLE)
     print("[tq] daemon unreachable; writing SQLite directly (offline repair)", file=sys.stderr)
+    from tqdaemon._cli_helpers import offline_sqlite_write_blocked
     from tqdaemon.config import load_projects
-    from tqdaemon.db import get_config, open_db, parse_task_yaml_many, upsert_task
+    from tqdaemon.db import open_db
+    from tqdaemon.submit import SubmitError, submit_yaml_to_queue
 
-    projects = load_projects(home)
-    project = projects.get(project_name)
+    blocked = offline_sqlite_write_blocked(home)
+    if blocked:
+        raise SystemExit(f"add failed: {blocked}")
+    project = load_projects(home).get(project_name)
     if project is None:
         raise SystemExit(f"Unknown project '{project_name}'. Add it to ~/.tqdaemon/projects.yaml")
-    path = Path(yaml_path).resolve()
+    # F-320: the same path as the HTTP route. The old offline code upserted from the file's original location and
+    # never copied it into queue_dir, so the next sync found no YAML and unregistered the tasks (and their runs).
     db = open_db(_db(home))
-    allow_remote = bool(get_config(db).get("notify_allow_remote"))
-    tasks = parse_task_yaml_many(path, project, allow_remote_notify=allow_remote)
-    from tqdaemon.db import stamp_provenance
-
-    for task in tasks:
-        upsert_task(db, task)
-        stamp_provenance(
+    try:
+        result = submit_yaml_to_queue(
             db,
-            project_name,
-            [task.task_id],
-            "cli",
-            os.environ.get("TQ_OPERATOR"),
-            "tq-cli (offline)",
+            project,
+            yaml_text,
+            filename=path.name,
+            client_key=client_key,
+            via="cli",
+            operator=os.environ.get("TQ_OPERATOR"),
+            client="tq-cli (offline)",
         )
-        print(f"Added: {project_name}/{task.task_id} (priority={task.priority})")
-    db.close()
-    if tasks:
-        print_wait_hint([f"{project_name}/{t.task_id}" for t in tasks], project=project_name)
+    except SubmitError as exc:
+        raise SystemExit(f"add failed: {exc}") from exc
+    finally:
+        db.close()
+    keys = [f"{project_name}/{tid}" for tid in result["task_ids"]]
+    for key in keys:
+        print(f"Added: {key}")
+    if keys:
+        print_wait_hint(keys, project=project_name)
 
 
 def _project_exists(home: Path, project: str) -> bool:
@@ -393,7 +407,6 @@ def cmd_relocate(home: Path, project: str, new_root: str) -> int:
         relocate_project_files,
         status_histogram,
     )
-    from tqdaemon.yaml_sync import _sync_project
 
     db = open_db(_db(home))
     try:
@@ -407,7 +420,9 @@ def cmd_relocate(home: Path, project: str, new_root: str) -> int:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
         proj = summary.pop("project_obj")
-        sync_stats = _sync_project(db, proj, home=home, force=True)
+        from tqdaemon.project_relocate import sync_after_relocate
+
+        sync_stats = sync_after_relocate(db, proj, home=home)
         after = status_histogram(db, project)
         after_n = sum(after.values())
         before = summary["before"]
@@ -521,6 +536,9 @@ def cmd_validate(
     path: str | None = None,
     *,
     fix: bool = False,
+    deep: bool = False,
+    as_json: bool = False,
+    project: str | None = None,
 ) -> int:
     """Ext.1: when path given, lint only that file; no-arg form lints all registered projects.
 
@@ -537,7 +555,12 @@ def cmd_validate(
     else:
         from tqdaemon.validate import validate_home
 
-        report = validate_home(home, fix=fix)
+        report = validate_home(home, fix=fix, deep=deep, project=project)
+    if as_json:
+        import json as _json
+
+        print(_json.dumps(report, indent=2, default=str))
+        return 0 if report["valid"] else 1
     warnings = report.get("warnings") or []
     fixed = report.get("fixed") or []
     print(

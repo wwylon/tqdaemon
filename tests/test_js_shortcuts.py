@@ -131,17 +131,19 @@ q.classList.remove('active'); key('j'); q.classList.add('active');
 r.letters = calls.slice();
 S.queue = [{ project: 'p', task_id: 'a', status: 'failed' }, { project: 'p', task_id: 'b', status: 'running' }, { project: 'p', task_id: 'c', status: 'completed' }];
 let opened = null; g.tqOpenDrawer = (p, t) => { opened = [p, t]; };
+// F-285: retry and stop ask in a confirm modal; press its primary (second) button
+const confirmYes = async () => { await doc.getElementById('gen-modal-footer').children[1].onclick(); };
 const posts = []; g._postJson = async (u) => { posts.push(u); return {}; };
 let refreshed = 0; g.refresh = () => { refreshed++; };
 S.kbdTaskKey = 'p\\0a';
 const en = key('Enter'); r.enter = [opened, en.prevented];
-key('r'); await g.flush(); r.retry = [posts.slice(), toasts.pop(), refreshed];
+key('r'); await confirmYes(); await g.flush(); r.retry = [posts.slice(), toasts.pop(), refreshed];
 key('s'); r.stopOnFailed = posts.length;                        // failed task cannot be stopped
 S.kbdTaskKey = 'p\\0b';
 key('r'); r.retryRunning = posts.length;                         // running task cannot be retried
-key('s'); await g.flush(); r.stop = [posts.slice(), toasts.pop()];
+key('s'); await confirmYes(); await g.flush(); r.stop = [posts.slice(), toasts.pop()];
 g._postJson = async () => { throw new Error('nope'); };
-S.kbdTaskKey = 'p\\0c'; key('r'); await g.flush(); r.err = toasts.pop();
+S.kbdTaskKey = 'p\\0c'; key('r'); await confirmYes(); await g.flush(); r.err = toasts.pop();
 S.kbdTaskKey = null; r.noHighlight = key('r').prevented;
 """)
     )

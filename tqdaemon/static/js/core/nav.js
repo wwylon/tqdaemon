@@ -3,6 +3,12 @@
 // log <pre> scroll-state capture used around re-renders. Other helpers (tqSyncHeaderMark, _syncUrl, setQueueFilter, ...)
 // are app.js / other-module globals resolved at call time.
 import { S } from './state.js';
+import { _updateTagChips } from '../components/filterbars.js';
+import { tqCloseShortcuts, tqSyncHeaderMark } from '../components/shortcuts.js';
+import { tqLoadTabBusy } from './refresh.js';
+import { _syncUrl, setProject } from './url.js';
+import { _updateGroupChips } from '../views/groups.js';
+import { _resetQueueSearchForFilter, setQueueFilter } from '../views/queue.js';
 
 const _QUEUE_PAGE_SIZE = 50;
 const _QUEUE_PAGE_SIZE_MOB = 10;
@@ -44,9 +50,10 @@ export function _restoreLogScrollStates(states) {
 
 export function tab(name, btn) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('nav button').forEach(b => { b.classList.remove('active'); b.removeAttribute('aria-current'); });
   document.getElementById(name).classList.add('active');
   btn.classList.add('active');
+  btn.setAttribute('aria-current', 'page');  // a11y: the active tab is announced, not only coloured
   // W3.8: persist last-visited tab for restore on next load.
   try { localStorage.setItem('tq_last_tab', name); } catch(_) {}
   if (name !== 'queue') tqCloseShortcuts();

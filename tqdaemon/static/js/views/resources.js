@@ -1,9 +1,12 @@
 // @ts-check
-// Resources tab (cluster usage, limits editor, hardware). Uses app.js globals at call time: tqAct, i18n, _postJson,
-// openAlert, refresh.
+// Resources tab (cluster usage, limits editor, hardware). Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { escHtml } from '../util/format.js';
 import { latest } from '../core/api.js';
+import { _postJson } from '../components/cfgmodal.js';
+import { openAlert } from '../components/modals.js';
+import { act as tqAct } from '../core/actions.js';
+import { refresh } from '../core/refresh.js';
 
 // ---- I-25/I-27: Resources panel ----
 
@@ -32,7 +35,7 @@ export function renderClusterUsage(cap) {
     const limitStr = limit > 0 ? fmt(limit) : i18n.t('status.unlimited');
     return `<div class="res-bar-row">
       <span class="res-bar-label">${label}</span>
-      <div class="res-bar-track"><div class="res-bar-fill" style="width:${pct.toFixed(1)}%;background:${color}"></div></div>
+      <div class="res-bar-track"><div class="res-bar-fill" data-style="width:${pct.toFixed(1)}%;background:${color}"></div></div>
       <span class="res-bar-value">${fmt(used)} / ${limitStr}</span>
     </div>`;
   }
@@ -100,7 +103,7 @@ export function renderResourceBars(cap, hw) {
     const limitStr = limit > 0 ? unitFn(limit) : i18n.t('status.unlimited');
     return `<div class="res-bar-row">
       <span class="res-bar-label">${label}</span>
-      <div class="res-bar-track"><div class="res-bar-fill" style="width:${pct.toFixed(1)}%;background:${color}"></div></div>
+      <div class="res-bar-track"><div class="res-bar-fill" data-style="width:${pct.toFixed(1)}%;background:${color}"></div></div>
       <span class="res-bar-value">${unitFn(used)} / ${limitStr}</span>
     </div>`;
   }
@@ -112,24 +115,24 @@ export function renderResourceBars(cap, hw) {
     html += bar(i18n.t('resources.tasksRunning'), runCount, maxTasks, maxTasks, taskPct, v => v.toFixed(0));
   } else {
     html += `<div class="res-bar-row"><span class="res-bar-label">${i18n.t('resources.tasksRunning')}</span>
-      <div class="res-bar-track"><div class="res-bar-fill" style="width:0%;background:var(--ok)"></div></div>
+      <div class="res-bar-track"><div class="res-bar-fill" data-style="width:0%;background:var(--ok)"></div></div>
       <span class="res-bar-value">${runCount} / ${i18n.t('status.unlimited')}</span></div>`;
   }
 
   // Limit edit inputs with POST to /api/config
-  html += `<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
-    <div style="font-size:11px;color:var(--muted);margin-bottom:8px;text-transform:uppercase;letter-spacing:.5px">${i18n.t('resources.editLimits')}</div>
-    <div class="res-bar-row" style="flex-wrap:wrap;gap:8px">
-      <label style="font-size:12px;color:var(--text2);min-width:130px">${i18n.t('resources.cpuLimitPct')}</label>
+  html += `<div data-style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
+    <div data-style="font-size:11px;color:var(--muted);margin-bottom:8px;text-transform:uppercase;letter-spacing:.5px">${i18n.t('resources.editLimits')}</div>
+    <div class="res-bar-row" data-style="flex-wrap:wrap;gap:8px">
+      <label data-style="font-size:12px;color:var(--text2);min-width:130px">${i18n.t('resources.cpuLimitPct')}</label>
       <input type="number" id="res-cpu-pct" value="${cfg.cpu_limit_pct||50}" min="1" max="100"
-        style="width:70px;background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:3px 6px;border-radius:5px;font-size:12px">
-      <label style="font-size:12px;color:var(--text2);min-width:130px;margin-left:10px">${i18n.t('resources.ramLimitPct')}</label>
+        data-style="width:70px;background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:3px 6px;border-radius:5px;font-size:12px">
+      <label data-style="font-size:12px;color:var(--text2);min-width:130px;margin-left:10px">${i18n.t('resources.ramLimitPct')}</label>
       <input type="number" id="res-ram-pct" value="${cfg.ram_limit_pct||80}" min="10" max="100"
-        style="width:70px;background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:3px 6px;border-radius:5px;font-size:12px">
-      <label style="font-size:12px;color:var(--text2);min-width:130px;margin-left:10px">${i18n.t('resources.maxRunningTasks')}</label>
+        data-style="width:70px;background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:3px 6px;border-radius:5px;font-size:12px">
+      <label data-style="font-size:12px;color:var(--text2);min-width:130px;margin-left:10px">${i18n.t('resources.maxRunningTasks')}</label>
       <input type="number" id="res-max-tasks" value="${cfg.max_running_tasks||0}" min="0" max="256"
-        style="width:70px;background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:3px 6px;border-radius:5px;font-size:12px">
-      <button class="action-btn green" style="padding:4px 12px" data-click="${tqAct([['saveResLimits']])}">${i18n.t('btn.save')}</button>
+        data-style="width:70px;background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:3px 6px;border-radius:5px;font-size:12px">
+      <button class="action-btn green" data-style="padding:4px 12px" data-click="${tqAct([['saveResLimits']])}">${i18n.t('btn.save')}</button>
     </div>
   </div>`;
 
@@ -149,8 +152,7 @@ export async function saveResLimits() {
     return;
   }
   try {
-    const rfn = typeof window !== 'undefined' ? window.refresh : null;
-    if (typeof rfn === 'function') await rfn();
+    await refresh();
   } catch (_) {}
   loadResources();
 }
@@ -198,20 +200,20 @@ export function renderHardware(hw) {
     return `<div class="hw-chip">${extra||''}<div class="hw-chip-label">${label}</div><div class="hw-chip-val">${val}</div></div>`;
   }
   function bar(pct, color) {
-    return `<div class="res-bar-track" style="margin-top:4px"><div class="res-bar-fill" style="width:${Math.min(100,pct).toFixed(1)}%;background:${color||'var(--accent)'}"></div></div>`;
+    return `<div class="res-bar-track" data-style="margin-top:4px"><div class="res-bar-fill" data-style="width:${Math.min(100,pct).toFixed(1)}%;background:${color||'var(--accent)'}"></div></div>`;
   }
 
   let html = '';
 
   // ── System ──────────────────────────────────────────────
   if (hw.os || hw.arch) {
-    html += `<div style="font-size:11px;color:var(--muted);margin-bottom:10px">${escHtml(hw.os||'')}${hw.arch ? ' · ' + escHtml(hw.arch) : ''}</div>`;
+    html += `<div data-style="font-size:11px;color:var(--muted);margin-bottom:10px">${escHtml(hw.os||'')}${hw.arch ? ' · ' + escHtml(hw.arch) : ''}</div>`;
   }
 
   // ── CPU ──────────────────────────────────────────────────
-  html += `<div class="hw-section"><div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:6px">${i18n.t('hardware.cpu')}</div>`;
+  html += `<div class="hw-section"><div data-style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:6px">${i18n.t('hardware.cpu')}</div>`;
   if (hw.cpu_model) {
-    html += `<div style="font-size:11px;color:var(--text2);margin-bottom:6px;word-break:break-all">${escHtml(hw.cpu_model)}</div>`;
+    html += `<div data-style="font-size:11px;color:var(--text2);margin-bottom:6px;word-break:break-all">${escHtml(hw.cpu_model)}</div>`;
   }
   html += '<div class="hw-row">';
   if (hw.cpu_physical_cores != null) {
@@ -224,7 +226,7 @@ export function renderHardware(hw) {
   if (hw.cpu_util_pct != null) {
     const uc = utilColor(hw.cpu_util_pct);
     html += `<div class="hw-chip"><div class="hw-chip-label">${i18n.t('hardware.chip.utilization')}</div>
-      <div class="hw-chip-val" style="color:${uc}">${hw.cpu_util_pct.toFixed(1)}%</div>
+      <div class="hw-chip-val" data-style="color:${uc}">${hw.cpu_util_pct.toFixed(1)}%</div>
       ${bar(hw.cpu_util_pct, uc)}</div>`;
   }
   if (hw.cpu_temp_c != null) {
@@ -234,11 +236,11 @@ export function renderHardware(hw) {
 
   // Per-core heat strip
   if (hw.cpu_per_core_pct && hw.cpu_per_core_pct.length > 0) {
-    html += '<div style="margin-top:8px;display:flex;gap:2px;flex-wrap:wrap">';
+    html += '<div data-style="margin-top:8px;display:flex;gap:2px;flex-wrap:wrap">';
     for (let i = 0; i < hw.cpu_per_core_pct.length; i++) {
       const p = hw.cpu_per_core_pct[i];
       const bg = p > 90 ? 'var(--fail)' : p > 70 ? 'var(--warn)' : p > 40 ? 'var(--accent)' : 'var(--bg3)';
-      html += `<div title="${i18n.t('res.core', { n: i })}: ${p}%" style="width:18px;height:18px;border-radius:3px;background:${bg};font-size:8px;color:#fff;display:flex;align-items:center;justify-content:center;opacity:0.9">${p>9?Math.round(p):'·'}</div>`;
+      html += `<div title="${i18n.t('res.core', { n: i })}: ${p}%" data-style="width:18px;height:18px;border-radius:3px;background:${bg};font-size:8px;color:#fff;display:flex;align-items:center;justify-content:center;opacity:0.9">${p>9?Math.round(p):'·'}</div>`;
     }
     html += '</div>';
   }
@@ -246,17 +248,17 @@ export function renderHardware(hw) {
 
   // ── RAM ──────────────────────────────────────────────────
   if (hw.ram_total_gib != null) {
-    html += `<div class="hw-section"><div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:6px">${i18n.t('hardware.ram')}</div>`;
+    html += `<div class="hw-section"><div data-style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:6px">${i18n.t('hardware.ram')}</div>`;
     html += '<div class="hw-row">';
     const ramColor = hw.ram_pct > 90 ? 'var(--fail)' : hw.ram_pct > 75 ? 'var(--warn)' : 'var(--accent)';
     html += `<div class="hw-chip"><div class="hw-chip-label">${i18n.t('hardware.chip.used')}</div>
-      <div class="hw-chip-val" style="color:${ramColor}">${hw.ram_used_gib.toFixed(1)} / ${hw.ram_total_gib.toFixed(1)} GiB</div>
+      <div class="hw-chip-val" data-style="color:${ramColor}">${hw.ram_used_gib.toFixed(1)} / ${hw.ram_total_gib.toFixed(1)} GiB</div>
       ${bar(hw.ram_pct, ramColor)}</div>`;
     html += `<div class="hw-chip"><div class="hw-chip-label">${i18n.t('hardware.chip.available')}</div><div class="hw-chip-val">${hw.ram_available_gib.toFixed(1)} GiB</div></div>`;
     if (hw.swap_total_gib > 0) {
       const swColor = hw.swap_pct > 50 ? 'var(--warn)' : 'var(--muted)';
       html += `<div class="hw-chip"><div class="hw-chip-label">${i18n.t('hardware.chip.swap')}</div>
-        <div class="hw-chip-val" style="color:${swColor}">${hw.swap_used_gib.toFixed(1)} / ${hw.swap_total_gib.toFixed(1)} GiB</div>
+        <div class="hw-chip-val" data-style="color:${swColor}">${hw.swap_used_gib.toFixed(1)} / ${hw.swap_total_gib.toFixed(1)} GiB</div>
         ${bar(hw.swap_pct, swColor)}</div>`;
     }
     html += '</div></div>';
@@ -269,7 +271,7 @@ export function renderHardware(hw) {
       const memColor = memPct > 85 ? 'var(--fail)' : memPct > 60 ? 'var(--warn)' : '#a855f7';
       const loadColor = g.load_pct > 90 ? 'var(--fail)' : g.load_pct > 70 ? 'var(--warn)' : '#2ecc71';
       html += `<div class="hw-section">
-        <div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:2px">${escHtml(g.name || 'GPU')}</div>`;
+        <div data-style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:2px">${escHtml(g.name || 'GPU')}</div>`;
       // driver / CUDA / compute capability sub-line
       const meta = [
         g.driver_version ? 'Driver ' + escHtml(g.driver_version) : null,
@@ -277,20 +279,20 @@ export function renderHardware(hw) {
         g.compute_capability ? 'CC ' + escHtml(g.compute_capability) : null,
         g.pcie_gen ? `PCIe Gen${g.pcie_gen}×${g.pcie_width}` : null,
       ].filter(Boolean).join(' · ');
-      if (meta) html += `<div style="font-size:10px;color:var(--muted);margin-bottom:6px">${meta}</div>`;
+      if (meta) html += `<div data-style="font-size:10px;color:var(--muted);margin-bottom:6px">${meta}</div>`;
 
       html += '<div class="hw-row">';
       // GPU load
       html += `<div class="hw-chip"><div class="hw-chip-label">${i18n.t('hardware.chip.gpuLoad')}</div>
-        <div class="hw-chip-val" style="color:${loadColor}">${g.load_pct}%</div>
+        <div class="hw-chip-val" data-style="color:${loadColor}">${g.load_pct}%</div>
         ${bar(g.load_pct, loadColor)}</div>`;
       // VRAM
       html += `<div class="hw-chip"><div class="hw-chip-label">${i18n.t('hardware.chip.vram')}</div>
-        <div class="hw-chip-val" style="color:${memColor}">${g.mem_used_gib.toFixed(1)} / ${g.mem_total_gib.toFixed(1)} GiB</div>
+        <div class="hw-chip-val" data-style="color:${memColor}">${g.mem_used_gib.toFixed(1)} / ${g.mem_total_gib.toFixed(1)} GiB</div>
         ${bar(memPct, memColor)}</div>`;
       if (g.mem_load_pct != null) {
         html += `<div class="hw-chip"><div class="hw-chip-label">${i18n.t('hardware.chip.memBw')}</div>
-          <div class="hw-chip-val" style="color:${utilColor(g.mem_load_pct)}">${g.mem_load_pct}%</div>
+          <div class="hw-chip-val" data-style="color:${utilColor(g.mem_load_pct)}">${g.mem_load_pct}%</div>
           ${bar(g.mem_load_pct, utilColor(g.mem_load_pct))}</div>`;
       }
       if (g.temp_c != null) html += `<div class="hw-chip"><div class="hw-chip-label">${i18n.t('hardware.chip.temp')}</div><div class="hw-chip-val ${tempClass(g.temp_c)}">${g.temp_c}°C</div></div>`;
@@ -303,7 +305,7 @@ export function renderHardware(hw) {
 
       // Clocks row
       if (g.clock_graphics_mhz != null || g.clock_mem_mhz != null) {
-        html += '<div class="hw-row" style="margin-top:6px">';
+        html += '<div class="hw-row" data-style="margin-top:6px">';
         if (g.clock_graphics_mhz != null) {
           const maxG = g.clock_max_graphics_mhz ? ` / ${g.clock_max_graphics_mhz}` : '';
           html += chip(i18n.t('hardware.chip.coreClock'), `${g.clock_graphics_mhz}${maxG} MHz`);
@@ -317,15 +319,15 @@ export function renderHardware(hw) {
       }
 
       if (g.throttle_reasons && g.throttle_reasons.length) {
-        html += `<div style="margin-top:6px;font-size:11px;color:var(--warn)">${i18n.t('hardware.throttle', {reasons: escHtml(g.throttle_reasons.join(', '))})}</div>`;
+        html += `<div data-style="margin-top:6px;font-size:11px;color:var(--warn)">${i18n.t('hardware.throttle', {reasons: escHtml(g.throttle_reasons.join(', '))})}</div>`;
       }
       html += gpuProcessesHtml(g);
       html += '</div>';
     }
   } else if (hw.gpu_error) {
-    html += `<div class="hw-section" style="color:#f59e0b;font-size:12px">${i18n.t('hardware.gpuDriverError', {error: escHtml(hw.gpu_error)})}</div>`;
+    html += `<div class="hw-section" data-style="color:#f59e0b;font-size:12px">${i18n.t('hardware.gpuDriverError', {error: escHtml(hw.gpu_error)})}</div>`;
   } else {
-    html += `<div class="hw-section"><div class="empty" style="color:var(--muted)">${i18n.t('hardware.noGpu')}</div></div>`;
+    html += `<div class="hw-section"><div class="empty tq-muted">${i18n.t('hardware.noGpu')}</div></div>`;
   }
 
   el.innerHTML = html;

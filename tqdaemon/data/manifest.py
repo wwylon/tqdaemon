@@ -90,17 +90,6 @@ def store_blob(cas_root: Path, source: Path) -> str:
     return digest
 
 
-def retrieve_blob(cas_root: Path, sha256: str, dest: Path) -> None:
-    """Copy a CAS blob to `dest`."""
-    src = cas_blob_path(cas_root, sha256)
-    if not src.is_file():
-        raise FileNotFoundError(f"CAS blob not found: {sha256}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(".tmp")
-    shutil.copy2(src, tmp)
-    tmp.replace(dest)
-
-
 def sqlite_snapshot(db_path: Path, dest: Path) -> str:
     """Create a read-consistent snapshot of a SQLite DB using VACUUM INTO.
 

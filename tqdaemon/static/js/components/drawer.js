@@ -1,16 +1,23 @@
 // @ts-check
-// Task drawer (info / YAML / history tabs, retry/force/stop/log actions). State lives in S.drawerTask, S.drawerTab,
+// Task drawer (info / YAML / history / audit tabs, retry/force/stop/log actions). State lives in S.drawerTask, S.drawerTab,
 // S.drawerYamlMtime. Uses globals at call time: i18n, badge, res, _fetchJson, _isRestartStatus,
 // _progressPct, _lastRunProgressHtml, tqSetPriority, tqSetEnabled, retryTaskNew, forceTask, startNowTask, stopTask, killTask, tqQueueActive,
 // toggleCardLog, toggleQueueLog, toggleDashLog, toggleHistoryCardLog, toggleHistoryLog, tqOpenLogPanel.
 // tqAct is imported from core/actions.js.
 import { S } from '../core/state.js';
-import { latest } from '../core/api.js';
+import { latest, fetchJson as _fetchJson } from '../core/api.js';
 import { _isRestartStatus, _requeueLabel } from '../core/nav.js';
 import { escHtml, dur, fmt, taskKey, etaText } from '../util/format.js';
 import { showToast, openModal } from './modals.js';
-import { _depMeta, _depTagsHtml } from '../views/queue.js';
+import { _depMeta, _depTagsHtml, _progressPct, _lastRunProgressHtml } from '../views/queue.js';
 import { act as tqAct } from '../core/actions.js';
+import { tqOpenLogPanel } from './logdock.js';
+import { toggleDashLog, toggleHistoryCardLog, toggleHistoryLog, toggleQueueLog } from './logpanel.js';
+import { toggleCardLog } from './runlogs.js';
+import { tqQueueActive } from './shortcuts.js';
+import { forceTask, holdTask, killTask, retryTaskNew, startNowTask, stopTask, tqSetEnabled, tqSetPriority, unholdTask } from './taskactions.js';
+import { badge, res } from '../util/labels.js';
+import { metadataEntries } from '../util/links.js';
 
 export function tqFindTask(project, taskId) {
   const hit = (list) => (list || []).find(t => t.project === project && t.task_id === taskId);
@@ -90,6 +97,8 @@ export async function tqDrawerLoadSeries(force) {
   if (S.drawerTab === 'info') tqPaintDrawerBody();
 }
 
+let _drawerReturnFocus = null;
+
 export function tqOpenDrawer(project, taskId) {
   S.drawerTask = tqFindTask(project, taskId);
   S.drawerTab = 'info';
@@ -98,10 +107,17 @@ export function tqOpenDrawer(project, taskId) {
   S.drawerSeriesAt = 0;
   S.drawerPrevSeries = null;
   S.drawerPeakRam = null;
+  S.drawerMeta = null;
+  // F-284: remember focus and move into the drawer dialog.
+  if (!_drawerReturnFocus) _drawerReturnFocus = document.activeElement;
   const back = document.getElementById('tq-drawer-back');
   if (back) back.hidden = false;
   tqPaintDrawerHead();
   tqPaintDrawerBody();
+  const panel = document.getElementById('tq-drawer');
+  if (panel) {
+    try { /** @type {HTMLElement} */ (panel.querySelector('button, [href], input') || panel).focus(); } catch (_) {}
+  }
   tqDrawerLoadSeries(true);
   tqDrawerLoadPrevSeries();
   tqDrawerLoadPeakRam();
@@ -113,6 +129,9 @@ export function tqOpenDrawer(project, taskId) {
   ).then(data => {
     if (data && data.task && S.drawerTask && S.drawerTask.task_id === taskId) {
       S.drawerTask = Object.assign({}, S.drawerTask, data.task, { project, task_id: taskId });
+      // Kept apart from drawerTask: the live sync swaps in the slim queue row, which has no metadata.
+      S.drawerMeta = { key: taskKey(project, taskId), metadata: data.task.metadata || {}, hosts: data.link_hosts || [] };
+      if (S.drawerTab === 'history') tqDrawerLoadHistory();
       tqPaintDrawerHead();
       tqPaintDrawerBody();
     }
@@ -122,6 +141,12 @@ export function tqCloseDrawer() {
   const back = document.getElementById('tq-drawer-back');
   if (back) back.hidden = true;
   S.drawerTask = null;
+  // F-284: restore focus to the opener.
+  const backFocus = _drawerReturnFocus;
+  _drawerReturnFocus = null;
+  if (backFocus && typeof backFocus.focus === 'function') {
+    try { backFocus.focus(); } catch (_) {}
+  }
 }
 export function tqSyncDrawerLive() {
   if (!S.drawerTask) return;
@@ -141,7 +166,11 @@ export function tqPaintDrawerHead() {
   if (sub) sub.textContent = (t.project || '') + (t.priority != null ? ' · ' + i18n.t('drawer.priority') + ' ' + t.priority : '');
   if (badgeEl) badgeEl.innerHTML = t.status ? badge(t.status, t.last_error_code) : '';
   document.querySelectorAll('.tq-drawer-tabs button').forEach(b => {
-    b.classList.toggle('active', b.getAttribute('data-dtab') === S.drawerTab);
+    const on = b.getAttribute('data-dtab') === S.drawerTab;
+    b.classList.toggle('active', on);
+    // F-284: tablist ARIA.
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
   const retry = /** @type {HTMLInputElement | null} */ (document.getElementById('tq-drawer-retry'));
   const force = /** @type {HTMLInputElement | null} */ (document.getElementById('tq-drawer-force'));
@@ -191,6 +220,32 @@ export function tqDrawerTab(name) {
   tqPaintDrawerHead();
   tqPaintDrawerBody();
 }
+/** Metadata entries of the open task (links only for trusted hosts, see util/links.js). */
+function _drawerMetaEntries(t) {
+  const m = S.drawerMeta;
+  if (!m || !t || m.key !== taskKey(t.project, t.task_id)) return [];
+  return metadataEntries(m.metadata, m.hosts, typeof location !== 'undefined' ? location.hostname : '');
+}
+function _metaValueHtml(e) {
+  return e.href
+    ? `<a class="tq-meta-link" href="${escHtml(e.href)}" target="_blank" rel="noopener noreferrer" title="${escHtml(i18n.t('drawer.openLink'))}">${escHtml(e.text)}</a>`
+    : `<span class="tq-meta-text">${escHtml(e.text)}</span>`;
+}
+/** Info tab: every metadata key; trusted URLs are links. */
+export function tqDrawerMetaCardHtml(t) {
+  const entries = _drawerMetaEntries(t);
+  if (!entries.length) return '';
+  return `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.metadata'))}</div>${
+    entries.map(e => `<div class="tq-meta-row"><span class="tq-meta-key">${escHtml(e.key)}</span>${_metaValueHtml(e)}</div>`).join('')
+  }</div>`;
+}
+/** History tab: just the links, above the runs. */
+function _drawerMetaLinksHtml(t) {
+  const links = _drawerMetaEntries(t).filter(e => e.href);
+  if (!links.length) return '';
+  return `<div class="tq-meta-links">${links.map(e => `<span class="tq-meta-key">${escHtml(e.key)}</span>${_metaValueHtml(e)}`).join('')}</div>`;
+}
+
 export function tqInfoCard(label, value) {
   return `<div class="tq-info-card"><div class="k">${escHtml(label)}</div><div class="v">${value || '—'}</div></div>`;
 }
@@ -204,7 +259,7 @@ export function tqPaintDrawerBody() {
     const _prioTyping = _prioEl && document.activeElement === _prioEl ? _prioEl.value : null;
     const drawerPct = _progressPct(t);
     const prog = drawerPct == null ? '' : (t.status === 'running'
-      ? `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.progress'))}</div><div class="pbar-wrap pbar-3"><div class="pbar" style="width:${drawerPct.toFixed(1)}%"></div></div><div class="v">${drawerPct.toFixed(0)}%</div></div>`
+      ? `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.progress'))}</div><div class="pbar-wrap pbar-3"><div class="pbar" data-style="width:${drawerPct.toFixed(1)}%"></div></div><div class="v">${drawerPct.toFixed(0)}%</div></div>`
       : `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.progress'))}</div>${_lastRunProgressHtml(t, drawerPct)}</div>`);
     const statusMap = {};
     (S.queue || []).forEach(q => { statusMap[`${q.project}/${q.task_id}`] = q.status; });
@@ -223,9 +278,9 @@ export function tqPaintDrawerBody() {
       : '';
     body.innerHTML = `<div class="tq-info-grid">
       ${tqInfoCard(i18n.t('drawer.status'), t.status ? badge(t.status, t.last_error_code) : '—')}
-      ${tqInfoCard(i18n.t('drawer.priority'), `<span style="display:inline-flex;gap:4px;align-items:center">
+      ${tqInfoCard(i18n.t('drawer.priority'), `<span data-style="display:inline-flex;gap:4px;align-items:center">
         <button type="button" class="cfg-btn" data-click="${tqAct([['tqDrawerPrio', -10]])}">−10</button>
-        <input id="tq-drawer-prio" type="number" min="0" max="100" value="${t.priority != null ? Number(t.priority) : 0}" style="width:64px"
+        <input id="tq-drawer-prio" type="number" min="0" max="100" value="${t.priority != null ? Number(t.priority) : 0}" data-style="width:64px"
           data-keydown="${tqAct([['tqDrawerPrio', 0, true]])}" data-keydown-key="Enter">
         <button type="button" class="cfg-btn" data-click="${tqAct([['tqDrawerPrio', 10]])}">+10</button>
         <button type="button" class="cfg-btn" data-click="${tqAct([['tqDrawerPrio', 0, true]])}">${escHtml(i18n.t('btn.set'))}</button></span>`)}
@@ -235,17 +290,18 @@ export function tqPaintDrawerBody() {
       ${tqInfoCard(i18n.t('queue.thResources'), res(t.resources, t.peak_ram_gib, t.peak_vram_gib) || '—')}
       ${stopCards}
       <div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('queue.thDescription'))}</div><div class="v">${escHtml(t.description || '—')}</div></div>
+      ${tqDrawerMetaCardHtml(t)}
       ${depCard}
       ${prog}
       ${etaCard}
       ${S.drawerPeakRam ? `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.peakRamRuns'))}${
         S.drawerPeakRam.flags && S.drawerPeakRam.flags.length
-          ? ` <span class="anomaly-badge" title="${escHtml(i18n.t('drawer.peakRamAnomaly'))}" style="font-size:10px;color:#f59e0b">⚠</span>`
+          ? ` <span class="anomaly-badge" title="${escHtml(i18n.t('drawer.peakRamAnomaly'))}" data-style="font-size:10px;color:#f59e0b">⚠</span>`
           : ''
       }</div><div class="tq-metric-row">${metricSparkSvg(S.drawerPeakRam.points, 160, 28)}<span class="tq-metric-val">${escHtml(
         (() => { const last = S.drawerPeakRam.points[S.drawerPeakRam.points.length - 1]; return last ? Number(last[1]).toFixed(1) + ' GiB' : ''; })()
       )}</span></div></div>` : ''}
-      ${S.drawerSeries ? `<div class="tq-info-card wide"><div class="k" style="display:flex;align-items:center;gap:6px">${escHtml(i18n.t('drawer.metrics'))}<button type="button" class="cfg-btn" style="font-size:10px;padding:1px 6px" title="${escHtml(i18n.t('drawer.metricsHelpTitle'))}" data-click="${tqAct([['tqOpenGuide', 'web-ui', 'tq-metric']])}">?</button></div>${
+      ${S.drawerSeries ? `<div class="tq-info-card wide"><div class="k" data-style="display:flex;align-items:center;gap:6px">${escHtml(i18n.t('drawer.metrics'))}<button type="button" class="cfg-btn" data-style="font-size:10px;padding:1px 6px" title="${escHtml(i18n.t('drawer.metricsHelpTitle'))}" data-click="${tqAct([['tqOpenGuide', 'web-ui', 'tq-metric']])}">?</button></div>${
         Object.entries(S.drawerSeries).map(([k, pts]) => {
           const num = v => (v == null ? '' : String(+Number(v).toPrecision(4)));
           const last = pts.length ? pts[pts.length - 1][1] : null;
@@ -263,19 +319,53 @@ export function tqPaintDrawerBody() {
     return;
   }
   if (S.drawerTab === 'yaml') {
-    body.innerHTML = `<div style="display:flex;gap:6px;margin-bottom:8px">
+    body.innerHTML = `<div data-style="display:flex;gap:6px;margin-bottom:8px">
       <button type="button" class="cfg-btn" id="tq-yaml-edit" data-click="${tqAct([['tqDrawerToggleYaml']])}">${escHtml(i18n.t('btn.edit'))}</button>
-      <button type="button" class="cfg-btn" id="tq-yaml-save" data-click="${tqAct([['tqDrawerSaveYaml']])}" style="display:none">${escHtml(i18n.t('btn.save'))}</button>
+      <button type="button" class="cfg-btn" id="tq-yaml-save" data-click="${tqAct([['tqDrawerSaveYaml']])}" data-style="display:none">${escHtml(i18n.t('btn.save'))}</button>
       <button type="button" class="cfg-btn" data-click="${tqAct([['tqDrawerCopyYaml']])}">${escHtml(i18n.t('btn.copy'))}</button>
     </div>
     <pre id="tq-yaml-pre" class="tq-yaml-pre">…</pre>
-    <textarea id="tq-yaml-editbox" class="tq-yaml-edit" style="display:none"></textarea>
-    <div id="tq-yaml-err" style="color:#f87171;font-size:12px;display:none;margin-top:6px"></div>`;
+    <textarea id="tq-yaml-editbox" class="tq-yaml-edit" data-style="display:none"></textarea>
+    <div id="tq-yaml-err" data-style="color:#f87171;font-size:12px;display:none;margin-top:6px"></div>`;
     tqDrawerLoadYaml();
     return;
   }
-  body.innerHTML = `<div style="color:var(--muted);font-size:12px">${escHtml(i18n.t('drawer.historyLoading'))}</div>`;
+  if (S.drawerTab === 'audit') {
+    body.innerHTML = `<div class="tq-muted">${escHtml(i18n.t('drawer.auditLoading'))}</div>`;
+    tqDrawerLoadAudit();
+    return;
+  }
+  body.innerHTML = `<div data-style="color:var(--muted);font-size:12px">${escHtml(i18n.t('drawer.historyLoading'))}</div>`;
   tqDrawerLoadHistory();
+}
+
+/** Audit tab: operator actions recorded for this task (retry, stop, priority, hold, ...), newest first. */
+export async function tqDrawerLoadAudit() {
+  const t = S.drawerTask;
+  const body = document.getElementById('tq-drawer-body');
+  if (!t || !body || S.drawerTab !== 'audit') return;
+  const live = latest('drawer-audit');
+  try {
+    const q = `project=${encodeURIComponent(t.project)}&target=${encodeURIComponent(t.task_id)}&limit=50`;
+    const resp = await fetch('/api/audit?' + q);
+    if (!resp.ok) throw new Error(i18n.t('common.requestFailed') + ' (HTTP ' + resp.status + ')');
+    const data = await resp.json();
+    if (!live() || S.drawerTask !== t || S.drawerTab !== 'audit') return;
+    const events = data.events || [];
+    if (!events.length) {
+      body.innerHTML = `<div class="tq-muted">${escHtml(i18n.t('drawer.noAudit'))}</div>`;
+      return;
+    }
+    body.innerHTML = events.map(e => `<div class="tq-audit-row">
+      <span class="tq-audit-ts" title="${escHtml(String(e.ts || ''))}">${escHtml(fmt(e.ts))}</span>
+      <span class="tq-audit-action">${escHtml(String(e.action || ''))}</span>
+      <span class="tq-audit-actor">${escHtml(String(e.actor || ''))}</span>
+      ${e.detail ? `<div class="tq-audit-detail">${escHtml(String(e.detail))}</div>` : ''}
+    </div>`).join('');
+  } catch (e) {
+    if (!live()) return;
+    body.innerHTML = `<div class="tq-audit-err">${escHtml(String(e.message || e))}</div>`;
+  }
 }
 export async function tqDrawerLoadYaml() {
   const t = S.drawerTask;
@@ -336,7 +426,7 @@ export async function tqDrawerSaveYaml() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) {
-      if (err) { err.style.display = 'block'; err.textContent = j.error || ('Error ' + r.status); }
+      if (err) { err.style.display = 'block'; err.textContent = j.error || (i18n.t('common.requestFailed') + ' (HTTP ' + r.status + ')'); }
     } else {
       const pre = document.getElementById('tq-yaml-pre');
       if (pre) pre.textContent = ta.value;
@@ -369,22 +459,23 @@ export async function tqDrawerLoadHistory() {
   const live = latest('drawer-history');
   try {
     const resp = await fetch(`/api/tasks/${encodeURIComponent(t.project)}/${encodeURIComponent(t.task_id)}/runs?limit=5`);
-    if (!resp.ok) throw new Error('Error ' + resp.status);
+    if (!resp.ok) throw new Error(i18n.t('common.requestFailed') + ' (HTTP ' + resp.status + ')');
     const data = await resp.json();
     if (!live() || S.drawerTask !== t || S.drawerTab !== 'history') return;
     const runs = (data.runs || []).slice(0, 5);
+    const links = _drawerMetaLinksHtml(t);
     if (!runs.length) {
-      body.innerHTML = `<div style="color:var(--muted);font-size:12px">${escHtml(i18n.t('drawer.noRuns'))}</div>`;
+      body.innerHTML = links + `<div data-style="color:var(--muted);font-size:12px">${escHtml(i18n.t('drawer.noRuns'))}</div>`;
       return;
     }
-    body.innerHTML = runs.map(r => {
+    body.innerHTML = links + runs.map(r => {
       const startedMs = r.started_at ? new Date(r.started_at).getTime() : null;
       const finishedMs = r.finished_at ? new Date(r.finished_at).getTime() : null;
       const elapsed = (startedMs && finishedMs) ? Math.round((finishedMs - startedMs) / 1000) : null;
-      return `<div class="tq-hist-row"><span style="color:var(--muted)">#${escHtml(String(r.run_id))}</span>${badge(r.status)}<span>${escHtml(elapsed != null ? dur(elapsed) : '—')}</span><span style="margin-left:auto;color:var(--muted)">${escHtml(fmt(r.started_at))}</span></div>`;
+      return `<div class="tq-hist-row"><span class="tq-muted">#${escHtml(String(r.run_id))}</span>${badge(r.status)}<span>${escHtml(elapsed != null ? dur(elapsed) : '—')}</span><span data-style="margin-left:auto;color:var(--muted)">${escHtml(fmt(r.started_at))}</span></div>`;
     }).join('');
   } catch (e) {
-    body.innerHTML = `<div style="color:#f87171;font-size:12px">${escHtml(String(e.message || e))}</div>`;
+    body.innerHTML = `<div data-style="color:#f87171;font-size:12px">${escHtml(String(e.message || e))}</div>`;
   }
 }
 const _WHY_RESOURCES = [['cpu_cores', 'CPU', 'cores'], ['ram_gib', 'RAM', 'GiB'], ['gpu_vram_gib', 'VRAM', 'GiB']];
@@ -451,6 +542,7 @@ export async function tqDrawerWhy() {
     const measured = _whyMeasuredCpuLine(info);
     if (measured) lines.push(measured);
     lines.push(..._whyRamHintLines(info.ram_hint, key));
+    /** @type {{ label: string, primary?: boolean, onClick?: () => (void | Promise<void>) }[]} */
     const actions = [{ label: i18n.t('btn.ok'), primary: true }];
     if (info.ram_hint) {
       actions.unshift({
@@ -472,7 +564,7 @@ export async function tqDrawerWhy() {
     }
     openModal({
       title: i18n.t('drawer.whyTitle') + ' ' + key,
-      body: `<div style="white-space:pre-line">${escHtml(lines.join('\n'))}</div>`,
+      body: `<div data-style="white-space:pre-line">${escHtml(lines.join('\n'))}</div>`,
       actions,
     });
   } catch (e) {
@@ -532,4 +624,22 @@ export function tqDrawerAction(kind) {
   else if (kind === 'kill') killTask(btn, t.project, t.task_id);
   else if (kind === 'hold') holdTask(btn, t.project, t.task_id);
   else if (kind === 'unhold') unholdTask(btn, t.project, t.task_id);
+}
+
+/** F-410: Tab / Shift+Tab stay inside the open drawer (it is a modal dialog). */
+export function _drawerTrapTab(ev) {
+  if (ev.key !== 'Tab' || !S.drawerTask) return;
+  const panel = document.getElementById('tq-drawer');
+  if (!panel || typeof panel.querySelectorAll !== 'function') return;
+  const items = Array.from(panel.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+    .filter(el => !(/** @type {HTMLElement} */ (el).hidden));
+  if (!items.length) return;
+  const first = /** @type {HTMLElement} */ (items[0]);
+  const last = /** @type {HTMLElement} */ (items[items.length - 1]);
+  const active = document.activeElement;
+  if (ev.shiftKey && (active === first || !panel.contains(active))) { ev.preventDefault(); last.focus(); }
+  else if (!ev.shiftKey && (active === last || !panel.contains(active))) { ev.preventDefault(); first.focus(); }
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('keydown', _drawerTrapTab);
 }

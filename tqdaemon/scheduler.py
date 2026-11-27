@@ -29,8 +29,7 @@ from tqdaemon._db_tasks import (
     count_online_workers,
     failed_attempt_counts_bulk,
     get_task,
-    set_task_error,
-    set_task_status,
+    set_task_block,
 )
 from tqdaemon.backoff import backoff_left_bulk as _backoff_left_bulk
 from tqdaemon.db import (
@@ -45,11 +44,12 @@ from tqdaemon.models import (
     STATUS_SUSPENDED,
     task_key,
 )
+from tqdaemon.project_limits import set_paths_from_projects as _spfp
 from tqdaemon.resources import (
     ResourceBudget,
     ram_used_gib,
 )
-from tqdaemon.rows import has_col
+from tqdaemon.rows import has_col, row_resources
 from tqdaemon.runner import ActiveRun
 
 RunKey = tuple[str, str]
@@ -67,8 +67,8 @@ _estimate_gen: tuple | int = -1  # last observed (MAX(run_id), MAX(finished_at))
 _estimate_lock = threading.Lock()
 
 
-from tqdaemon._time import _now, _ts  # noqa: E402
-from tqdaemon.filters import (  # noqa: E402,F401 - re-exported for existing callers
+from tqdaemon._time import _now, _ts
+from tqdaemon.filters import (  # noqa: F401 - re-exported for existing callers
     MASTER_NODE_ID,
     FilterContext,
     FilterResult,
@@ -133,18 +133,18 @@ def _note_block(
     if pending is not None:
         pending.append((project, task_id, code, reason))
         return
-    set_task_error(conn, project, task_id, code, block_reason=reason)
+    set_task_block(conn, project, task_id, code, reason)
 
 
 def _flush_pending_blocks(
     conn,
     pending: list[tuple[str, str, str, str]],
 ) -> None:
-    """Apply batched block_reason updates in one commit."""
+    """Apply batched block_reason updates in one commit (F-328: only to tasks that are still waiting)."""
     if not pending:
         return
     for project, task_id, code, reason in pending:
-        set_task_error(conn, project, task_id, code, block_reason=reason, commit=False)
+        set_task_block(conn, project, task_id, code, reason, commit=False)
     conn.commit()
 
 
@@ -341,12 +341,16 @@ _ollama_ps_inflight: set[tuple[str, bool]] = set()
 def _ollama_ps_refresh(
     key: tuple[str, bool], ps_url: str, allow_remote: bool, timeout: float
 ) -> list[dict[str, Any]] | None:
-    from tqdaemon.netutil import probe_get
+    # F-280: shared probe with ollama_unload.
+    from tqdaemon.ollama_unload import ollama_ps_models
 
     models: list[dict[str, Any]] | None
     try:
-        status, body = probe_get(ps_url, allow_remote=allow_remote, timeout=timeout)
-        models = list(json.loads(body).get("models") or []) if status < 400 else None
+        # ps_url may already be .../api/ps; ollama_ps_models appends /api/ps to a base.
+        base = ps_url
+        if base.rstrip("/").endswith("/api/ps"):
+            base = base.rstrip("/")[: -len("/api/ps")]
+        models = ollama_ps_models(base, allow_remote=allow_remote, timeout=timeout)
     except Exception:  # noqa: BLE001 - any probe failure means no model list
         models = None
     with _ollama_ps_lock:
@@ -616,7 +620,7 @@ def occupancy_from_running_rows(
         if r is not None and _row_get(r, "exclusive_project", False) and proj:
             if proj not in exclusive_projects:
                 exclusive_projects[proj] = f"{proj}/{_row_get(r, 'task_id', '')}"
-        res0 = _parse_resources(_row_get(r, "resources", "{}"))
+        res0 = row_resources(r) if hasattr(r, "keys") else _parse_resources(_row_get(r, "resources", "{}"))
         cpu0 = float(res0.get("cpu_cores", 1))
         ram0 = float(res0.get("ram_gib", 0.0))
         gpu0 = float(res0.get("gpu_vram_gib", 0.0))
@@ -699,7 +703,18 @@ def dep_status_from_conn(conn: sqlite3.Connection, project: str, task_id: str) -
     return str(row["status"])
 
 
-def _most_recent_first(conn: sqlite3.Connection, rows: list[Any]) -> list[Any]:
+def _latest_running_run_ids(conn: sqlite3.Connection) -> dict[tuple[str, str], int]:
+    return {
+        (r["project"], r["task_id"]): int(r["rid"] or 0)
+        for r in conn.execute(
+            "SELECT project, task_id, MAX(run_id) AS rid FROM runs WHERE status = 'running' GROUP BY project, task_id"
+        ).fetchall()
+    }
+
+
+def _most_recent_first(
+    conn: sqlite3.Connection, rows: list[Any], latest: dict[tuple[str, str], int] | None = None
+) -> list[Any]:
     """Order running task rows by their latest run_id, newest first.
 
     ``tasks`` rows have no ``run_id`` column (run ids live in ``runs``); the old inline
@@ -709,12 +724,10 @@ def _most_recent_first(conn: sqlite3.Connection, rows: list[Any]) -> list[Any]:
     """
     if not rows:
         return []
-    latest = {
-        (r["project"], r["task_id"]): int(r["rid"] or 0)
-        for r in conn.execute(
-            "SELECT project, task_id, MAX(run_id) AS rid FROM runs WHERE status = 'running' GROUP BY project, task_id"
-        ).fetchall()
-    }
+    if latest is None:
+        latest = _latest_running_run_ids(conn)
+    elif not latest:  # caller's memo: fill once, reuse for the next cap check
+        latest.update(_latest_running_run_ids(conn))
     return sorted(rows, key=lambda r: latest.get((r["project"], r["task_id"]), 0), reverse=True)
 
 
@@ -782,6 +795,8 @@ def _p6_reserve_top(
     _default_ram: float,
     _predict_runs: int,
     last_runs: dict | None = None,
+    exact_peaks: dict | None = None,
+    exact_checked: set | None = None,
 ) -> tuple:
     """P6 EASY backfill: pre-reserve headroom for the top blocked task.
 
@@ -798,7 +813,7 @@ def _p6_reserve_top(
         reservation_state.clear()
     if _top is not None:
         _top_key = (_top["project"], _top["task_id"])
-        _top_res = _parse_resources(_top["resources"])
+        _top_res = row_resources(_top)
         _top_est = estimate_task_resources(
             conn,
             _top["project"],
@@ -807,6 +822,8 @@ def _p6_reserve_top(
             default_ram_gib=_default_ram,
             predict_runs=_predict_runs,
             cache=_est_cache,
+            exact_peaks=exact_peaks,
+            exact_checked=exact_checked,
         )
         _top_gpu_admit = _warm_vram_admit_gib(
             _top_est["vram_gib"],
@@ -823,9 +840,8 @@ def _p6_reserve_top(
         else:
             _top_last = get_last_run_for_task(conn, *_top_key)
         _top_peak = float(_top_last["peak_ram_gib"] or 0.0) if _top_last else 0.0
-        _top_flap, _ = budget.antiflap_ram(
-            _top_est["ram_gib"], capped_last_peak(_top_peak, float(_top_res.get("ram_gib", 0.0) or 0.0))
-        )
+        # F-266: antiflap from capped own peak only — not uncapped sibling estimate.
+        _top_flap, _ = budget.antiflap_ram(capped_last_peak(_top_peak, float(_top_res.get("ram_gib", 0.0) or 0.0)))
         if _top_flap:
             if reservation_state.get("key") == _top_key:
                 reservation_state.clear()
@@ -945,11 +961,18 @@ def _enforce_excess_running(
 
     # Only local tasks are stopped here (remote workers manage themselves).
     local = [r for r in running_tasks_snapshot if (r["project"], r["task_id"]) in active_runs]
+    # The latest-run map is the same for every cap below: query it at most once per call
+    # (it was one GROUP BY over runs per over-cap project and per over-cap set).
+    _latest_memo: dict[tuple[str, str], int] = {}
+
+    def _recent(rows: list[Any]) -> list[Any]:
+        return _most_recent_first(conn, rows, _latest_memo)
+
     if max_tasks > 0 and n_running > max_tasks:
         _stop_excess(
             conn,
             home,
-            _most_recent_first(conn, local),
+            _recent(local),
             n_running - max_tasks,
             lambda p, t, left: f"max_running_tasks={max_tasks} enforced: stopping {p}/{t} (excess={left})",
             "excess-stop",
@@ -971,7 +994,7 @@ def _enforce_excess_running(
         running_after[pn] = count - _stop_excess(
             conn,
             home,
-            _most_recent_first(conn, [r for r in local if r["project"] == pn]),
+            _recent([r for r in local if r["project"] == pn]),
             count - pm,
             lambda p, t, left, pm=pm: f"project max_tasks={pm} enforced: stopping {p}/{t}",
             "proj-excess-stop",
@@ -988,7 +1011,7 @@ def _enforce_excess_running(
             _stop_excess(
                 conn,
                 home,
-                _most_recent_first(conn, [r for r in local if r["project"] in members]),
+                _recent([r for r in local if r["project"] in members]),
                 excess,
                 lambda p, t, left, sp=set_path: f"set {sp} max_tasks enforced: stopping {p}/{t}",
                 "set-excess-stop",
@@ -1015,13 +1038,32 @@ def _start_local_run(conn, home: Path, project, row, key, use_resume: bool, grac
     err = run.start(use_resume=use_resume)
     if not err:
         return run
-    if "already claimed" in err:
+    if "already claimed" in err or err.startswith("claim failed"):
         print(f"[queue] {_ts()} skip {task_key(*key)}: {err}", flush=True)
         return None
-    set_task_status(conn, row["project"], row["task_id"], STATUS_FAILED)
     code = tqerr.BLOCK_REQUIRES_PATHS if "missing required path" in err else tqerr.RUN_PREFLIGHT
-    set_task_error(conn, row["project"], row["task_id"], code, block_reason=err)
-    print(f"[queue] {_ts()} !! {task_key(*key)} preflight failed: {err} [{code}]", flush=True)
+    # F-324: guarded - only a task that is still waiting may be failed here. Between the admit scan and this
+    # point a remote worker may have claimed it, or the operator may have disabled it; the old unconditional
+    # write overwrote that. (A failure after the claim was already finalized by the runner.)
+    from tqdaemon._db_tasks import transition_task
+
+    moved = transition_task(
+        conn,
+        row["project"],
+        row["task_id"],
+        to=STATUS_FAILED,
+        from_=("queued", "stopped"),
+        last_error_code=code,
+        block_reason=err,
+    )
+    conn.commit()
+    if moved:
+        print(f"[queue] {_ts()} !! {task_key(*key)} preflight failed: {err} [{code}]", flush=True)
+    else:
+        print(
+            f"[queue] {_ts()} skip {task_key(*key)}: preflight failed ({err}) but the task is no longer waiting",
+            flush=True,
+        )
     return None
 
 
@@ -1095,10 +1137,19 @@ def _local_admit_queued(
             _mark_attempts_exhausted(conn, exhausted)
         except Exception:  # noqa: BLE001 - admission bookkeeping is best-effort
             _log.debug("marking attempts exhausted failed", exc_info=True)
+            _rollback_quietly(conn)  # F-400: never leave partial updates holding the write lock
         try:
             _flush_pending_blocks(conn, pending)
         except Exception:  # noqa: BLE001 - admission bookkeeping is best-effort
             _log.debug("flushing pending block reasons failed", exc_info=True)
+            _rollback_quietly(conn)
+
+
+def _rollback_quietly(conn) -> None:
+    try:
+        conn.rollback()
+    except sqlite3.Error:
+        pass
 
 
 def _mark_attempts_exhausted(conn, keys: list[tuple[str, str]]) -> None:
@@ -1110,7 +1161,8 @@ def _mark_attempts_exhausted(conn, keys: list[tuple[str, str]]) -> None:
 
     now = _now()
     for p, t in keys:
-        transition_task(conn, p, t, to="failed", from_="queued", finished=True, now=now)
+        # F-390: admission scans stopped too; a stopped task past max_attempts was never failed.
+        transition_task(conn, p, t, to="failed", from_=("queued", "stopped"), finished=True, now=now)
     conn.commit()
 
 
@@ -1265,6 +1317,8 @@ def _seed_budget_from_running(
     est_cache: dict,
     charge_measured_cpu: bool = False,
     leased_vram_gib: float = 0.0,
+    exact_peaks: dict | None = None,
+    exact_checked: set | None = None,
 ) -> None:
     """Reserve the unsettled footprint of our own running tasks in ``budget``.
 
@@ -1274,7 +1328,7 @@ def _seed_budget_from_running(
     declared_vram_total = float(leased_vram_gib)  # T-208: active GPU leases hold VRAM like declared tasks
     reserved_vram_total = 0.0
     for row in rows:
-        res_r = _parse_resources(row["resources"])
+        res_r = row_resources(row)
         key = (row["project"], row["task_id"])
         if key not in active_runs:
             continue
@@ -1297,6 +1351,8 @@ def _seed_budget_from_running(
             default_ram_gib=default_ram,
             predict_runs=predict_runs,
             cache=est_cache,
+            exact_peaks=exact_peaks,
+            exact_checked=exact_checked,
         )
         # Candidates are charged their *estimate* against max_ram_gib; charge running
         # tasks the same way, otherwise a task counts as its estimate on the admit tick
@@ -1361,7 +1417,475 @@ def _resettle_budget(budget: Any, live: float, *, admitted_ram: float) -> None:
     budget.ram_live = live
 
 
-def _local_admit_queued_body(  # noqa: C901 - D3 residual (prefetch folded; per-candidate loop still dense)
+def _pre_admit_gate(
+    key: RunKey,
+    *,
+    force: bool,
+    drain: Any,
+    admit_frozen: bool,
+    admit_frozen_reason: str,
+    host_cpu_blocked: bool,
+    host_cpu_reason: str,
+    scavenger_contended_by: str | None,
+) -> tuple[str, str] | None:
+    """Tick-wide gates checked before any per-task work.
+
+    Returns ``(code, reason)`` to skip the candidate (empty reason = skip without a block
+    note), or None to go on. force_run is the documented bypass (UI Force / `tq force`).
+    """
+    if force:
+        return None
+    if drain is not None and key != drain[0] and (drain[1] is None or drain[1] == key[0]):
+        code = tqerr.BLOCK_EXCLUSIVE if drain[1] is None else tqerr.BLOCK_EXCLUSIVE_PROJECT
+        return code, f"draining for exclusive task {task_key(*drain[0])}"
+    # Host CPU soft-gate and recovery cooldown hold ordinary tasks for the whole tick.
+    if admit_frozen:
+        return tqerr.BLOCK_RESOURCES, admit_frozen_reason
+    if host_cpu_blocked:
+        return tqerr.BLOCK_RESOURCES, host_cpu_reason
+    if scavenger_contended_by:
+        return tqerr.BLOCK_SCAVENGER, f"scavenger: capacity contended by {scavenger_contended_by}"
+    return None
+
+
+def _last_run_peak_gib(last_run: Any) -> float:
+    """F-275: last run's private/commit peak when recorded (less double-counting than RSS), else RSS peak."""
+    if not last_run:
+        return 0.0
+    try:
+        peak = float(last_run["peak_private_gib"] or 0.0)
+    except (KeyError, IndexError, TypeError):
+        peak = 0.0
+    if peak <= 0:
+        peak = float(last_run["peak_ram_gib"] or 0.0)
+    return peak
+
+
+def _maybe_unload_ollama(row: Any, key: RunKey, unload_url: str, *, allow_remote: bool) -> None:
+    """T-209 (opt-in): resident Ollama models may be what blocks this GPU task; ask them to unload."""
+    from tqdaemon.ollama_unload import candidate_uses_ollama, maybe_unload
+
+    if candidate_uses_ollama(row["requires_services"] if has_col(row, "requires_services") else None):
+        return
+    gone = maybe_unload(unload_url, allow_remote=allow_remote)
+    if gone:
+        print(
+            f"[queue] {_ts()} ollama unload: asked {', '.join(gone)} to unload (blocks {task_key(*key)} on VRAM)",
+            flush=True,
+        )
+
+
+def _note_gpu_lock(home: Path, row: Any, run: Any) -> None:
+    """F-241: host GPU lock file for local pytest / sibling processes (advisory; never fails admission)."""
+    try:
+        from tqdaemon.gpu_lock import acquire as _gpu_lock_acquire
+        from tqdaemon.resources import task_requires_gpu as _task_requires_gpu
+
+        if _task_requires_gpu(row["resources"]) and run.proc is not None:
+            _gpu_lock_acquire(
+                home,
+                project=row["project"],
+                task_id=row["task_id"],
+                run_id=int(run.run_id or 0),
+                pid=int(run.proc.pid),
+                started=float(run.started_at or 0.0) or None,
+            )
+    except Exception:  # noqa: BLE001 - lock file is advisory
+        _log.debug("gpu.lock acquire failed", exc_info=True)
+
+
+@dataclass
+class _AdmitPass:
+    """Everything one local admission pass computes before it walks the candidates
+    (budgets, caches, limits, P6 hold, config knobs). Built once per pass by
+    ``_local_admit_queued_body``; ``_admit_candidate`` reads it and mutates the shared
+    objects (budget, occ, caches) and ``_admitted_this_tick``."""
+
+    _admit_caches: Any
+    _admitted_this_tick: Any
+    _all_limits: Any
+    _attempt_counts: Any
+    _backoff_by_key: Any
+    _contended_by: Any
+    _default_ram: Any
+    _dep_lookup: Any
+    _drain: Any
+    _est_cache: Any
+    _exact_checked: Any
+    _exact_peaks: Any
+    _exhausted: Any
+    _frozen_cache: Any
+    _last_runs: Any
+    _max_per_tick: Any
+    _max_unknown: Any
+    _nb: Any
+    _p6_hold_key: Any
+    _p6_hold_ram: Any
+    _p6_hold_vram: Any
+    _paused_cache: Any
+    _predict_runs: Any
+    _proj_limits_cache: Any
+    _queued_by_proj: Any
+    _scav_keys: Any
+    _set_checker: Any
+    _settle_sec: Any
+    _settle_window: Any
+    _settled_unknown_footprint: Any
+    _shadow: Any
+    _svc_background: Any
+    _svc_cache: Any
+    _unload_url: Any
+    _vram_ps_models: Any
+    active_runs: Any
+    admit_frozen: Any
+    admit_frozen_reason: Any
+    budget: Any
+    cfg: Any
+    conn: Any
+    g_max_cpu: Any
+    g_max_ram: Any
+    graceful_stop: Any
+    home: Any
+    host_cpu_blocked: Any
+    host_cpu_reason: Any
+    local_node: Any
+    max_conc: Any
+    max_tasks: Any
+    occ: Any
+    online_workers: Any
+    projects: Any
+    queued: Any
+    reservation_state: Any
+    shutdown: Any
+    system_info: Any
+
+
+@dataclass
+class _Candidate:
+    """Per-candidate values computed before the filter / fit / start step."""
+
+    _est: Any
+    _svc_block: Any
+    _svc_code: Any
+    cpu: Any
+    exclusive: Any
+    exclusive_project: Any
+    force: Any
+    gpu: Any
+    key: Any
+    proj_key: Any
+    proj_name: Any
+    project: Any
+    ram: Any
+    res: Any
+    start_now: Any
+
+
+def _fit_and_start(p: _AdmitPass, row: Any, c: _Candidate) -> str:
+    """Anti-flap, resource fit, locks/concurrency and start for one candidate that passed the filters."""
+    last_run = p._last_runs.get(c.key)
+    if not c.force:
+        peak = _last_run_peak_gib(last_run)
+        # F-266: capped own peak only (sibling estimate must not inflate flap).
+        flap, flap_reason = p.budget.antiflap_ram(capped_last_peak(peak, float(c.res.get("ram_gib", 0.0) or 0.0)))
+        if flap:
+            p._nb(
+                row["project"],
+                row["task_id"],
+                tqerr.BLOCK_RESOURCES,
+                flap_reason,
+            )
+            return "continue"
+    # P6 hold was reserved for this specific task — credit it so block_reason
+    # does not show hold + est for the same footprint.  Only the exact held
+    # task receives the credit; all other tasks (same project or cross-project)
+    # see the hold as unavailable headroom.
+    _hold_credit_ram, _hold_credit_gpu = p6_hold_credit(c.key, p._p6_hold_key, p._p6_hold_ram, p._p6_hold_vram)
+    if c.start_now:
+        # Operator start: RAM/VRAM held for *other* waiting tasks (P6 top reservation,
+        # same-tick admissions not yet in live usage) does not count — only real usage does.
+        _hold_credit_ram = max(_hold_credit_ram, p.budget.ram_reserved - p.budget.ram_live)
+        _hold_credit_gpu = max(_hold_credit_gpu, p.budget.gpu_reserved - p.budget.gpu_live)
+    ok, fit_reason = p.budget.fits(
+        c.cpu,
+        c.gpu,
+        c.ram,
+        ram_hold_credit=_hold_credit_ram,
+        gpu_hold_credit=_hold_credit_gpu,
+    )
+    if not ok and p._p6_hold_key and c.key != p._p6_hold_key and fit_reason:
+        fit_reason = _p6_annotate_hold(fit_reason, p._p6_hold_key, p._p6_hold_ram, p._p6_hold_vram)
+    if not ok and p._shadow:
+        # Shadow mode: log the decision we *would* have made without acting
+        # on it, so a new gate can be validated against a live queue before
+        # it is allowed to block real work.
+        print(
+            f"[queue] {_ts()} SHADOW would-block {task_key(*c.key)}: {fit_reason} "
+            f"[est_ram={c.ram:.1f} est_vram={c.gpu:.1f} src={c._est['source']}]",
+            flush=True,
+        )
+        ok = True
+    if not ok and not c.force and c.gpu > 0 and p._unload_url and (fit_reason or "").startswith("GPU:"):
+        _maybe_unload_ollama(row, c.key, p._unload_url, allow_remote=bool(p.cfg.get("notify_allow_remote")))
+    if not ok and not c.force:
+        block_code, block_note = _resource_block(
+            fit_reason,
+            c.ram,
+            c.gpu,
+            c._est,
+            float(p.system_info.get("gpu_vram_total_gib") or 0),
+        )
+        p._nb(row["project"], row["task_id"], block_code, block_note)
+        return "continue"
+    if not ok and c.force:
+        print(
+            f"[queue] {_ts()} WARN force_run bypassing resource gate for {task_key(*c.key)}: {fit_reason}",
+            flush=True,
+        )
+
+    # Locks are enforced by filter_task (filter_mutex reads the live occ.running_locks set).
+    task_locks = set(c.res.get("locks") or [])
+
+    if p.max_conc > 0 and p.occ.n_running >= p.max_conc and not c.force:
+        p._nb(
+            row["project"],
+            row["task_id"],
+            tqerr.BLOCK_RESOURCES,
+            f"max_concurrent_tasks={p.max_conc} reached ({p.occ.n_running} running)",
+        )
+        return "continue"
+
+    # Resume after interrupt, cooperative suspend, or RAM stop.
+    use_resume = bool(last_run and last_run["status"] in (STATUS_INTERRUPTED, STATUS_SUSPENDED, STATUS_STOPPED))
+    run = _start_local_run(p.conn, p.home, c.project, row, c.key, use_resume, p.graceful_stop)
+    if run is None:
+        return "continue"
+
+    p.active_runs[c.key] = run
+    p.budget.reserve(c.cpu, c.gpu, c.ram)
+    _note_gpu_lock(p.home, row, run)
+    # F-083 / §6.9: clear sticky P6 hold once the held task (or any path) admits it.
+    if p.reservation_state.get("key") == c.key:
+        p.reservation_state.clear()
+    p.occ.note_admitted(
+        c.proj_name,
+        row["task_id"],
+        cpu=c.cpu,
+        ram=c.ram,
+        gpu=c.gpu,
+        locks=task_locks,
+        unknown=bool(c._est["unknown"]),
+        exclusive=c.exclusive,
+        exclusive_project=c.exclusive_project,
+    )
+    _record_admission(
+        p.conn, run, row, c.key, c.ram, c.gpu, c._est["source"], p.budget, resumed=use_resume, forced=c.force
+    )
+    if c.exclusive:
+        return "break"
+
+    # D5: stagger starts. Admitting every eligible task in one tick lets N
+    # tasks each size themselves against the same pre-start snapshot (F4).
+    p._admitted_this_tick += 1
+    if p._max_per_tick > 0 and p._admitted_this_tick >= p._max_per_tick:
+        return "break"
+    if p._settle_sec > 0:
+        # Opt-in extra soak: let the just-started task allocate, then
+        # re-seed the host reading before considering the next candidate.
+        time.sleep(p._settle_sec)
+        try:
+            _resettle_budget(p.budget, ram_used_gib(), admitted_ram=c.ram)
+        except RuntimeError:
+            return "break"
+    return "next"
+
+
+def _filter_fit_start(p: _AdmitPass, row: Any, c: _Candidate) -> str:
+    """Filter step (frozen/paused/limits/deps/locks/sets) for one candidate, then fit and start."""
+    _occ_snapshot = p.occ.snapshot()
+    _cfg_snapshot = {
+        "max_running_tasks": p.max_tasks,
+        "max_cpu_cores": p.g_max_cpu,
+        "max_ram_gib": p.g_max_ram,
+    }
+    ctx = build_filter_context(
+        _occ_snapshot,
+        _cfg_snapshot,
+        frozen=p._frozen_cache[c.proj_key],
+        paused=p._paused_cache[c.proj_key],
+        project_limits=p._proj_limits_cache[c.proj_key],
+        svc_block=c._svc_block,
+        svc_code=c._svc_code or "",
+        dep_status=p._dep_lookup,
+        online_workers=p.online_workers,
+        force=c.force,
+        skip_node_capacity=True,
+        running_locks=p.occ.running_locks,
+        min_reserved_others=reserved_slots_for_others(
+            p._all_limits,
+            p._queued_by_proj,
+            p.occ.n_running_by_proj,
+            c.proj_key,
+        ),
+        backoff_left_sec=p._backoff_by_key.get(c.key, 0.0),
+        set_block=(
+            p._set_checker.check(
+                c.proj_key,
+                _occ_snapshot["n_running_by_proj"],
+                _occ_snapshot["cpu_by_proj"],
+                _occ_snapshot["ram_by_proj"],
+                _occ_snapshot["gpu_by_proj"],
+                cpu=c.cpu,
+                ram=c.ram,
+                gpu=c.gpu,
+            )
+            if p._set_checker
+            else None
+        ),
+    )
+    fr = filter_task(row, p.local_node, ctx, cpu=c.cpu, ram=c.ram, gpu=c.gpu)
+    if not fr.ok:
+        if not fr.silent:
+            p._nb(row["project"], row["task_id"], fr.code or tqerr.BLOCK_RESOURCES, fr.reason)
+        return "continue"
+    return _fit_and_start(p, row, c)
+
+
+def _admit_candidate(p: _AdmitPass, row: Any) -> str:
+    """Gate and maybe start one queued candidate: ``"continue"`` (next candidate),
+    ``"break"`` (stop this pass) or ``"next"`` (fell through after an admission)."""
+    if p.shutdown:
+        return "break"
+    key: RunKey = (row["project"], row["task_id"])
+    project = p.projects.get(row["project"])
+    if project is None:
+        # Task belongs to a project no longer in the registry — leave queued.
+        return "continue"
+    force = _force_mode(row) == FORCE_RUN
+    start_now = _force_mode(row) == START_NOW
+    gate = _pre_admit_gate(
+        key,
+        force=force,
+        drain=p._drain,
+        admit_frozen=p.admit_frozen,
+        admit_frozen_reason=p.admit_frozen_reason,
+        host_cpu_blocked=p.host_cpu_blocked,
+        host_cpu_reason=p.host_cpu_reason,
+        scavenger_contended_by=p._contended_by[0] if key in p._scav_keys and p._contended_by else None,
+    )
+    if gate is not None:
+        if gate[1]:
+            p._nb(row["project"], row["task_id"], gate[0], gate[1])
+        return "continue"
+    proj_key = row["project"]
+    p._frozen_cache[proj_key], p._paused_cache[proj_key], p._proj_limits_cache[proj_key] = (
+        p._admit_caches.project_state(p.conn, proj_key)
+    )
+    # filter_freeze_pause runs before filter_services, so a frozen/paused
+    # project never needs its (possibly slow) service probes.
+    if has_col(row, "requires_services") and not p._frozen_cache[proj_key] and not p._paused_cache[proj_key]:
+        _svc_raw = row["requires_services"] or "[]"
+        if _svc_raw not in p._svc_cache:
+            p._svc_cache[_svc_raw] = check_services_cached(
+                _svc_raw,
+                allow_remote=bool(p.cfg.get("notify_allow_remote")),
+                system_info=p.system_info,
+                background=p._svc_background,
+            )
+        _svc_block, _svc_code = p._svc_cache[_svc_raw]
+    else:
+        _svc_block, _svc_code = None, ""
+
+    max_a = int(row["max_attempts"] or 0) if has_col(row, "max_attempts") else 0
+    _attempts = p._attempt_counts.get(key, 0) if max_a > 0 else 0
+    if max_a > 0 and _attempts >= max_a:
+        # F-030: mark failed so task doesn't stay stuck in queued forever
+        p._exhausted.append((row["project"], row["task_id"]))  # marked failed in one batch after the loop
+        p._nb(
+            row["project"],
+            row["task_id"],
+            tqerr.BLOCK_MAX_ATTEMPTS,
+            f"max_attempts={max_a} reached — marked failed",
+        )
+        return "continue"
+
+    res = row_resources(row)
+    cpu = _num(res.get("cpu_cores"), 1.0)
+    # D1: gate on the *estimate*, not the raw declaration. An undeclared
+    # ram_gib/gpu_vram_gib used to be accounted as zero, which silently
+    # disabled every resource gate for that task (F2).
+    _est = estimate_task_resources(
+        p.conn,
+        row["project"],
+        row["task_id"],
+        res,
+        default_ram_gib=p._default_ram,
+        predict_runs=p._predict_runs,
+        cache=p._est_cache,
+        exact_peaks=p._exact_peaks,
+        exact_checked=p._exact_checked,
+    )
+    gpu = _warm_vram_admit_gib(
+        _est["vram_gib"],
+        row_get(row, "requires_services"),
+        p._vram_ps_models,
+    )
+    ram = _est["ram_gib"]
+    exclusive = bool(row["exclusive"])
+    exclusive_project = bool(_row_get(row, "exclusive_project", False))
+    proj_name = row["project"]
+
+    # D5: cap concurrent tasks we know nothing about (no declaration, no
+    # history, no sibling). matrix: expands one YAML into N same-shaped
+    # zero-history tasks; without this they all start together.
+    #
+    # G5: once the first unknown task from this project settles (elapsed >=
+    # settle_window_sec), its measured footprint is stored in
+    # _settled_unknown_footprint. Use it as the estimate so the gate opens
+    # and siblings can start — we now have real data, not guesses.
+    if _est["unknown"] and p._max_unknown > 0 and p.occ.n_unknown_running >= p._max_unknown:
+        _fp = p._settled_unknown_footprint.get(proj_name)
+        if _fp is not None:
+            # Override estimate with settled sibling's measured footprint.
+            ram = max(ram, _fp[0])
+            gpu = max(gpu, _fp[1])
+            # Don't block — fall through to normal resource check below.
+        else:
+            p._nb(
+                proj_name,
+                row["task_id"],
+                tqerr.BLOCK_RESOURCES,
+                f"max_concurrent_unknown={p._max_unknown} reached — waiting for a "
+                f"task with no declared resources and no run history to settle "
+                f"(settle_window_sec={p._settle_window:.0f}s) so its footprint "
+                f"can be measured",
+            )
+            return "continue"
+
+    return _filter_fit_start(
+        p,
+        row,
+        _Candidate(
+            _est=_est,
+            _svc_block=_svc_block,
+            _svc_code=_svc_code,
+            cpu=cpu,
+            exclusive=exclusive,
+            exclusive_project=exclusive_project,
+            force=force,
+            gpu=gpu,
+            key=key,
+            proj_key=proj_key,
+            proj_name=proj_name,
+            project=project,
+            ram=ram,
+            res=res,
+            start_now=start_now,
+        ),
+    )
+
+
+def _local_admit_queued_body(
     conn: sqlite3.Connection,
     home: Path,
     projects: dict,
@@ -1397,6 +1921,20 @@ def _local_admit_queued_body(  # noqa: C901 - D3 residual (prefetch folded; per-
         statuses=("queued", "stopped"),
     )
     if not queued:
+        # F-371: a lowered global / project / set cap must still stop the excess even when
+        # nothing is waiting (the old early return skipped enforcement entirely).
+        if running_tasks_snapshot:
+            _occ0 = _OccupancyState.from_snapshot(_occ_raw)
+            _enforce_excess_running(
+                conn,
+                home,
+                active_runs,
+                running_tasks_snapshot,
+                int(cfg.get("max_running_tasks", 0)),
+                _occ0.n_running,
+                _occ0.n_running_by_proj,
+                set_paths=_spfp(projects),
+            )
         return
     if reservation_state is None:
         reservation_state = {}
@@ -1440,7 +1978,8 @@ def _local_admit_queued_body(  # noqa: C901 - D3 residual (prefetch folded; per-
     _max_unknown = int(cfg.get("max_concurrent_unknown", 1))
     _settle_window = float(cfg.get("settle_window_sec", 180))
     _max_per_tick = int(cfg.get("admit_max_per_tick", 1))
-    _settle_sec = float(cfg.get("admit_settle_sec", 0.0))
+    # F-270: settle sleeps on the scheduler thread; clamp so one tick cannot freeze for minutes.
+    _settle_sec = min(2.0, max(0.0, float(cfg.get("admit_settle_sec", 0.0))))
     _shadow = bool(int(cfg.get("admission_shadow_mode", 0)))
     _res_max_ticks = int(cfg.get("reservation_max_ticks", 60))
     _est_cache = _shared_estimate_cache(conn)
@@ -1472,6 +2011,16 @@ def _local_admit_queued_body(  # noqa: C901 - D3 residual (prefetch folded; per-
     _paused_cache = _admit_caches.paused
     _frozen_cache = _admit_caches.frozen
     _proj_limits_cache = _admit_caches.limits
+
+    # F-272: bulk exact-task peaks before seed / P6 / admit (timeline already does this).
+    from tqdaemon.estimate import prefetch_exact_peaks
+
+    _peak_keys = [(r["project"], r["task_id"]) for r in queued]
+    for _rk in active_runs:
+        if isinstance(_rk, tuple) and len(_rk) == 2:
+            _peak_keys.append((_rk[0], _rk[1]))
+    _exact_peaks, _exact_checked = prefetch_exact_peaks(conn, _peak_keys, predict_runs=_predict_runs)
+
     _seed_budget_from_running(
         conn,
         running_tasks_snapshot,
@@ -1485,6 +2034,8 @@ def _local_admit_queued_body(  # noqa: C901 - D3 residual (prefetch folded; per-
         est_cache=_est_cache,
         charge_measured_cpu=bool(int(cfg.get("cpu_charge_measured", 0) or 0)),
         leased_vram_gib=_leased_vram(conn),
+        exact_peaks=_exact_peaks,
+        exact_checked=_exact_checked,
     )
 
     max_conc = int(cfg.get("max_concurrent_tasks", 0))
@@ -1513,6 +2064,8 @@ def _local_admit_queued_body(  # noqa: C901 - D3 residual (prefetch folded; per-
         _default_ram,
         _predict_runs,
         last_runs=_last_runs,
+        exact_peaks=_exact_peaks,
+        exact_checked=_exact_checked,
     )
 
     _enforce_excess_running(
@@ -1567,315 +2120,65 @@ def _local_admit_queued_body(  # noqa: C901 - D3 residual (prefetch folded; per-
     _attempt_counts = failed_attempt_counts_bulk(conn, _attempt_keys, baselines=_attempt_bases)
     # F-247: prefetch retry backoff for the whole window (was 2 SQL round-trips per row).
     _backoff_by_key = _backoff_left_bulk(conn, queued)
+    p = _AdmitPass(
+        _admit_caches=_admit_caches,
+        _admitted_this_tick=_admitted_this_tick,
+        _all_limits=_all_limits,
+        _attempt_counts=_attempt_counts,
+        _backoff_by_key=_backoff_by_key,
+        _contended_by=_contended_by,
+        _default_ram=_default_ram,
+        _dep_lookup=_dep_lookup,
+        _drain=_drain,
+        _est_cache=_est_cache,
+        _exact_checked=_exact_checked,
+        _exact_peaks=_exact_peaks,
+        _exhausted=_exhausted,
+        _frozen_cache=_frozen_cache,
+        _last_runs=_last_runs,
+        _max_per_tick=_max_per_tick,
+        _max_unknown=_max_unknown,
+        _nb=_nb,
+        _p6_hold_key=_p6_hold_key,
+        _p6_hold_ram=_p6_hold_ram,
+        _p6_hold_vram=_p6_hold_vram,
+        _paused_cache=_paused_cache,
+        _predict_runs=_predict_runs,
+        _proj_limits_cache=_proj_limits_cache,
+        _queued_by_proj=_queued_by_proj,
+        _scav_keys=_scav_keys,
+        _set_checker=_set_checker,
+        _settle_sec=_settle_sec,
+        _settle_window=_settle_window,
+        _settled_unknown_footprint=_settled_unknown_footprint,
+        _shadow=_shadow,
+        _svc_background=_svc_background,
+        _svc_cache=_svc_cache,
+        _unload_url=_unload_url,
+        _vram_ps_models=_vram_ps_models,
+        active_runs=active_runs,
+        admit_frozen=admit_frozen,
+        admit_frozen_reason=admit_frozen_reason,
+        budget=budget,
+        cfg=cfg,
+        conn=conn,
+        g_max_cpu=g_max_cpu,
+        g_max_ram=g_max_ram,
+        graceful_stop=graceful_stop,
+        home=home,
+        host_cpu_blocked=host_cpu_blocked,
+        host_cpu_reason=host_cpu_reason,
+        local_node=local_node,
+        max_conc=max_conc,
+        max_tasks=max_tasks,
+        occ=occ,
+        online_workers=online_workers,
+        projects=projects,
+        queued=queued,
+        reservation_state=reservation_state,
+        shutdown=shutdown,
+        system_info=system_info,
+    )
     for row in queued:
-        if shutdown:
+        if _admit_candidate(p, row) == "break":
             break
-        key: RunKey = (row["project"], row["task_id"])
-        project = projects.get(row["project"])
-        if project is None:
-            # Task belongs to a project no longer in the registry — leave queued.
-            continue
-        force = _force_mode(row) == FORCE_RUN
-        start_now = _force_mode(row) == START_NOW
-        if _drain is not None and key != _drain[0] and not force and (_drain[1] is None or _drain[1] == row["project"]):
-            _nb(
-                row["project"],
-                row["task_id"],
-                tqerr.BLOCK_EXCLUSIVE if _drain[1] is None else tqerr.BLOCK_EXCLUSIVE_PROJECT,
-                f"draining for exclusive task {task_key(*_drain[0])}",
-            )
-            continue
-        # Host CPU soft-gate and recovery cooldown skip the whole admit loop
-        # in daemon.py for ordinary tasks. force_run is the documented bypass
-        # (UI Force / `tq force`) and must still reach start().
-        if admit_frozen and not force:
-            if admit_frozen_reason:
-                _nb(
-                    row["project"],
-                    row["task_id"],
-                    tqerr.BLOCK_RESOURCES,
-                    admit_frozen_reason,
-                )
-            continue
-        if host_cpu_blocked and not force:
-            if host_cpu_reason:
-                _nb(
-                    row["project"],
-                    row["task_id"],
-                    tqerr.BLOCK_RESOURCES,
-                    host_cpu_reason,
-                )
-            continue
-        if key in _scav_keys and _contended_by and not force:
-            _nb(
-                row["project"],
-                row["task_id"],
-                tqerr.BLOCK_SCAVENGER,
-                f"scavenger: capacity contended by {_contended_by[0]}",
-            )
-            continue
-        proj_key = row["project"]
-        _frozen_cache[proj_key], _paused_cache[proj_key], _proj_limits_cache[proj_key] = _admit_caches.project_state(
-            conn, proj_key
-        )
-        # filter_freeze_pause runs before filter_services, so a frozen/paused
-        # project never needs its (possibly slow) service probes.
-        if has_col(row, "requires_services") and not _frozen_cache[proj_key] and not _paused_cache[proj_key]:
-            _svc_raw = row["requires_services"] or "[]"
-            if _svc_raw not in _svc_cache:
-                _svc_cache[_svc_raw] = check_services_cached(
-                    _svc_raw,
-                    allow_remote=bool(cfg.get("notify_allow_remote")),
-                    system_info=system_info,
-                    background=_svc_background,
-                )
-            _svc_block, _svc_code = _svc_cache[_svc_raw]
-        else:
-            _svc_block, _svc_code = None, ""
-
-        max_a = int(row["max_attempts"] or 0) if has_col(row, "max_attempts") else 0
-        _attempts = _attempt_counts.get(key, 0) if max_a > 0 else 0
-        if max_a > 0 and _attempts >= max_a:
-            # F-030: mark failed so task doesn't stay stuck in queued forever
-            _exhausted.append((row["project"], row["task_id"]))  # marked failed in one batch after the loop
-            _nb(
-                row["project"],
-                row["task_id"],
-                tqerr.BLOCK_MAX_ATTEMPTS,
-                f"max_attempts={max_a} reached — marked failed",
-            )
-            continue
-
-        res = _parse_resources(row["resources"])
-        cpu = _num(res.get("cpu_cores"), 1.0)
-        # D1: gate on the *estimate*, not the raw declaration. An undeclared
-        # ram_gib/gpu_vram_gib used to be accounted as zero, which silently
-        # disabled every resource gate for that task (F2).
-        _est = estimate_task_resources(
-            conn,
-            row["project"],
-            row["task_id"],
-            res,
-            default_ram_gib=_default_ram,
-            predict_runs=_predict_runs,
-            cache=_est_cache,
-        )
-        gpu = _warm_vram_admit_gib(
-            _est["vram_gib"],
-            row_get(row, "requires_services"),
-            _vram_ps_models,
-        )
-        ram = _est["ram_gib"]
-        exclusive = bool(row["exclusive"])
-        exclusive_project = bool(_row_get(row, "exclusive_project", False))
-        proj_name = row["project"]
-
-        # D5: cap concurrent tasks we know nothing about (no declaration, no
-        # history, no sibling). matrix: expands one YAML into N same-shaped
-        # zero-history tasks; without this they all start together.
-        #
-        # G5: once the first unknown task from this project settles (elapsed >=
-        # settle_window_sec), its measured footprint is stored in
-        # _settled_unknown_footprint. Use it as the estimate so the gate opens
-        # and siblings can start — we now have real data, not guesses.
-        if _est["unknown"] and _max_unknown > 0 and occ.n_unknown_running >= _max_unknown:
-            _fp = _settled_unknown_footprint.get(proj_name)
-            if _fp is not None:
-                # Override estimate with settled sibling's measured footprint.
-                ram = max(ram, _fp[0])
-                gpu = max(gpu, _fp[1])
-                # Don't block — fall through to normal resource check below.
-            else:
-                _nb(
-                    proj_name,
-                    row["task_id"],
-                    tqerr.BLOCK_RESOURCES,
-                    f"max_concurrent_unknown={_max_unknown} reached — waiting for a "
-                    f"task with no declared resources and no run history to settle "
-                    f"(settle_window_sec={_settle_window:.0f}s) so its footprint "
-                    f"can be measured",
-                )
-                continue
-
-        _occ_snapshot = occ.snapshot()
-        _cfg_snapshot = {
-            "max_running_tasks": max_tasks,
-            "max_cpu_cores": g_max_cpu,
-            "max_ram_gib": g_max_ram,
-        }
-        ctx = build_filter_context(
-            _occ_snapshot,
-            _cfg_snapshot,
-            frozen=_frozen_cache[proj_key],
-            paused=_paused_cache[proj_key],
-            project_limits=_proj_limits_cache[proj_key],
-            svc_block=_svc_block,
-            svc_code=_svc_code or "",
-            dep_status=_dep_lookup,
-            online_workers=online_workers,
-            force=force,
-            skip_node_capacity=True,
-            running_locks=occ.running_locks,
-            min_reserved_others=reserved_slots_for_others(
-                _all_limits,
-                _queued_by_proj,
-                occ.n_running_by_proj,
-                proj_key,
-            ),
-            backoff_left_sec=_backoff_by_key.get(key, 0.0),
-            set_block=(
-                _set_checker.check(
-                    proj_key,
-                    _occ_snapshot["n_running_by_proj"],
-                    _occ_snapshot["cpu_by_proj"],
-                    _occ_snapshot["ram_by_proj"],
-                    _occ_snapshot["gpu_by_proj"],
-                    cpu=cpu,
-                    ram=ram,
-                    gpu=gpu,
-                )
-                if _set_checker
-                else None
-            ),
-        )
-        fr = filter_task(row, local_node, ctx, cpu=cpu, ram=ram, gpu=gpu)
-        if not fr.ok:
-            if not fr.silent:
-                _nb(row["project"], row["task_id"], fr.code or tqerr.BLOCK_RESOURCES, fr.reason)
-            continue
-        last_run = _last_runs.get(key)
-        if not force:
-            peak = float(last_run["peak_ram_gib"] or 0.0) if last_run else 0.0
-            flap, flap_reason = budget.antiflap_ram(ram, capped_last_peak(peak, float(res.get("ram_gib", 0.0) or 0.0)))
-            if flap:
-                _nb(
-                    row["project"],
-                    row["task_id"],
-                    tqerr.BLOCK_RESOURCES,
-                    flap_reason,
-                )
-                continue
-        # P6 hold was reserved for this specific task — credit it so block_reason
-        # does not show hold + est for the same footprint.  Only the exact held
-        # task receives the credit; all other tasks (same project or cross-project)
-        # see the hold as unavailable headroom.
-        _hold_credit_ram, _hold_credit_gpu = p6_hold_credit(key, _p6_hold_key, _p6_hold_ram, _p6_hold_vram)
-        if start_now:
-            # Operator start: RAM/VRAM held for *other* waiting tasks (P6 top reservation,
-            # same-tick admissions not yet in live usage) does not count — only real usage does.
-            _hold_credit_ram = max(_hold_credit_ram, budget.ram_reserved - budget.ram_live)
-            _hold_credit_gpu = max(_hold_credit_gpu, budget.gpu_reserved - budget.gpu_live)
-        ok, fit_reason = budget.fits(
-            cpu,
-            gpu,
-            ram,
-            ram_hold_credit=_hold_credit_ram,
-            gpu_hold_credit=_hold_credit_gpu,
-        )
-        if not ok and _p6_hold_key and key != _p6_hold_key and fit_reason:
-            fit_reason = _p6_annotate_hold(fit_reason, _p6_hold_key, _p6_hold_ram, _p6_hold_vram)
-        if not ok and _shadow:
-            # Shadow mode: log the decision we *would* have made without acting
-            # on it, so a new gate can be validated against a live queue before
-            # it is allowed to block real work.
-            print(
-                f"[queue] {_ts()} SHADOW would-block {task_key(*key)}: {fit_reason} "
-                f"[est_ram={ram:.1f} est_vram={gpu:.1f} src={_est['source']}]",
-                flush=True,
-            )
-            ok = True
-        if not ok and not force and gpu > 0 and _unload_url and (fit_reason or "").startswith("GPU:"):
-            # T-209 (opt-in): resident Ollama models may be what blocks this GPU task; ask them to unload.
-            from tqdaemon.ollama_unload import candidate_uses_ollama, maybe_unload
-
-            if not candidate_uses_ollama(row["requires_services"] if has_col(row, "requires_services") else None):
-                _gone = maybe_unload(_unload_url, allow_remote=bool(cfg.get("notify_allow_remote")))
-                if _gone:
-                    print(
-                        f"[queue] {_ts()} ollama unload: asked {', '.join(_gone)} to unload "
-                        f"(blocks {task_key(*key)} on VRAM)",
-                        flush=True,
-                    )
-        if not ok and not force:
-            block_code, block_note = _resource_block(
-                fit_reason,
-                ram,
-                gpu,
-                _est,
-                float(system_info.get("gpu_vram_total_gib") or 0),
-            )
-            _nb(row["project"], row["task_id"], block_code, block_note)
-            continue
-        if not ok and force:
-            print(
-                f"[queue] {_ts()} WARN force_run bypassing resource gate for {task_key(*key)}: {fit_reason}",
-                flush=True,
-            )
-
-        # Locks are enforced by filter_task (filter_mutex reads the live occ.running_locks set).
-        task_locks = set(res.get("locks") or [])
-
-        if max_conc > 0 and occ.n_running >= max_conc and not force:
-            _nb(
-                row["project"],
-                row["task_id"],
-                tqerr.BLOCK_RESOURCES,
-                f"max_concurrent_tasks={max_conc} reached ({occ.n_running} running)",
-            )
-            continue
-
-        # Resume after interrupt, cooperative suspend, or RAM stop.
-        use_resume = bool(last_run and last_run["status"] in (STATUS_INTERRUPTED, STATUS_SUSPENDED, STATUS_STOPPED))
-        run = _start_local_run(conn, home, project, row, key, use_resume, graceful_stop)
-        if run is None:
-            continue
-
-        active_runs[key] = run
-        budget.reserve(cpu, gpu, ram)
-        # F-241: host GPU lock file for local pytest / sibling processes.
-        try:
-            from tqdaemon.gpu_lock import acquire as _gpu_lock_acquire
-            from tqdaemon.resources import task_requires_gpu as _task_requires_gpu
-
-            if _task_requires_gpu(row["resources"]) and run.proc is not None:
-                _gpu_lock_acquire(
-                    home,
-                    project=row["project"],
-                    task_id=row["task_id"],
-                    run_id=int(run.run_id or 0),
-                    pid=int(run.proc.pid),
-                    started=float(run.started_at or 0.0) or None,
-                )
-        except Exception:  # noqa: BLE001 - lock file is advisory
-            _log.debug("gpu.lock acquire failed", exc_info=True)
-        # F-083 / §6.9: clear sticky P6 hold once the held task (or any path) admits it.
-        if reservation_state.get("key") == key:
-            reservation_state.clear()
-        occ.note_admitted(
-            proj_name,
-            row["task_id"],
-            cpu=cpu,
-            ram=ram,
-            gpu=gpu,
-            locks=task_locks,
-            unknown=bool(_est["unknown"]),
-            exclusive=exclusive,
-            exclusive_project=exclusive_project,
-        )
-        _record_admission(conn, run, row, key, ram, gpu, _est["source"], budget, resumed=use_resume, forced=force)
-        if exclusive:
-            break
-
-        # D5: stagger starts. Admitting every eligible task in one tick lets N
-        # tasks each size themselves against the same pre-start snapshot (F4).
-        _admitted_this_tick += 1
-        if _max_per_tick > 0 and _admitted_this_tick >= _max_per_tick:
-            break
-        if _settle_sec > 0:
-            # Opt-in extra soak: let the just-started task allocate, then
-            # re-seed the host reading before considering the next candidate.
-            time.sleep(_settle_sec)
-            try:
-                _resettle_budget(budget, ram_used_gib(), admitted_ram=ram)
-            except RuntimeError:
-                break

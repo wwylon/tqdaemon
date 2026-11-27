@@ -72,6 +72,27 @@ def test_clock_jump_stops_and_clears(monkeypatch):
     assert run.stopped and runs == {} and calls[0]["reason"] == "clock-jump"
 
 
+def test_clock_jump_stops_in_background_even_when_one_stop_raises(monkeypatch):
+    """F-326: no run may block the tick for grace+30 s; a failing stop must not stop the others or the requeue."""
+    monkeypatch.setattr(daemon, "get_config", lambda conn: {"graceful_stop_sec": 3})
+    calls = []
+    monkeypatch.setattr(daemon, "requeue_orphaned_running", lambda conn, **kw: calls.append(kw))
+    modes = []
+
+    class Run:
+        def __init__(self, boom):
+            self.boom = boom
+
+        def stop(self, *, background=False):
+            modes.append(background)
+            if self.boom:
+                raise RuntimeError("cannot stop")
+
+    runs = {("p", "a"): Run(True), ("p", "b"): Run(False)}
+    daemon._handle_clock_jump(object(), runs, gap=100.0, jump_thr=60.0)
+    assert modes == [True, True] and runs == {} and len(calls) == 1
+
+
 class PressureRun:
     def __init__(self, ram=0.0, vram=0.0):
         self.current_ram_gib = ram
@@ -128,7 +149,7 @@ class HbRun:
         self.stopped = False
         self.db_updates = 0
 
-    def update_db_progress(self, conn):
+    def update_db_progress(self, conn, children_map=None):
         self.db_updates += 1
 
     def refresh_active_cpu(self):

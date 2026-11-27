@@ -10,7 +10,9 @@ from tqdaemon.db import open_db
 
 
 def test_routes_pause_resume_remove_and_remove_project(tmp_path: Path) -> None:
-    H, db, _ = make_handler_env(tmp_path)
+    from tqdaemon.config import Project
+
+    H, db, _ = make_handler_env(tmp_path, projects={"p": Project(name="p", root=tmp_path, queue_dir=tmp_path / "q")})
     seed_queued_task(db, project="p", task_id="a", dispatch="local")
     seed_queued_task(db, project="p", task_id="b", dispatch="local")
     assert http_request(H, "POST", "/api/project/pause/p")[1] == {"ok": True}

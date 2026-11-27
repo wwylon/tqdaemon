@@ -1,7 +1,8 @@
 // @ts-check
 // Status badge, wait/error labels, resource tags, copy-name button and sort-header marks (small HTML helpers).
-// Uses app.js globals at call time (i18n, tqAct, TQ_THIS).
+// Helpers are imported; i18n is the page's classic script.
 import { escHtml } from './format.js';
+import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
 
 export function badge(status, lastErrorCode, blockReason) {
   if (status === 'completed' && lastErrorCode === 'tq.run.negative') {
@@ -95,7 +96,9 @@ export function waitReasonHtml(t) {
   const tip = [code, reason].filter(Boolean).join(' — ');
   const kind = _waitKind(code, reason);
   const kindCls = kind === 'ok' ? 'wait-ok' : (kind === 'bad' ? 'wait-bad' : 'wait-attn');
-  return `<div class="wait-reason ${kindCls}" title="${escHtml(tip)}">${escHtml(text)}</div>`;
+  // Queued rows: hover asks the scheduler for the live "why" (components/whyhover.js).
+  const why = t.status === 'queued' && t.project && t.task_id ? ` data-why="${escHtml(t.project + '/' + t.task_id)}"` : '';
+  return `<div class="wait-reason ${kindCls}" title="${escHtml(tip)}"${why}>${escHtml(text)}</div>`;
 }
 export function res(resources, peakRam = null, peakVram = null) {
   const parts = [];
@@ -110,7 +113,7 @@ export function res(resources, peakRam = null, peakVram = null) {
     const peaks = [];
     if (peakRam !== null) peaks.push(i18n.t('res.ramG', { n: peakRam.toFixed(1) }));
     if (peakVram) peaks.push(i18n.t('res.vramG', { n: peakVram.toFixed(1) }));
-    resHtml += `<div style="font-size:10px;color:var(--muted);margin-top:2px;">${escHtml(i18n.t('res.peak', { list: peaks.join(' / ') }))}</div>`;
+    resHtml += `<div data-style="font-size:10px;color:var(--muted);margin-top:2px;">${escHtml(i18n.t('res.peak', { list: peaks.join(' / ') }))}</div>`;
   }
   return resHtml || '—';
 }

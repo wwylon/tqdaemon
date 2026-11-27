@@ -13,7 +13,6 @@ import hmac
 import json
 import secrets
 import time
-from typing import Any
 
 _BROKER_SECRET = secrets.token_bytes(32)
 
@@ -83,25 +82,3 @@ def verify_service_token(
             return True, ""
 
     return False, f"not in allowlist: {request_line}"
-
-
-def build_service_env(
-    run_id: int,
-    master_url: str,
-    services: list[dict[str, Any]],
-) -> dict[str, str]:
-    """Build TQ_SERVICE_* env vars for the worker."""
-    env: dict[str, str] = {}
-    for svc in services:
-        name = str(svc.get("name") or "").upper().replace("-", "_")
-        if not name:
-            continue
-        allow = svc.get("allow") or []
-        ttl = int(svc.get("token_ttl_sec") or 3600)
-
-        token = mint_service_token(run_id, svc.get("name", ""), allow, ttl)
-        svc_url = f"{master_url.rstrip('/')}/api/service/{svc.get('name', '')}"
-
-        env[f"TQ_SERVICE_{name}_URL"] = svc_url
-        env[f"TQ_SERVICE_{name}_TOKEN"] = token
-    return env

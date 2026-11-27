@@ -41,6 +41,8 @@ console.log('RESULT:' + JSON.stringify(r));
         "tag": None,
         "doc": None,
         "section": None,
+        "sort": None,
+        "hide": None,
         "projects": None,
         "set": None,
     }
@@ -57,6 +59,8 @@ console.log('RESULT:' + JSON.stringify(r));
         "tag": "t1",
         "doc": "d",
         "section": "s",
+        "sort": None,
+        "hide": None,
         "projects": None,
         "set": None,
     }

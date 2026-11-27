@@ -23,7 +23,7 @@ def _capture_stops(monkeypatch):
     import tqdaemon.db as db
 
     monkeypatch.setattr(db, "request_stop_with_control", lambda c, h, p, t: stops.append((p, t)))
-    monkeypatch.setattr(scheduler, "_most_recent_first", lambda conn, rows: list(reversed(rows)))
+    monkeypatch.setattr(scheduler, "_most_recent_first", lambda conn, rows, *_memo: list(reversed(rows)))
     _patch_limits(monkeypatch)
     return stops
 
@@ -59,7 +59,7 @@ def test_stop_failure_is_swallowed(monkeypatch, capsys):
         raise RuntimeError("x")
 
     monkeypatch.setattr(db, "request_stop_with_control", boom)
-    monkeypatch.setattr(scheduler, "_most_recent_first", lambda conn, rows: list(rows))
+    monkeypatch.setattr(scheduler, "_most_recent_first", lambda conn, rows, *_memo: list(rows))
     _patch_limits(monkeypatch)
     scheduler._enforce_excess_running(
         None, None, {("a", "1"): 1, ("a", "2"): 1}, _rows(("a", "1"), ("a", "2")), 1, 2, {}

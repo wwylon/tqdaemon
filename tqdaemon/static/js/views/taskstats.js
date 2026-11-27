@@ -1,20 +1,18 @@
 // @ts-check
 // Task stats table (Tasks tab): fetch, client-side search with debounce, and render. Rows live in S.taskStatsRows.
-// Uses app.js globals at call time (tqProjectQuery, _fetchJson, tqAct, i18n).
+// Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { projStyle } from '../util/projcolor.js';
+import { debounceSearch } from '../util/search.js';
+import { act as tqAct } from '../core/actions.js';
+import { tqProjectQuery } from '../core/loader.js';
+import { dur, escHtml, fmt } from '../util/format.js';
+import { fetchJson as _fetchJson } from '../core/api.js';
 
 
 export function onTasksSearchInput() {
   _syncTasksSearchClear();
-  const inp = document.getElementById('tasks-search');
-  if (inp) inp.classList.add('tq-searching');
-  if (S.tasksSearchDebounce) clearTimeout(S.tasksSearchDebounce);
-  S.tasksSearchDebounce = setTimeout(() => {
-    S.tasksSearchDebounce = null;
-    if (inp) inp.classList.remove('tq-searching');
-    _renderTaskStatsTable();
-  }, 250);
+  debounceSearch('tasks-search', 'tasksSearchDebounce', 250, () => _renderTaskStatsTable());
 }
 export function _syncTasksSearchClear() {
   const inp = /** @type {HTMLInputElement | null} */ (document.getElementById('tasks-search'));
@@ -51,7 +49,7 @@ export function _renderTaskStatsTable() {
   if (filterEl) filterEl.hidden = !emptyFilter;
   if (wrap) wrap.style.display = (emptyAll || emptyFilter) ? 'none' : '';
   tb.innerHTML = rows.map(r => `<tr>
-    <td><span class="proj-tag" style="${projStyle(r.project)}">${escHtml(r.project)}</span></td>
+    <td><span class="proj-tag" data-style="${projStyle(r.project)}">${escHtml(r.project)}</span></td>
     <td class="task-id-mono">${escHtml(r.task_id)}</td>
     <td>${escHtml(fmt(r.last_finish))}</td>
     <td>${escHtml(dur(r.mean_sec))}</td>

@@ -100,3 +100,67 @@ def probe_get(url: str, *, allow_remote: bool, timeout: float) -> tuple[int, byt
             return int(getattr(resp, "status", 200) or 200), resp.read()
     except urllib.error.HTTPError as exc:
         return int(exc.code), b""
+
+
+def free_port(start: int = 8700, end: int = 8799) -> int:
+    """First TCP port in ``start..end`` that nothing is bound to (checked exclusively, like the daemon binds).
+
+    House projects use ``devkit/tools/ports.py free`` instead, which also respects the registry.
+    """
+    import os
+    import socket
+
+    for port in range(start, end + 1):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            s.bind(("127.0.0.1", port))
+            return port
+        except OSError:
+            continue
+        finally:
+            s.close()
+    raise RuntimeError(f"no free TCP port in {start}-{end}")
+
+
+def exposure_note(bind_host: str, auth_on: bool) -> str | None:
+    """F-299: one line for doctor and the startup log when the daemon is reachable beyond this machine."""
+    if is_loopback_host(bind_host):
+        return None
+    base = (
+        f"bind_host={bind_host} makes the daemon reachable from the network: the web UI shell and docs are open, "
+        "/api needs the auth_token. Use 127.0.0.1 unless remote workers or clients need access"
+    )
+    if not auth_on:
+        return base + " - and auth_token is EMPTY, so the whole API is open (set one now)."
+    return base + " (`tq config set bind_host=127.0.0.1`, then `tq restart`)."
+
+
+def foreign_listeners(port: int, *, exclude_pid: int | None = None) -> list[tuple[int, str]]:
+    """Other processes listening on ``port`` as ``[(pid, short command line)]``.
+
+    On Windows two processes can listen on one port (SO_REUSEADDR), and the OS then splits connections between them,
+    which looks like an intermittently dead or 404-ing daemon. Best effort: returns ``[]`` when psutil cannot tell.
+    """
+    import os
+
+    try:
+        import psutil
+    except ImportError:
+        return []
+    mine = {os.getpid(), exclude_pid or -1}
+    found: dict[int, str] = {}
+    try:
+        for c in psutil.net_connections(kind="tcp"):
+            if c.status != psutil.CONN_LISTEN or not c.laddr or c.laddr.port != int(port) or not c.pid:
+                continue
+            if c.pid in mine or c.pid in found:
+                continue
+            try:
+                found[c.pid] = " ".join(psutil.Process(c.pid).cmdline())[:120]
+            except (psutil.Error, OSError):
+                found[c.pid] = "?"
+    except (psutil.Error, OSError):
+        return []
+    return sorted(found.items())

@@ -16,19 +16,25 @@ the ``mcp`` / ``ui`` channels read) and pushes it to the push channels.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
+import functools
 import hashlib
 import hmac
 import json
 import logging
 import os
 import re
-import subprocess  # noqa: S404 - operator-defined `command` channels only
+import sqlite3
+import subprocess
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from tqdaemon.jsonutil import parse_json_obj
 
 log = logging.getLogger("tqdaemon.messages")
 
@@ -56,6 +62,7 @@ KINDS: dict[str, KindInfo] = {
     "task.stopped": KindInfo("task", "warn", "Task stopped by tqdaemon"),
     "task.frozen": KindInfo("task", "warn", "Task frozen"),
     "task.blocked_long": KindInfo("task", "info", "Task blocked for a long time"),
+    "task.hung": KindInfo("task", "warn", "Task hung on a worker"),
     "task.started": KindInfo("task", "info", "Task started"),
     "hint.ram_outlier": KindInfo("advice", "warn", "RAM hint looks like an outlier"),
     "hint.ram_declared_off": KindInfo("advice", "warn", "Declared RAM differs a lot from measured peaks"),
@@ -73,6 +80,7 @@ KINDS: dict[str, KindInfo] = {
     "platform.contract_change": KindInfo("platform", "action", "tqdaemon contract change"),
     "platform.drain": KindInfo("platform", "info", "Daemon is draining"),
     "platform.shutdown": KindInfo("platform", "info", "Daemon is shutting down"),
+    "platform.port_conflict": KindInfo("platform", "action", "Another program shares the tq daemon's port"),
     "platform.test": KindInfo("platform", "info", "Test message (tq messages test)"),
     "run.anomaly": KindInfo("run", "warn", "Unusual run"),
     "run.progress_stalled": KindInfo("run", "warn", "Run progress stalled"),
@@ -147,14 +155,15 @@ def _parse_subs(raw: Any, source: str, warnings: list[str]) -> list[Sub]:
 
 # --------------------------------------------------------------------------------------- config layers
 
-_YAML_CACHE: dict[str, tuple[float, Any]] = {}
+_YAML_CACHE: dict[str, tuple[tuple[int, int], Any]] = {}
 
 
 def _load_yaml(path: Path) -> Any:
     import yaml
 
     try:
-        mtime = path.stat().st_mtime
+        st = path.stat()
+        mtime = (st.st_mtime_ns, st.st_size)  # F-334: a float mtime misses two writes inside the FS timestamp tick
     except OSError:
         return {}
     key = str(path)
@@ -163,8 +172,13 @@ def _load_yaml(path: Path) -> Any:
         return hit[1]
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
-        data = {}
+    except (OSError, yaml.YAMLError) as exc:
+        # F-399: a typo used to be cached as {} - every subscription and operator channel silently vanished.
+        # Keep the last good parse and say why (once per file version).
+        data = hit[1] if hit else {}
+        log.warning(
+            "%s could not be parsed (%s); %s", path.name, exc, "keeping the last good version" if hit else "ignored"
+        )
     _YAML_CACHE[key] = (mtime, data)
     return data
 
@@ -408,7 +422,9 @@ def resolve(
 
 
 def _now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """F-336: same ISO format as every other table (``+00:00``, microseconds): string comparisons across
+    tables (runs.finished_at vs messages.ts) are only right when the formats match."""
+    return datetime.now(UTC).isoformat()
 
 
 def _slug(text: str, limit: int = 48) -> str:
@@ -416,7 +432,7 @@ def _slug(text: str, limit: int = 48) -> str:
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
-    d = {k: row[k] for k in row.keys()}  # noqa: SIM118 - sqlite3.Row has no dict protocol
+    d = {k: row[k] for k in row.keys()}
     for key in ("refs", "channels", "deliveries", "data"):
         try:
             d[key] = json.loads(d.get(key) or "null")
@@ -437,25 +453,90 @@ def list_messages(
     limit: int = 100,
     newest: bool = False,
 ) -> list[dict[str, Any]]:
-    """Newest-last messages with ``id > since_id`` (the cursor the ``mcp`` channel uses)."""
-    sql = "SELECT * FROM messages WHERE id > ?"
-    args: list[Any] = [int(since_id or 0)]
+    """Newest-last messages with ``id > since_id`` (the cursor the ``mcp`` channel uses).
+
+    ``kinds`` is a mask (groups, kinds, globs, negation). F-332: it is applied while paging, so ``limit`` counts
+    MATCHING messages; filtering after the LIMIT returned empty pages even when matches existed further back,
+    and made the MCP drain cursor skip them.
+    """
+    want = max(1, min(int(limit), 500))
+    where = " WHERE 1 = 1"
+    base: list[Any] = []
     if project:
-        sql += " AND project = ?"
-        args.append(project)
+        where += " AND project = ?"
+        base.append(project)
     if channel:
-        sql += " AND channels LIKE ?"
-        args.append(f'%"{channel}"%')
+        esc = channel.replace("!", "!!").replace("%", "!%").replace("_", "!_")  # F-332: literal match, `!` escapes
+        where += " AND channels LIKE ? ESCAPE '!'"
+        base.append(f'%"{esc}"%')
     if not include_acked:
-        sql += " AND acked_at IS NULL"
-    sql += " ORDER BY id DESC LIMIT ?" if newest else " ORDER BY id ASC LIMIT ?"
-    args.append(max(1, min(int(limit), 500)))
-    rows = [_row_to_dict(r) for r in conn.execute(sql, args).fetchall()]
+        where += " AND acked_at IS NULL"
+    out: list[dict[str, Any]] = []
+    cursor = 0 if newest else int(since_id or 0)
+    chunk = want if not kinds else 500
+    while len(out) < want:
+        if newest:
+            sql = f"SELECT * FROM messages{where} AND id > ?"  # noqa: S608 - fixed fragments, values bound
+            args = [*base, int(since_id or 0)]
+            if cursor:
+                sql += " AND id < ?"
+                args.append(cursor)
+            sql += " ORDER BY id DESC LIMIT ?"
+        else:
+            sql = f"SELECT * FROM messages{where} AND id > ? ORDER BY id ASC LIMIT ?"  # noqa: S608
+            args = [*base, cursor]
+        args.append(chunk)
+        batch = [_row_to_dict(r) for r in conn.execute(sql, args).fetchall()]
+        if not batch:
+            break
+        for r in batch:
+            if not kinds or mask_matches(kinds, r["kind"], r["severity"]):
+                out.append(r)
+                if len(out) >= want:
+                    break
+        cursor = batch[-1]["id"]
+        if len(batch) < chunk:
+            break
     if newest:
-        rows.reverse()
-    if kinds:
-        rows = [r for r in rows if mask_matches(kinds, r["kind"], r["severity"])]
-    return rows
+        out.reverse()
+    return out
+
+
+def prune_messages(conn: Any, *, per_project: int = 500) -> int:
+    """F-333: keep each project's newest ``per_project`` messages, plus every unacknowledged ``action`` message.
+
+    This ran on every insert with a GLOBAL id cutoff, so one chatty project pushed other projects' open `action`
+    messages out of the table. Run it from the hourly maintenance instead.
+    """
+    cur = conn.execute(
+        "DELETE FROM messages WHERE id IN ("
+        " SELECT id FROM (SELECT id, severity, acked_at,"
+        "  ROW_NUMBER() OVER (PARTITION BY project ORDER BY id DESC) AS rn FROM messages)"
+        " WHERE rn > ? AND NOT (severity = 'action' AND acked_at IS NULL))",
+        (int(per_project),),
+    )
+    conn.commit()
+    return cur.rowcount or 0
+
+
+def count_open(conn: Any) -> int:
+    """Unacknowledged messages that need a look (severity above info): the Messages tab badge (0 when unavailable)."""
+    try:
+        return int(
+            conn.execute("SELECT COUNT(*) FROM messages WHERE acked_at IS NULL AND severity != 'info'").fetchone()[0]
+        )
+    except sqlite3.Error:
+        return 0
+
+
+def ack_all(conn: Any, project: str | None = None) -> int:
+    """Acknowledge every open message (of ``project`` when given). Returns how many were closed."""
+    if project:
+        cur = conn.execute("UPDATE messages SET acked_at = ? WHERE acked_at IS NULL AND project = ?", (_now(), project))
+    else:
+        cur = conn.execute("UPDATE messages SET acked_at = ? WHERE acked_at IS NULL", (_now(),))
+    conn.commit()
+    return int(cur.rowcount or 0)
 
 
 def ack_message(conn: Any, message_id: int) -> bool:
@@ -475,18 +556,21 @@ def drain_messages(
 
     deadline = time.monotonic() + min(max(float(wait_sec or 0), 0.0), 100.0)
     path = cfgmod.db_path(Path(home))
-    while True:
-        items: list[dict[str, Any]] = []
-        if path.is_file():
-            conn = open_ro(path, timeout=2.0)
-            try:
+    conn = None  # F-405: one read-only connection per long-poll (was a new one every 0.5 s for up to 100 s)
+    try:
+        while True:
+            items: list[dict[str, Any]] = []
+            if conn is None and path.is_file():
+                conn = open_ro(path, timeout=2.0)
+            if conn is not None:
                 items = list_messages(conn, project=project, channel=channel, since_id=since_id, include_acked=False)
-            finally:
-                conn.close()
-        if items or time.monotonic() >= deadline:
-            last = items[-1]["id"] if items else int(since_id or 0)
-            return {"messages": items, "count": len(items), "last_id": last}
-        time.sleep(0.5)
+            if items or time.monotonic() >= deadline:
+                last = items[-1]["id"] if items else int(since_id or 0)
+                return {"messages": items, "count": len(items), "last_id": last}
+            time.sleep(0.5)
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 # ------------------------------------------------------------------------------------------ rendering
@@ -631,8 +715,19 @@ def _deliver_command(ch: dict[str, Any], msg: dict[str, Any]) -> str:
         except (OSError, subprocess.SubprocessError):
             log.warning("message command channel failed: %s", ch["argv"][:1], exc_info=True)
 
-    threading.Thread(target=run, name="tq-message-command", daemon=True).start()
+    # F-405: a bounded pool - each delivery used to start its own thread, with no limit.
+    try:
+        _command_pool().submit(run)
+    except RuntimeError:  # interpreter shutting down
+        return "skipped: shutting down"
     return "started"
+
+
+@functools.cache
+def _command_pool() -> Any:
+    from concurrent.futures import ThreadPoolExecutor
+
+    return ThreadPoolExecutor(max_workers=4, thread_name_prefix="tq-message-command")
 
 
 def _push(home: Path, eff: Effective, name: str, msg: dict[str, Any], allow_remote: bool) -> str:
@@ -648,10 +743,25 @@ def _push(home: Path, eff: Effective, name: str, msg: dict[str, Any], allow_remo
         if kind == "command":
             return _deliver_command(ch, msg)
         if kind == "toast":
-            from tqdaemon.notify import _send_toast
+            from tqdaemon.notify import _send_toast, task_toast_key
 
             level = {"action": "red", "warn": "amber"}.get(msg["severity"], "green")
-            _send_toast(f"tq: {msg['title']}", f"{msg['project']}: {msg.get('summary') or msg['kind']}", level=level)
+            key = (
+                task_toast_key(
+                    msg["project"],
+                    msg["task_id"],
+                    msg.get("run_id"),
+                    "started" if msg["kind"] == "task.started" else "ended",
+                )
+                if msg.get("task_id") and msg.get("run_id")
+                else None
+            )
+            _send_toast(
+                f"tq: {msg['title']}",
+                f"{msg['project']}: {msg.get('summary') or msg['kind']}",
+                level=level,
+                dedupe_key=key,
+            )
             return "shown"
         if kind == "stdout":
             print(f"[messages] {msg['severity']} {msg['project']} {msg['kind']}: {msg['title']}", flush=True)
@@ -663,6 +773,31 @@ def _push(home: Path, eff: Effective, name: str, msg: dict[str, Any], allow_remo
 
 
 # ------------------------------------------------------------------------------------------- emitting
+
+
+_TLS = threading.local()
+
+
+def _thread_conn(path: Path, opener: Any) -> Any:
+    """One write connection per thread and DB path: emit runs from the tick, runner threads and HTTP handlers, and
+    opening a connection per event added lock contention on the shared queue.db."""
+    cached = getattr(_TLS, "conn", None)
+    if cached is not None and cached[0] == str(path):
+        return cached[1]
+    _drop_thread_conn()
+    conn = opener(path, timeout=5.0, check_same_thread=False)
+    _TLS.conn = (str(path), conn)
+    return conn
+
+
+def _drop_thread_conn() -> None:
+    cached = getattr(_TLS, "conn", None)
+    _TLS.conn = None
+    if cached is not None:
+        try:
+            cached[1].close()
+        except Exception:
+            log.debug("closing message connection failed", exc_info=True)
 
 
 def _task_notify(conn: Any, project: str, task_id: str | None) -> Any:
@@ -705,7 +840,7 @@ def emit(
             Path(home), kind, project, task_id, run_id, severity, title, summary, body, list(refs), dedupe_key,
             needs_reply, data, conn, only_channels,
         )  # fmt: skip
-    except Exception:  # noqa: BLE001 - messaging is best-effort and must never break a run or a tick
+    except Exception:
         log.warning("emit %s for %s failed", kind, project, exc_info=True)
         return None
 
@@ -734,20 +869,36 @@ def _emit(
     if info is None:
         log.warning("unknown message kind %r (add it to tqdaemon.messages.KINDS)", kind)
     sev = severity or (info.severity if info else "info")
-    owned = conn is None
-    if owned:
+    borrowed = conn is not None  # F-329: the caller's connection (the tick's) is theirs to close, never ours
+    if conn is None:
         path = cfgmod.db_path(home)
         if not path.is_file():
             return None
-        conn = open_write_conn(path, timeout=5.0)
+        conn = _thread_conn(path, open_write_conn)
+    outer = False
     try:
         cfg = get_config(conn)
         allow_remote = bool(int(cfg.get("notify_allow_remote", 0) or 0))
         eff = resolve(home, project, task_notify=_task_notify(conn, project, task_id), allow_remote=allow_remote)
         routes = [c for c in only_channels if c in eff.channels] if only_channels else eff.routes_for(kind, sev)
         key = dedupe_key or f"{kind}:{task_id or ''}"
-        window = _duration_sec(eff.limits.get("dedupe_window"), 86400.0)
-        cutoff = (datetime.now(UTC) - timedelta(seconds=window)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        window = _duration_sec(
+            eff.limits.get("dedupe_window"), 7 * 86400.0 if kind_group(kind) == "advice" else 86400.0
+        )  # advice repeats after a daemon restart re-parses every YAML
+        cutoff = (datetime.now(UTC) - timedelta(seconds=window)).isoformat()
+        # F-372: a borrowed connection that is already inside the caller's transaction gets a SAVEPOINT - the
+        # emit never commits or rolls back the caller's own pending writes.
+        outer = borrowed and conn.in_transaction
+        if outer:
+            conn.execute("SAVEPOINT tq_emit")
+        else:
+            # F-330: take the write lock BEFORE the dedupe lookup. Check-then-insert on separate connections let
+            # two threads (tick + HTTP) both see "no duplicate" and both insert.
+            conn.execute("BEGIN IMMEDIATE")
+
+        def _done() -> None:
+            conn.execute("RELEASE tq_emit") if outer else conn.commit()
+
         dup = conn.execute(
             "SELECT id, count FROM messages WHERE project = ? AND dedupe_key = ? AND last_ts >= ? ORDER BY id DESC LIMIT 1",
             (project, key, cutoff),
@@ -755,11 +906,11 @@ def _emit(
         now = _now()
         if dup is not None:
             conn.execute("UPDATE messages SET count = count + 1, last_ts = ? WHERE id = ?", (now, dup["id"]))
-            conn.commit()
+            _done()
             row = conn.execute("SELECT * FROM messages WHERE id = ?", (dup["id"],)).fetchone()
             return {**_row_to_dict(row), "deduped": True}
         per_kind = int(eff.limits.get("per_kind_per_day") or 20)
-        day = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        day = (datetime.now(UTC) - timedelta(days=1)).isoformat()
         recent = conn.execute(
             "SELECT COUNT(*) FROM messages WHERE project = ? AND kind = ? AND ts >= ?", (project, kind, day)
         ).fetchone()[0]
@@ -774,7 +925,7 @@ def _emit(
             ),
         )  # fmt: skip
         mid = int(cur.lastrowid or 0)
-        conn.commit()
+        _done()
         row = conn.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone()
         msg = _row_to_dict(row)
         deliveries: dict[str, str] = {}
@@ -787,13 +938,24 @@ def _emit(
         for w in eff.warnings:
             log.debug("messaging config: %s", w)
         conn.execute("UPDATE messages SET deliveries = ? WHERE id = ?", (json.dumps(deliveries), mid))
-        conn.execute("DELETE FROM messages WHERE id <= ?", (mid - 5000,))  # bounded history
-        conn.commit()
+        if not outer:
+            conn.commit()
         msg["deliveries"] = deliveries
         return msg
-    finally:
-        if owned:
-            conn.close()
+    except Exception:
+        if borrowed:
+            # F-372: undo only the emit's own writes; the caller's pending work survives.
+            try:
+                if outer:
+                    conn.execute("ROLLBACK TO tq_emit")
+                    conn.execute("RELEASE tq_emit")
+                elif conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error:
+                pass
+        else:
+            _drop_thread_conn()  # a handle that failed is not reused (DB replaced/locked); the next event reconnects
+        raise
 
 
 def emit_ram_hint_advice(home: Path, project: str, task_id: str) -> None:
@@ -927,6 +1089,71 @@ def broadcast(
     return sent
 
 
+_SUBSCRIPTION_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _file_lock(path: Path, timeout: float = 10.0):
+    """Cross-process lock via an exclusive lock file (stale after 30 s), for read-modify-write of one file."""
+    import time
+
+    lock = path.with_name(path.name + ".lock")
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > 30:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                raise ValueError(f"{path.name} is being written by another process; retry in a moment") from None
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def rename_project_subscriptions(home: Path, old: str, new: str) -> bool:
+    """F-398: after ``tq project rename`` move ``projects.<old>`` in messaging.yaml to ``<new>``.
+
+    Returns True when an entry moved. An existing ``<new>`` entry is kept (never overwritten).
+    """
+    import yaml
+
+    path = operator_config_path(home)
+    if not path.is_file():
+        return False
+    with _SUBSCRIPTION_LOCK, _file_lock(path):
+        text = path.read_text(encoding="utf-8")
+        doc = yaml.safe_load(text) or {}
+        if not isinstance(doc, dict):
+            return False
+        sec = doc.get("messages") if isinstance(doc.get("messages"), dict) else doc
+        projects = sec.get("projects") if isinstance(sec, dict) else None
+        if not isinstance(projects, dict) or old not in projects or new in projects:
+            return False
+        projects[new] = projects.pop(old)
+        header = []
+        for line in text.splitlines():
+            if line.startswith("#") or not line.strip():
+                header.append(line)
+            else:
+                break
+        out = "\n".join(header).rstrip("\n") + ("\n" if header else "") + yaml.safe_dump(doc, sort_keys=False)
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(out)
+        os.replace(tmp_name, path)
+        _YAML_CACHE.pop(str(path), None)
+        return True
+
+
 def set_subscription(
     home: Path,
     project: str,
@@ -937,7 +1164,28 @@ def set_subscription(
     channel_def: dict[str, Any] | None = None,
 ) -> Effective:
     """Persist one subscription (and optionally a channel definition) for ``project`` in the operator's
-    ``messaging.yaml`` under ``projects:``. Keeps the file's leading comment block. Raises ValueError."""
+    ``messaging.yaml`` under ``projects:``. Keeps the file's leading comment block. Raises ValueError.
+
+    F-334: serialised (threads and processes) - two saves at once used to lose one update, and the fixed temp
+    name could make ``os.replace`` fail on Windows.
+    """
+    path = operator_config_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _SUBSCRIPTION_LOCK, _file_lock(path):
+        return _set_subscription_locked(
+            home, project, channel, mask, min_severity=min_severity, channel_def=channel_def
+        )
+
+
+def _set_subscription_locked(
+    home: Path,
+    project: str,
+    channel: str,
+    mask: list[str],
+    *,
+    min_severity: str = "info",
+    channel_def: dict[str, Any] | None = None,
+) -> Effective:
     import yaml
 
     if not _NAME_RE.match(project) or not _NAME_RE.match(channel):
@@ -975,9 +1223,10 @@ def set_subscription(
     if channel not in tmp_eff.channels:
         raise ValueError(f"unknown channel {channel!r}: define it first (messaging.yaml channels) or pass channel_def")
     out = "\n".join(header).rstrip("\n") + ("\n" if header else "") + yaml.safe_dump(doc, sort_keys=False)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(out, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(out)
+    os.replace(tmp_name, path)
     _YAML_CACHE.pop(str(path), None)
     return resolve(home, project)
 
@@ -1007,3 +1256,30 @@ def atom_feed(items: list[dict[str, Any]], *, title: str, feed_id: str) -> str:
         ]
     parts.append("</feed>")
     return "\n".join(parts) + "\n"
+
+
+def reconcile_inbox_acks(conn: Any, *, limit: int = 2000) -> int:
+    """Two-way inbox (round-4 open item): an open message whose mailbox file is gone was read and closed by the
+    project (house rule: move it to `inbox/_done/<project>/`), so acknowledge it. Returns how many were acked.
+
+    Only messages whose every `dir` delivery file has disappeared are acked; nothing is acked while a file is still
+    in the mailbox, and messages without a mailbox delivery are left alone.
+    """
+    rows = conn.execute(
+        "SELECT id, deliveries FROM messages WHERE acked_at IS NULL AND deliveries LIKE '%written: %' "
+        "ORDER BY id DESC LIMIT ?",
+        (int(limit),),
+    ).fetchall()
+    closed: list[int] = []
+    for r in rows:
+        deliveries = parse_json_obj(r["deliveries"])
+        paths = [str(v)[len("written: ") :] for v in deliveries.values() if str(v).startswith("written: ")]
+        if paths and not any(Path(p).exists() for p in paths):
+            closed.append(int(r["id"]))
+    if closed:
+        now = _now()
+        conn.executemany(
+            "UPDATE messages SET acked_at = ? WHERE id = ? AND acked_at IS NULL", [(now, i) for i in closed]
+        )
+        conn.commit()
+    return len(closed)

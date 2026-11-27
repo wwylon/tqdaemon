@@ -54,11 +54,24 @@ def _auth_headers(home: Path) -> dict[str, str]:
     from tqdaemon.auth import client_auth_headers
 
     token = (os.environ.get("TQ_AUTH_TOKEN") or "").strip()
-    if not token:
+    if not token and not _remote_master():
+        # F-385: the local home's token belongs to the local daemon only; never send it to whatever
+        # TQ_MASTER names (possibly another host over plain http).
         from tqdaemon.db import read_config
 
         token = str(read_config(home).get("auth_token") or "").strip()
     return client_auth_headers(token)
+
+
+def _remote_master() -> bool:
+    """True when ``TQ_MASTER`` names a host other than this machine's loopback."""
+    from urllib.parse import urlparse
+
+    url = (os.environ.get("TQ_MASTER") or "").strip()
+    if not url:
+        return False
+    host = (urlparse(url if "://" in url else f"http://{url}").hostname or "").lower()
+    return host not in ("127.0.0.1", "localhost", "::1", "")
 
 
 def post_json(
@@ -72,7 +85,7 @@ def post_json(
     import urllib.error
     import urllib.request
 
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", **identity_headers()}  # Wave E: same provenance as api_request
     if token:
         headers["Authorization"] = f"Bearer {token}"
         headers["X-TQ-Token"] = token
@@ -85,7 +98,31 @@ def post_json(
         try:
             return json.loads(exc.read().decode() or "{}")
         except ValueError:
+            if not exc.headers.get("X-TQ-Service"):  # F-355: something else holds the port
+                return _foreign_service(req.full_url, exc.code)
             return {"ok": False, "error": f"HTTP {exc.code}"}
+
+
+def _foreign_service(url: str, status: int) -> dict[str, Any]:
+    """F-355: the port answered, but not with tqdaemon's JSON API. Never treated as offline (no SQLite fallback)."""
+    from urllib.parse import urlparse
+
+    port = urlparse(url).port
+    who = ""
+    if port:
+        from tqdaemon.netutil import foreign_listeners
+
+        holders = foreign_listeners(port)
+        if holders:
+            who = " Listeners: " + ", ".join(f"pid {p} ({c})" for p, c in holders) + "."
+    return {
+        "ok": False,
+        "error": f"{url} answered HTTP {status} but is not tqdaemon (another process holds the port).{who} "
+        "Stop it, or move tqdaemon with `tq config set web_port N`.",
+        "unreachable": True,
+        "foreign_port_holder": True,
+        "http_status": status,
+    }
 
 
 def api_request(
@@ -107,12 +144,20 @@ def api_request(
             raw = resp.read().decode("utf-8", errors="replace")
             if not raw.strip():
                 return {"ok": True}
-            return json.loads(raw)
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError:
+                if not resp.headers.get("X-TQ-Service"):
+                    return _foreign_service(url, getattr(resp, "status", 200))
+                return None
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", errors="replace")
         try:
             parsed = json.loads(raw) if raw.strip() else {}
         except json.JSONDecodeError:
+            # F-355: an HTML/plain 404 from something that is not tqdaemon (a stray http.server on the port).
+            if not e.headers.get("X-TQ-Service"):
+                return _foreign_service(url, e.code)
             parsed = {"error": raw or str(e)}
         if isinstance(parsed, dict):
             parsed.setdefault("ok", False)
@@ -159,11 +204,18 @@ def via_master(
             return None
         local_daemon = True
 
-    if timeout > _PROBE_THRESHOLD_SEC and path != "/api/status":
-        if api_request(home, "GET", "/api/status", timeout=_PROBE_TIMEOUT_SEC) is None:
-            return None
-
-    resp = api_request(home, method, path, body=body, timeout=timeout)
+    resp: dict[str, Any] | None
+    if (
+        timeout > _PROBE_THRESHOLD_SEC
+        and path != "/api/status"
+        and api_request(home, "GET", "/api/status", timeout=_PROBE_TIMEOUT_SEC) is None
+    ):
+        # F-323: the probe only saves a long wait. A failed probe used to return None (= "offline"), which let
+        # callers write SQLite directly next to a live (merely busy) daemon or an explicit TQ_MASTER. Fall through
+        # to the same unreachable guards as a failed call.
+        resp = None
+    else:
+        resp = api_request(home, method, path, body=body, timeout=timeout)
     if resp is None and local_daemon:
         # The pid is alive, so the master owns the DB: a timeout must not make
         # callers fall back to writing SQLite directly (split brain).

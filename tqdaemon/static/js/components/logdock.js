@@ -3,6 +3,8 @@
 // The open EventSource is module-local; the log-line renderer comes from logview.js.
 import { logLineHtml as tqLogLineHtml } from './logview.js';
 import { tqEventSource, latest } from '../core/api.js';
+import { downloadBlob } from '../util/download.js';
+import { showToast } from './modals.js';
 
 let _logPanelEs = null;
 let _dockRun = null;       // { runId, project, taskId } of the open dock
@@ -37,20 +39,44 @@ export async function tqDownloadLog() {
   if (!_dockRun) return;
   const r = await fetch(`/api/logs/${_dockRun.runId}?bytes=${8 * 1024 * 1024}`);
   if (!r.ok) return;
-  const blob = new Blob([await r.text()], { type: 'text/plain' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `${_dockRun.project}_${_dockRun.taskId}_${_dockRun.runId}.log`.replace(/[^\w.-]+/g, '_');
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  downloadBlob(await r.text(), 'text/plain',
+    `${_dockRun.project}_${_dockRun.taskId}_${_dockRun.runId}.log`.replace(/[^\w.-]+/g, '_'));
 }
 
 // Live log messages can arrive many times a second: queue them and write once per frame.
 let _logQueue = '';
 let _logRaf = 0;
+// Pause: hold live lines back so a fast log can be read; Resume writes them (capped like the view).
+const _PAUSE_MAX_LINES = 200;
+let _paused = false;
+/** @type {string[]} */
+let _pausedLines = [];
+function _syncPauseBtn() {
+  const btn = document.getElementById('tq-log-pause');
+  if (!btn) return;
+  btn.textContent = _paused ? i18n.t('log.resume', { n: _pausedLines.length }) : i18n.t('log.pause');
+  btn.setAttribute('aria-pressed', _paused ? 'true' : 'false');
+}
+/** Toggle Pause / Resume for the live log view. */
+export function tqToggleLogPause() {
+  _paused = !_paused;
+  if (!_paused && _pausedLines.length) {
+    const held = _pausedLines.join('\n') + '\n';
+    _pausedLines = [];
+    _writeLogText(held);
+  }
+  _syncPauseBtn();
+}
+function _resetLogPause() { _paused = false; _pausedLines = []; _syncPauseBtn(); }
 export function tqAppendLogText(text) {
+  if (_paused) {
+    const lines = String(text).split('\n');
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    _pausedLines.push(...lines);
+    if (_pausedLines.length > _PAUSE_MAX_LINES) _pausedLines = _pausedLines.slice(-_PAUSE_MAX_LINES);
+    _syncPauseBtn();
+    return;
+  }
   if (typeof requestAnimationFrame !== 'function') { _writeLogText(String(text)); return; }
   _logQueue += String(text);
   if (_logRaf) return;
@@ -87,6 +113,7 @@ export function tqLogJumpFirstError() {
 }
 export function tqCloseLog() {
   if (_logPanelEs) { _logPanelEs.close(); _logPanelEs = null; }
+  _resetLogPause();
   const panel = document.getElementById('tq-log-panel');
   if (panel) panel.hidden = true;
   document.body.classList.remove('tq-log-open');
@@ -100,6 +127,7 @@ export function tqClearLogView() {
 }
 export function tqOpenLogPanel(runId, project, taskId, isRunning) {
   if (_logPanelEs) { _logPanelEs.close(); _logPanelEs = null; }
+  _resetLogPause();
   const panel = document.getElementById('tq-log-panel');
   const title = document.getElementById('tq-log-title');
   const body = document.getElementById('tq-log-body');
@@ -120,6 +148,9 @@ export function tqOpenLogPanel(runId, project, taskId, isRunning) {
     };
     es.onerror = () => {
       if (_logPanelEs !== es) return;
+      // F-407: a network blip leaves the stream CONNECTING and the browser retries by itself; only a closed
+      // stream (server ended it, or the retry was refused) ends the live view.
+      if (es.readyState === 0) return;  // 0 = CONNECTING (browser retrying)
       const empty = !body.textContent.trim();
       es.close();
       if (_logPanelEs === es) _logPanelEs = null;
@@ -145,4 +176,19 @@ export async function tqLoadStaticLog(runId) {
   } catch (e) {
     if (live()) body.innerHTML = tqLogLineHtml(String(e.message || e));
   }
+}
+
+// F-407: a hidden tab gives its log-dock stream slot back (the daemon caps SSE streams); it resumes when shown.
+let _dockPausedRun = null;
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (_logPanelEs && _dockRun) { _dockPausedRun = _dockRun; _logPanelEs.close(); _logPanelEs = null; }
+    } else if (_dockPausedRun) {
+      const r = _dockPausedRun;
+      _dockPausedRun = null;
+      const panel = document.getElementById('tq-log-panel');
+      if (panel && !panel.hidden) tqOpenLogPanel(r.runId, r.project, r.taskId, true);
+    }
+  });
 }

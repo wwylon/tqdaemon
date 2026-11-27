@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from tqdaemon.config import db_path, load_projects
-from tqdaemon.db import get_config, open_db, parse_task_yaml
+from tqdaemon.db import get_config, open_db, parse_task_yaml_many
+from tqdaemon.project_rename import resolve_project_in_home
 from tqdaemon.yaml_sync import iter_queue_files
 
 
@@ -140,6 +141,20 @@ def fix_home(home: Path) -> dict[str, Any]:
     return {"fixed": fixed, "errors": errors, "files_rewritten": len(fixed)}
 
 
+def _parse_collecting(yaml_path: Path, project: Any, allow_remote: bool, project_name: str, sink: list) -> list:
+    """Parse a task file; ``UserWarning``s the parser raises (ignored keys, absolute paths...) become report
+    warnings instead of leaking to stderr as raw Python warnings in the middle of the report."""
+    import warnings as _w
+
+    with _w.catch_warnings(record=True) as caught:
+        _w.simplefilter("always")
+        tasks = parse_task_yaml_many(yaml_path, project, allow_remote_notify=allow_remote)
+    for item in caught:
+        if issubclass(item.category, UserWarning):
+            sink.append({"project": project_name, "task_id": yaml_path.name, "warning": str(item.message)})
+    return tasks
+
+
 def validate_file(
     yaml_path: Path,
     home: Path,
@@ -176,17 +191,17 @@ def validate_file(
     warnings: list[dict[str, str]] = []
     ok_count = 0
     try:
-        task = parse_task_yaml(yaml_path, project, allow_remote_notify=allow_remote)
-        ok_count += 1
-        warnings.extend(
-            _cap_warnings(
-                conn,
-                project_name,
-                task,
-                yaml_path,
-                cap_warn_multiplier=cap_warn_multiplier,
+        for task in _parse_collecting(yaml_path, project, allow_remote, project_name, warnings):
+            ok_count += 1
+            warnings.extend(
+                _cap_warnings(
+                    conn,
+                    project_name,
+                    task,
+                    yaml_path,
+                    cap_warn_multiplier=cap_warn_multiplier,
+                )
             )
-        )
     except Exception as exc:  # noqa: BLE001 - any parse error is reported per file
         errors.append(
             {
@@ -207,13 +222,66 @@ def validate_file(
     }
 
 
+def deep_check(
+    items: list[tuple[str, Path, Any]], conn: Any = None
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """``tq validate --deep``: can each enabled task actually run? Returns ``(errors, warnings)``.
+
+    ``items`` are ``(project, yaml_path, QueueTask)``. Errors: command not found, dependency on a task that
+    exists nowhere, resources above this host. Warnings: ``requires_paths`` missing (an earlier task may create them).
+    """
+    import os
+    import shutil
+
+    known: set[tuple[str, str]] = {(p, t.task_id) for p, _y, t in items}
+    if conn is not None:
+        try:
+            known.update((r[0], r[1]) for r in conn.execute("SELECT project, task_id FROM tasks").fetchall())
+        except sqlite3.Error:
+            pass
+    try:
+        import psutil
+
+        host_ram = psutil.virtual_memory().total / 2**30
+    except Exception:  # noqa: BLE001 - psutil is optional; skip the RAM check without it
+        host_ram = 0.0
+    host_cpu = os.cpu_count() or 0
+    errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
+
+    def err(p: str, y: Path, what: str) -> None:
+        errors.append({"project": p, "path": str(y), "error": what})
+
+    for p, y, t in items:
+        if not t.enabled:
+            continue
+        cmd = str(t.command)
+        if not (Path(cmd).is_file() or shutil.which(cmd)):
+            err(p, y, f"command not found: {cmd}")
+        for rp in t.requires_paths:
+            if not Path(rp).exists():
+                warnings.append({"project": p, "task_id": t.task_id, "warning": f"requires_paths missing: {rp}"})
+        for ref in (*t.depends_on, *t.depends_on_any):
+            proj, sep, tid = str(ref).partition("/")
+            key = (proj, tid) if sep else (p, str(ref))
+            if key not in known:
+                err(p, y, f"{t.task_id}: depends on unknown task {ref!r}")
+        if host_ram and t.resources.ram_gib > host_ram:
+            err(p, y, f"{t.task_id}: ram_gib {t.resources.ram_gib:g} exceeds host RAM {host_ram:.1f} GiB")
+        if host_cpu and t.resources.cpu_cores > host_cpu:
+            err(p, y, f"{t.task_id}: cpu_cores {t.resources.cpu_cores} exceeds host cores {host_cpu}")
+    return errors, warnings
+
+
 def validate_home(
     home: Path,
     *,
     cap_warn_multiplier: float = 3.0,
     fix: bool = False,
+    deep: bool = False,
+    project: str | None = None,
 ) -> dict[str, Any]:
-    """Validate YAML files. W6.19: warn when wall_clock_cap_sec > N× historical median."""
+    """Validate YAML files (all registered projects, or just ``project``). W6.19: warn when wall_clock_cap_sec > N× historical median."""
     fixed_info: list[dict[str, Any]] = []
     fix_errors: list[dict[str, str]] = []
     if fix:
@@ -222,33 +290,38 @@ def validate_home(
         fix_errors = fr["errors"]
 
     projects = load_projects(home)
+    if project is not None:
+        project = resolve_project_in_home(home, project)  # an old name from `tq project rename` still works
+        projects = {k: v for k, v in projects.items() if k == project}
     allow_remote, conn = _allow_remote_notify(home)
     errors: list[dict[str, str]] = list(fix_errors)
     warnings: list[dict[str, str]] = []
     ok_count = 0
-    for name, project in projects.items():
-        if not project.queue_dir.is_dir():
+    parsed: list[tuple[str, Path, Any]] = []
+    for name, proj in projects.items():  # (`project` is the optional filter argument; do not shadow it)
+        if not proj.queue_dir.is_dir():
             errors.append(
                 {
                     "project": name,
-                    "path": str(project.queue_dir),
+                    "path": str(proj.queue_dir),
                     "error": "queue_dir missing",
                 }
             )
             continue
-        for yaml_path in iter_queue_files(project.queue_dir):
+        for yaml_path in iter_queue_files(proj.queue_dir):
             try:
-                task = parse_task_yaml(yaml_path, project, allow_remote_notify=allow_remote)
-                ok_count += 1
-                warnings.extend(
-                    _cap_warnings(
-                        conn,
-                        name,
-                        task,
-                        yaml_path,
-                        cap_warn_multiplier=cap_warn_multiplier,
+                for task in _parse_collecting(yaml_path, proj, allow_remote, name, warnings):
+                    ok_count += 1
+                    parsed.append((name, yaml_path, task))
+                    warnings.extend(
+                        _cap_warnings(
+                            conn,
+                            name,
+                            task,
+                            yaml_path,
+                            cap_warn_multiplier=cap_warn_multiplier,
+                        )
                     )
-                )
             except Exception as exc:  # noqa: BLE001 - any parse error is reported per file
                 errors.append(
                     {
@@ -257,6 +330,10 @@ def validate_home(
                         "error": str(exc),
                     }
                 )
+    if deep:
+        d_err, d_warn = deep_check(parsed, conn)
+        errors.extend(d_err)
+        warnings.extend(d_warn)
     if conn:
         conn.close()
     return {

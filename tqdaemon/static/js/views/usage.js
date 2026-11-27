@@ -1,9 +1,10 @@
 // @ts-check
 // Usage tab: GPU/CPU hours chart (canvas), legend toggles and per-project summary.
-// Uses app.js globals at call time: tqAct, i18n.
+// Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { latest } from '../core/api.js';
 import { escHtml } from '../util/format.js';
+import { act as tqAct } from '../core/actions.js';
 
 export function setUsageRange(days) {
   S.usageDays = days;
@@ -192,7 +193,7 @@ function _setupUsageHover(canvas) {
       const pt = pts.find(p => p.ts === ts);
       const c = COLORS[idx % COLORS.length];
       if (pt) {
-        html += `<br><span style="color:${c}">${escHtml(proj)}</span>: ${i18n.t('usage.gpuCpuHours', {gpu: pt.gpu_hours.toFixed(3), cpu: (pt.cpu_hours||0).toFixed(3)})}`;
+        html += `<br><span data-style="color:${c}">${escHtml(proj)}</span>: ${i18n.t('usage.gpuCpuHours', {gpu: pt.gpu_hours.toFixed(3), cpu: (pt.cpu_hours||0).toFixed(3)})}`;
       }
     });
     tt.innerHTML = html;
@@ -227,7 +228,7 @@ export function loadUsage() {
   const proj = projSel ? projSel.value : '';
   const url = '/api/usage?days=' + S.usageDays + (proj ? '&project=' + encodeURIComponent(proj) : '');
   const live = latest('usage');
-  fetch(url).then(r => r.ok ? r.json() : Promise.reject(new Error('Error ' + r.status))).then(data => {
+  fetch(url).then(r => r.ok ? r.json() : Promise.reject(new Error(i18n.t('common.requestFailed') + ' (HTTP ' + r.status + ')'))).then(data => {
     if (!live()) return;
     const canvas = document.getElementById('usage-canvas');
     const emptyEl = document.getElementById('usage-empty');
@@ -284,22 +285,22 @@ export function loadUsage() {
         const lastTs = pts.length ? new Date(pts[pts.length-1].ts * 1000).toLocaleString() : '—';
         const gt = (data.gpu_today || {})[pname];
         const todayTxt = gt ? gt.used_hours.toFixed(2) + (gt.limit_hours > 0 ? ' / ' + gt.limit_hours : '') : '—';
-        const todayCls = gt && gt.limit_hours > 0 && gt.remaining_hours <= 0 ? ' style="padding:6px 10px;text-align:right;color:var(--red,#e74c3c)"' : ' style="padding:6px 10px;text-align:right"';
+        const todayCls = gt && gt.limit_hours > 0 && gt.remaining_hours <= 0 ? ' data-style="padding:6px 10px;text-align:right;color:var(--red,#e74c3c)"' : ' data-style="padding:6px 10px;text-align:right"';
         return `<tr>
-          <td style="padding:6px 10px">${escHtml(pname)}</td>
-          <td style="padding:6px 10px;text-align:right">${totalGpu.toFixed(2)}</td>
-          <td style="padding:6px 10px;text-align:right">${totalCpu.toFixed(2)}</td>
+          <td data-style="padding:6px 10px">${escHtml(pname)}</td>
+          <td data-style="padding:6px 10px;text-align:right">${totalGpu.toFixed(2)}</td>
+          <td data-style="padding:6px 10px;text-align:right">${totalCpu.toFixed(2)}</td>
           <td${todayCls}>${todayTxt}</td>
-          <td style="padding:6px 10px;color:var(--text2)">${lastTs}</td>
+          <td data-style="padding:6px 10px;color:var(--text2)">${lastTs}</td>
         </tr>`;
       }).join('');
-      sumEl.innerHTML = `<table style="width:100%;border-collapse:collapse">
-        <thead><tr style="border-bottom:1px solid var(--border)">
-          <th style="padding:6px 10px;text-align:left">${i18n.t('usage.thProject')}</th>
-          <th style="padding:6px 10px;text-align:right">${i18n.t('usage.thGpuHours')}</th>
-          <th style="padding:6px 10px;text-align:right">${i18n.t('usage.thCpuHours')}</th>
-          <th style="padding:6px 10px;text-align:right" title="${i18n.t('usage.thGpuTodayHint')}">${i18n.t('usage.thGpuToday')}</th>
-          <th style="padding:6px 10px;text-align:left">${i18n.t('usage.thLastData')}</th>
+      sumEl.innerHTML = `<table data-style="width:100%;border-collapse:collapse">
+        <thead><tr data-style="border-bottom:1px solid var(--border)">
+          <th data-style="padding:6px 10px;text-align:left">${i18n.t('usage.thProject')}</th>
+          <th data-style="padding:6px 10px;text-align:right">${i18n.t('usage.thGpuHours')}</th>
+          <th data-style="padding:6px 10px;text-align:right">${i18n.t('usage.thCpuHours')}</th>
+          <th data-style="padding:6px 10px;text-align:right" title="${i18n.t('usage.thGpuTodayHint')}">${i18n.t('usage.thGpuToday')}</th>
+          <th data-style="padding:6px 10px;text-align:left">${i18n.t('usage.thLastData')}</th>
         </tr></thead><tbody>${rows}</tbody></table>`;
     } else if (sumEl) {
       sumEl.innerHTML = `<div class="empty">${i18n.t('usage.noData')}</div>`;
@@ -312,15 +313,15 @@ export function loadUsage() {
         const gpuKey = pname + ':gpu', cpuKey = pname + ':cpu';
         const gpuOff = S.usageToggle[gpuKey] === false;
         const cpuOff = S.usageToggle[cpuKey] === false;
-        return `<span style="margin-right:8px;cursor:default">` +
+        return `<span data-style="margin-right:8px;cursor:default">` +
           `<span title="${i18n.t('chart.toggleGpu')}" data-click="${tqAct([['tqToggleUsageSeries', gpuKey]])}" ` +
-          `style="display:inline-block;width:14px;height:3px;background:${gpuOff?'#444':c};margin-right:2px;vertical-align:middle;border-radius:1px;cursor:pointer"></span>` +
+          `data-style="display:inline-block;width:14px;height:3px;background:${gpuOff?'#444':c};margin-right:2px;vertical-align:middle;border-radius:1px;cursor:pointer"></span>` +
           `<span title="${i18n.t('chart.toggleCpu')}" data-click="${tqAct([['tqToggleUsageSeries', cpuKey]])}" ` +
-          `style="display:inline-block;width:14px;height:0;border-bottom:2px dashed ${cpuOff?'#444':c};margin-right:4px;vertical-align:middle;cursor:pointer"></span>` +
-          `<span style="opacity:${(gpuOff&&cpuOff)?0.4:1}">${escHtml(pname)}</span></span>`;
+          `data-style="display:inline-block;width:14px;height:0;border-bottom:2px dashed ${cpuOff?'#444':c};margin-right:4px;vertical-align:middle;cursor:pointer"></span>` +
+          `<span data-style="opacity:${(gpuOff&&cpuOff)?0.4:1}">${escHtml(pname)}</span></span>`;
       });
       legendEl.innerHTML = parts.join('') +
-        `<span style="color:#6b7280;font-size:11px">&nbsp;${i18n.t('usage.legendHint')}</span>`;
+        `<span data-style="color:#6b7280;font-size:11px">&nbsp;${i18n.t('usage.legendHint')}</span>`;
     }
   }).catch(() => {});
 }

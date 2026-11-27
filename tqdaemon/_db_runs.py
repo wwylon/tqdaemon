@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from tqdaemon._db_tasks import get_task_status
-from tqdaemon._time import _now  # noqa: F401  # canonical ISO timestamp helper
+from tqdaemon._time import _now  # canonical ISO timestamp helper
 from tqdaemon.rows import has_col
 
 # --- run records ---
@@ -71,12 +71,38 @@ def update_run_progress(
     peak_vram_gib: float | None = None,
     peak_cpu_pct: float | None = None,
     *,
+    peak_private_gib: float | None = None,
     commit: bool = True,
 ) -> None:
-    conn.execute(
-        "UPDATE runs SET progress_pct = ?, last_log_line = ?, peak_ram_gib = ?, peak_vram_gib = ?, peak_cpu_pct = ? WHERE run_id = ?",
-        (progress_pct, last_log_line, peak_ram_gib, peak_vram_gib, peak_cpu_pct, run_id),
-    )
+    # F-275: peak_private_gib is optional so older call sites keep working.
+    if peak_private_gib is not None:
+        try:
+            conn.execute(
+                "UPDATE runs SET progress_pct = ?, last_log_line = ?, peak_ram_gib = ?, "
+                "peak_vram_gib = ?, peak_cpu_pct = ?, peak_private_gib = ? WHERE run_id = ?",
+                (
+                    progress_pct,
+                    last_log_line,
+                    peak_ram_gib,
+                    peak_vram_gib,
+                    peak_cpu_pct,
+                    peak_private_gib,
+                    run_id,
+                ),
+            )
+        except sqlite3.OperationalError:
+            # Pre-schema-39 DB mid-upgrade: fall back without the new column.
+            conn.execute(
+                "UPDATE runs SET progress_pct = ?, last_log_line = ?, peak_ram_gib = ?, "
+                "peak_vram_gib = ?, peak_cpu_pct = ? WHERE run_id = ?",
+                (progress_pct, last_log_line, peak_ram_gib, peak_vram_gib, peak_cpu_pct, run_id),
+            )
+    else:
+        conn.execute(
+            "UPDATE runs SET progress_pct = ?, last_log_line = ?, peak_ram_gib = ?, "
+            "peak_vram_gib = ?, peak_cpu_pct = ? WHERE run_id = ?",
+            (progress_pct, last_log_line, peak_ram_gib, peak_vram_gib, peak_cpu_pct, run_id),
+        )
     if commit:
         conn.commit()
 

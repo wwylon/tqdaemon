@@ -41,7 +41,7 @@ State-changing methods (`POST`, `PUT`, `PATCH`, `DELETE`) and `GET /api/worker/n
 
 ## Browser hardening headers
 
-Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: same-origin`. The UI page (`/`) also sends a Content-Security-Policy: scripts only from this origin (no inline scripts; the theme bootstrap is `/static/theme-boot.js`), connections only to this origin, and no framing. Inline styles are still allowed.
+Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: same-origin`. The UI page (`/`) also sends a Content-Security-Policy: scripts only from this origin (no inline scripts; the theme bootstrap is `/static/theme-boot.js`), connections only to this origin, and no framing. URLs in a task's `metadata` (written by whoever submits the YAML) are links in the drawer only when their host is loopback, the UI's own host, or listed in config `link_hosts`; they open in a new tab with `rel="noopener noreferrer"`, and only `http`/`https` qualify. Styles also come only from this origin: markup never carries `style="…"` (templates write `data-style`, which `static/js/util/inlinestyle.js` applies through `el.style`).
 
 ## Worker authentication
 
@@ -217,3 +217,11 @@ By default a client connecting from loopback with a direct (non-proxied) request
 ## The token at rest
 
 The legacy `auth_token` is stored in `queue.db` (config table) and read from there by the local CLI. It is not hashed: a process that can read your state home can already read the DB, and the CLI/workers need the raw value. What is protected: `tq export` blanks it unless you pass `--with-token`, `GET /api/config` and the config audit log redact it, and scoped API tokens (`tq` token UI) are stored only as sha256 hashes — prefer those for scripts.
+
+## Token scopes, expiry and rotation
+
+Scoped API tokens (Tokens tab, `POST /api/tokens`) have a scope: `read`, `write`, `admin`, or `feed`. `feed` can read exactly one thing, the Atom message feed (`/api/messages.atom`), and is the one token meant to travel in a URL (`?tq_token=`), because feed readers cannot send an `Authorization` header; every other use of a query token still logs a deprecation warning. A token may expire (`expires_in_days`, 1-3650; an expired token is refused like a revoked one) and can be rotated (`POST /api/tokens/<id>/rotate`: new secret, same name/scope/projects/lifetime, the old one revoked). Creating, rotating and revoking are admin-only and audited.
+
+## DNS rebinding (`allowed_hosts`)
+
+With no `auth_token` the API is open, so a web page that rebinds its own name to 127.0.0.1 could use it. API requests whose `Host` is not this machine (localhost, any IP address, the host name) are refused with 421 while no token is set. Add other names (a reverse proxy, a DNS alias) with `tq config set allowed_hosts "tq.lan,other.name"`. With a token set, the token is the gate and the Host is not checked.

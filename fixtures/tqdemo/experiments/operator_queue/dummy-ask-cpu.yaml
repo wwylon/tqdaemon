@@ -4,7 +4,7 @@ command: python
 args: ["scripts/dummy_hold.py", "--seconds", "0.5", "--label", "ask-cpu"]
 wall_clock_cap_sec: 60
 priority: 90
-enabled: true
+enabled: false
 resources:
   cpu_cores: 9999
   ram_gib: 0.1

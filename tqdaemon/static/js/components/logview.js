@@ -82,15 +82,15 @@ export function ansiToHtml(raw) {
         bold ? 'font-weight:bold' : '',
         dim ? 'opacity:0.6' : '',
       ].filter(Boolean).join(';');
-      if (style) { html += `<span style="${style}">`; spanOpen = true; }
+      if (style) { html += `<span data-style="${style}">`; spanOpen = true; }
     } else {
       // Keyword colouring fallback for lines without ANSI codes — per line, so one "ERROR" does not tint the chunk.
       if (!spanOpen) {
         html += part.split('\n').map(line => {
           const up = line.toUpperCase();
-          if (up.includes('ERROR') || up.includes('FATAL') || up.includes('CRITICAL')) return `<span style="color:#e74c3c">${line}</span>`;
-          if (up.includes('WARN')) return `<span style="color:#f39c12">${line}</span>`;
-          if (up.includes('DEBUG') || up.includes('TRACE')) return `<span style="opacity:0.6">${line}</span>`;
+          if (up.includes('ERROR') || up.includes('FATAL') || up.includes('CRITICAL')) return `<span data-style="color:#e74c3c">${line}</span>`;
+          if (up.includes('WARN')) return `<span data-style="color:#f39c12">${line}</span>`;
+          if (up.includes('DEBUG') || up.includes('TRACE')) return `<span data-style="opacity:0.6">${line}</span>`;
           return line;
         }).join('\n');
         continue;

@@ -30,6 +30,8 @@ def test_build_capacity_shape(tmp_path: Path) -> None:
 def test_capacity_partitions_local_vs_remote(tmp_path: Path) -> None:
     from datetime import UTC, datetime
 
+    from tests.helpers.rows import add_running_task
+
     db = open_db(tmp_path / "q.db")
     now = datetime.now(UTC).isoformat()
     db.execute(
@@ -38,17 +40,7 @@ def test_capacity_partitions_local_vs_remote(tmp_path: Path) -> None:
         (now,),
     )
     for tid, cpu, wid in (("local", 2, None), ("remote", 3, "w1")):
-        db.execute(
-            "INSERT INTO tasks (project, task_id, status, command, resources, enqueued_at, updated_at, enabled) "
-            "VALUES ('p', ?, 'running', 'true', ?, ?, ?, 1)",
-            (tid, f'{{"cpu_cores": {cpu}, "ram_gib": 0, "gpu_vram_gib": 0}}', now, now),
-        )
-        db.execute(
-            "INSERT INTO runs (project, task_id, started_at, status, log_path, worker_id) "
-            "VALUES ('p', ?, ?, 'running', 'x.log', ?)",
-            (tid, now, wid),
-        )
-    db.commit()
+        add_running_task(db, "p", tid, cpu=cpu, worker_id=wid)  # links tasks.last_run_id (F-274 reads it)
     cap = build_capacity(db, {"cpu_limit_pct": 100, "gpu_limit_pct": 100, "ram_limit_pct": 100})
     # Master should reserve only the local task (2 cores), not the remote 3.
     assert cap["master"]["cpu_cores_free"] == round(cap["master"]["cpu_cores_total"] - 2, 2)

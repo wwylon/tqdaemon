@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { pathToFileURL } from 'node:url';
+import { register } from 'node:module';
+register('./js_stub_loader.mjs', import.meta.url);
 
 const STATIC = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'tqdaemon', 'static');
 
@@ -31,7 +33,14 @@ export class El {
   set innerHTML(v) { this._html = String(v); this.children = []; this.ownerDocument._parseInto(this, this._html); }
   get parentElement() { return this.parentNode && this.parentNode.tagName !== 'BODY' ? this.parentNode : this.parentNode; }
   get firstChild() { return this.children[0] || null; }
-  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(v); }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === 'id') this.id = String(v);
+    // Mirror real HTMLInputElement: the value= attribute seeds the .value property.
+    if (k === 'value') this.value = String(v);
+    if (k === 'disabled') this.disabled = true;
+    if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = String(v);
+  }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
   removeAttribute(k) { delete this.attrs[k]; }
   hasAttribute(k) { return k in this.attrs; }

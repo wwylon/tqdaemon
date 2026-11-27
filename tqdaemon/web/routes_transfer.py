@@ -803,7 +803,7 @@ class TransferRoutes:
                     fwd_req.add_header(header, val)
 
             class _NoRedirect(_ureq.HTTPRedirectHandler):
-                def redirect_request(self, *a, **k):  # noqa: D401
+                def redirect_request(self, *a, **k):
                     return None
 
             opener = _ureq.build_opener(_NoRedirect)

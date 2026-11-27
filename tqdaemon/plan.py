@@ -4,6 +4,9 @@ Approximation of one scheduler tick: queue order is the real one (priority, fair
 dependency and project-pause gates are applied, then each candidate is charged its
 *declared* resources against the live budget. Learned estimates, mutexes, services and
 the P6 hold are not simulated, so a task shown as ``start`` may still be held back.
+
+Responses include ``approximate: true`` so callers (``tq why``, UI) do not treat a
+``start`` verdict as a hard promise.
 """
 
 from __future__ import annotations

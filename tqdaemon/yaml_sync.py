@@ -14,11 +14,13 @@ import time
 import warnings
 import zlib
 from pathlib import Path
+from typing import Any
 
 from tqdaemon._db_tasks import _upsert_task_no_commit, stamp_provenance
 from tqdaemon._time import _now
 from tqdaemon.config import Project
 from tqdaemon.db import parse_task_yaml_many
+from tqdaemon.jsonutil import parse_json_list
 from tqdaemon.project_rename import alias_map, canonical_dep_refs
 
 # W4.3: mtime cache — skip re-parsing YAML files that haven't changed.
@@ -52,6 +54,7 @@ def clear_yaml_mtime_cache() -> None:
     """Test helper: drop process-local YAML parse cache."""
     global _yaml_cache_bytes, _yaml_cache_hits, _yaml_cache_misses
     _yaml_mtime_cache.clear()
+    _FAILED_YAML.clear()
     _yaml_cache_bytes = 0
     _yaml_cache_hits = 0
     _yaml_cache_misses = 0
@@ -118,6 +121,8 @@ def _sync_project(*args, **kwargs) -> dict:
 
 
 _SYNC_ERRORS_SEEN: set[tuple[str, str]] = set()
+# path -> mtime_ns of a YAML that failed to parse: not re-parsed (or re-warned) until the file changes.
+_FAILED_YAML: dict[str, tuple[int, str]] = {}  # path -> (mtime_ns, invalid_yaml note)
 
 
 def _note_sync_error(home: Path | None, project: str, what: str, hint: str) -> None:
@@ -140,27 +145,37 @@ def _note_sync_error(home: Path | None, project: str, what: str, hint: str) -> N
 
 def _check_broken_deps(conn, home: Path, project: str) -> None:
     """``dep.broken``: queued tasks whose depends_on / depends_on_any names a task that does not exist."""
-    import json
-
     from tqdaemon.messages import emit
 
     rows = conn.execute(
         "SELECT task_id, depends_on, depends_on_any FROM tasks WHERE project = ? AND status = 'queued' AND enabled = 1",
         (project,),
     ).fetchall()
+    # F-348: collect every reference first and look them up per project in chunks (it was one SELECT per reference
+    # per queued task, on every sync that changed anything).
+    parsed: list[tuple[Any, list[tuple[str, str, str]]]] = []
+    wanted: dict[str, set[str]] = {}
     for r in rows:
-        missing = []
+        refs_of_row: list[tuple[str, str, str]] = []
         for col in ("depends_on", "depends_on_any"):
-            try:
-                refs = json.loads(r[col] or "[]")
-            except ValueError:
-                continue
-            for ref in refs:
+            for ref in parse_json_list(r[col]):
                 proj, _, tid = str(ref).rpartition("/")
-                if not conn.execute(
-                    "SELECT 1 FROM tasks WHERE project = ? AND task_id = ?", (proj or project, tid)
-                ).fetchone():
-                    missing.append(str(ref))
+                refs_of_row.append((str(ref), proj or project, tid))
+                wanted.setdefault(proj or project, set()).add(tid)
+        parsed.append((r, refs_of_row))
+    known: set[tuple[str, str]] = set()
+    for proj, ids in wanted.items():
+        id_list = sorted(ids)
+        for i in range(0, len(id_list), 400):
+            chunk = id_list[i : i + 400]
+            marks = ",".join("?" * len(chunk))
+            for found in conn.execute(
+                f"SELECT task_id FROM tasks WHERE project = ? AND task_id IN ({marks})",  # noqa: S608
+                (proj, *chunk),
+            ):
+                known.add((proj, found[0]))
+    for r, refs_of_row in parsed:
+        missing = [ref for ref, proj, tid in refs_of_row if (proj, tid) not in known]
         if missing:
             emit(
                 home,
@@ -196,19 +211,406 @@ def _emit_spec_messages(home: Path, project: str, items: list[tuple[str, str, st
         )
 
 
-def _sync_project_unlocked(  # noqa: C901 - D3 residual (touch when next changing YAML sync)
+@dataclasses.dataclass
+class _Sync:
+    """State of one ``_sync_project_unlocked`` pass, shared by its stages (one function per stage below)."""
+
+    conn: Any
+    project: Project
+    cache: dict
+    home: Path | None
+    force: bool
+    preserve_status: bool
+    allow_remote: bool
+    max_queued: int  # W4.11: max queued tasks per project (default 500); warn but do not delete
+    aliases: dict  # {old project id: new} from `tq project rename`
+    existing: dict[str, str]  # F-060: task_id -> status, loaded before scanning files
+    existing_enabled: dict[str, int]
+    admitted: int
+    found: set[str] = dataclasses.field(default_factory=set)  # ids present in a YAML (never cleaned up)
+    pending_msgs: list[tuple[str, str, str]] = dataclasses.field(default_factory=list)  # (kind, file, text)
+    pending_cache: dict[str, tuple] = dataclasses.field(default_factory=dict)
+    dirty: bool = False  # W4.3: only commit if at least one write was needed
+    upserted: int = 0
+    deleted: int = 0
+
+
+_YAML_SIZE_CAP = 512 * 1024  # W4.11: bigger files are skipped before read_text
+
+
+def _keep_registered(s: _Sync, yaml_path: Path) -> None:
+    """F-076: rows already registered from this path survive cleanup (a skipped/broken file is not a deleted one)."""
+    for kept in s.conn.execute(
+        "SELECT task_id FROM tasks WHERE project = ? AND yaml_source = ?", (s.project.name, str(yaml_path))
+    ):
+        s.found.add(kept["task_id"])
+
+
+def _apply_cache_hit(s: _Sync, cached: tuple) -> None:
+    """File unchanged since the last parse (F-040): skip the full upsert, but push drifted ``enabled`` flags.
+
+    F-262: never re-enable an operator-paused row (status=disabled) from the cache alone. F-311: compare in Python and
+    write only real drift; the disable direction mirrors the upsert's status CASE and never touches a running row.
+    """
+    s.found.update(cached[2])
+    for tid, en in zip(cached[2], cached[4], strict=True):
+        cur_en = s.existing_enabled.get(tid)
+        if cur_en is None or cur_en == int(en):
+            continue
+        if int(en):
+            if s.existing.get(tid) == "disabled":
+                continue
+            cur = s.conn.execute(
+                "UPDATE tasks SET enabled = 1, updated_at = ? "
+                "WHERE project = ? AND task_id = ? AND enabled != 1 AND status != 'disabled'",
+                (_now(), s.project.name, tid),
+            )
+        else:
+            cur = s.conn.execute(
+                "UPDATE tasks SET enabled = 0, updated_at = ?, status = CASE "
+                "WHEN status IN ('queued','interrupted','failed','suspended','unknown') THEN 'disabled' "
+                "ELSE status END "
+                "WHERE project = ? AND task_id = ? AND enabled != 0 AND status != 'running'",
+                (_now(), s.project.name, tid),
+            )
+        if (cur.rowcount or 0) > 0:
+            s.dirty = True
+            s.upserted += 1
+
+
+def _skip_unchanged_failure(s: _Sync, yaml_path: Path, failed: tuple[int, str]) -> None:
+    """Unchanged since it last failed: already warned; keep its rows and stay quiet.
+
+    F-313: but the scheduler overwrites block_reason, which would hide that the broken file's old definition is still
+    what runs - put the note back (a no-op write when it is still there).
+    """
+    cur = s.conn.execute(
+        "UPDATE tasks SET block_reason = ? WHERE project = ? AND yaml_source = ? "
+        "AND status != 'running' AND COALESCE(block_reason, '') NOT LIKE 'invalid_yaml:%'",
+        (failed[1], s.project.name, str(yaml_path)),
+    )
+    if (cur.rowcount or 0) > 0:
+        s.dirty = True
+    s.found.add(yaml_path.stem)
+    _keep_registered(s, yaml_path)
+
+
+def _parse_and_upsert(s: _Sync, yaml_path: Path, key: str, mtime_ns: int | None, yaml_size: int) -> None:
+    """Parse one file (R10: >=1 tasks, >1 for matrix YAMLs) and upsert its tasks without committing."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        task_list = parse_task_yaml_many(yaml_path, s.project, allow_remote_notify=s.allow_remote)
+    for w in caught:
+        if issubclass(w.category, UserWarning):
+            s.pending_msgs.append(("spec.warning", yaml_path.name, str(w.message)))
+    file_skipped = False
+    _FAILED_YAML.pop(key, None)
+    for task in task_list:
+        if s.aliases and (task.depends_on or task.depends_on_any):
+            # After `tq project rename`, YAMLs written with the old id keep working.
+            task = dataclasses.replace(
+                task,
+                depends_on=canonical_dep_refs(task.depends_on, s.aliases),
+                depends_on_any=canonical_dep_refs(task.depends_on_any, s.aliases),
+            )
+        # F-060: mark present before cap logic so cleanup never deletes YAML-backed tasks merely because the
+        # admission cap is full.
+        s.found.add(task.task_id)
+        genuinely_new = task.task_id not in s.existing
+        old_status = s.existing.get(task.task_id)
+        # F-310: only a disabled row is promoted back to queued by the upsert; a completed one keeps its status, so
+        # counting it as admitted caused false "cap reached" skips and a re-parse every sync.
+        re_enabled = not genuinely_new and task.enabled and old_status == "disabled"
+        if s.max_queued > 0 and (genuinely_new or re_enabled) and task.enabled and s.admitted >= s.max_queued:
+            print(
+                f"[queue] {_ts()} warn: {s.project.name}: task {task.task_id} skipped "
+                f"(max_queued_tasks_per_project={s.max_queued} reached)",
+                file=sys.stderr,
+            )
+            file_skipped = True
+            continue
+        # F-308: the upsert is a no-op for a running row, so an edit made while the task runs would be lost if the
+        # file were cached with its new mtime. Leave it uncached; the next sync applies it.
+        if old_status == "running":
+            file_skipped = True
+        # Batch: execute without committing; commit once after the loop.
+        _upsert_task_no_commit(s.conn, task)
+        kept = s.preserve_status and old_status is not None and old_status != "running"
+        if kept:
+            # F-389: keep `enabled` together with the status - restoring only the status left
+            # disabled+enabled=1 / queued+enabled=0 rows behind.
+            s.conn.execute(
+                "UPDATE tasks SET status = ?, enabled = ? WHERE project = ? AND task_id = ?",
+                (old_status, s.existing_enabled.get(task.task_id, 1), s.project.name, task.task_id),
+            )
+        # F-218: the file parses again - drop a stale parse-error annotation.
+        s.conn.execute(
+            "UPDATE tasks SET block_reason = NULL "
+            "WHERE project = ? AND task_id = ? AND block_reason LIKE 'invalid_yaml:%'",
+            (s.project.name, task.task_id),
+        )
+        s.upserted += 1
+        if genuinely_new:
+            stamp_provenance(s.conn, s.project.name, [task.task_id], "yaml", commit=False)
+        s.dirty = True
+        if (genuinely_new or re_enabled) and task.enabled and not kept:  # F-389: kept rows were not admitted
+            s.admitted += 1
+            s.existing[task.task_id] = "queued"
+    # Only remember the file once every task was upserted (and, later, the batch committed); a failed/skipped upsert
+    # must be retried on the next sync.
+    if mtime_ns is not None and not file_skipped:
+        # F-235/F-261: cache ids + enabled flags only - never pin QueueTask objects.
+        s.pending_cache[key] = (
+            mtime_ns,
+            YAML_PARSER_GEN,
+            tuple(t.task_id for t in task_list),
+            int(yaml_size),
+            tuple(1 if t.enabled else 0 for t in task_list),
+        )
+
+
+def _note_db_error(s: _Sync, yaml_path: Path, exc: sqlite3.Error) -> None:
+    """F-309: a database problem ("database is locked") is not a bad file. No spec.invalid message, no invalid_yaml
+    note and no warn-once pin: keep this file's rows and let the next sync retry it."""
+    print(
+        f"[queue] {_ts()} warn: {s.project.name}: database error while syncing {yaml_path.name}: {exc} (will retry)",
+        file=sys.stderr,
+    )
+    s.found.add(yaml_path.stem)
+    try:
+        _keep_registered(s, yaml_path)
+    except sqlite3.Error:
+        pass
+
+
+def _note_invalid_file(s: _Sync, yaml_path: Path, exc: Exception) -> None:
+    """A bad YAML file is disabled (or annotated), not the whole sync."""
+    s.pending_msgs.append(("spec.invalid", yaml_path.name, str(exc)))
+    try:
+        _FAILED_YAML[str(yaml_path)] = (yaml_path.stat().st_mtime_ns, f"invalid_yaml: {exc} in {yaml_path.name}")
+    except OSError:
+        pass
+    print(f"[queue] {_ts()} warn: {s.project.name}: failed to parse {yaml_path.name}: {exc}", file=sys.stderr)
+    # I-14: surface the parse error in tq list / the UI.
+    try:
+        stem = yaml_path.stem
+        msg = f"invalid_yaml: {exc} in {yaml_path.name}"
+        # F-218: rows already registered from this file keep their status (a completed task flipped to disabled
+        # would be re-queued, i.e. re-run, once the file parses again); only annotate them. A sentinel row is
+        # inserted only for a file that never parsed.
+        cur = s.conn.execute(
+            "UPDATE tasks SET block_reason = ?, updated_at = ? "
+            "WHERE project = ? AND (yaml_source = ? OR task_id = ?) AND status != 'running'",
+            (msg, _now(), s.project.name, str(yaml_path), stem),
+        )
+        known = s.conn.execute(
+            "SELECT 1 FROM tasks WHERE project = ? AND (yaml_source = ? OR task_id = ?) LIMIT 1",
+            (s.project.name, str(yaml_path), stem),
+        ).fetchone()
+        if known is None:
+            s.conn.execute(
+                "INSERT INTO tasks (project, task_id, status, enabled, block_reason, "
+                "command, enqueued_at, updated_at) VALUES (?, ?, 'disabled', 0, ?, '', ?, ?)",
+                (s.project.name, stem, msg, _now(), _now()),
+            )
+        s.dirty = s.dirty or known is None or (cur.rowcount or 0) > 0
+        s.found.add(stem)
+        # Keep every task already registered from this file (matrix / multi-doc ids differ from the stem), or
+        # delete-missing cleanup wipes them and their history on a half-saved edit.
+        _keep_registered(s, yaml_path)
+    except Exception as exc2:  # noqa: BLE001 - a failed sentinel write must roll back, whatever the cause
+        # A failed DML leaves the implicit transaction open, holding the write lock and starving every HTTP write.
+        if not s.dirty:
+            s.conn.rollback()
+        print(
+            f"[queue] {_ts()} warn: could not upsert disabled sentinel for {yaml_path.name}: {exc2}",
+            file=sys.stderr,
+        )
+
+
+def _sync_one_file(s: _Sync, yaml_path: Path) -> None:
+    """Reconcile one YAML file: skip it (oversized / unchanged / unchanged failure) or parse and upsert it."""
+    global _yaml_cache_hits, _yaml_cache_misses
+    try:
+        try:
+            yaml_size = yaml_path.stat().st_size
+        except OSError:
+            yaml_size = 0
+        if yaml_size > _YAML_SIZE_CAP:
+            print(
+                f"[queue] {_ts()} warn: {s.project.name}: skipping {yaml_path.name} "
+                f"({yaml_size // 1024} KiB > {_YAML_SIZE_CAP // 1024} KiB cap)",
+                file=sys.stderr,
+            )
+            _keep_registered(s, yaml_path)  # F-076: not parsed, but its rows must survive cleanup
+            return
+        # W4.3: skip re-parsing files that haven't changed since last sync.
+        key = str(yaml_path)
+        try:
+            mtime_ns = yaml_path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = None
+        failed = _FAILED_YAML.get(key)
+        if not s.force and mtime_ns is not None and failed is not None and failed[0] == mtime_ns:
+            _skip_unchanged_failure(s, yaml_path, failed)
+            return
+        cached = s.cache.get(key)
+        if (
+            not s.force
+            and mtime_ns is not None
+            and cached is not None
+            and len(cached) >= 5
+            and cached[0] == mtime_ns
+            and cached[1] == YAML_PARSER_GEN
+            and cached[2] is not None
+            and cached[4] is not None
+        ):
+            _yaml_cache_hits += 1
+            _apply_cache_hit(s, cached)
+            return
+        _yaml_cache_misses += 1
+        _parse_and_upsert(s, yaml_path, key, mtime_ns, yaml_size)
+    except sqlite3.Error as exc:
+        _note_db_error(s, yaml_path, exc)
+    except Exception as exc:  # noqa: BLE001 - a bad YAML file is disabled, not the whole sync
+        _note_invalid_file(s, yaml_path, exc)
+
+
+def _log_cap_summary(s: _Sync) -> None:
+    """W4.11: summary if the cap was hit - re-query for an accurate post-loop count."""
+    if s.max_queued <= 0:
+        return
+    count = s.conn.execute(
+        "SELECT COUNT(*) FROM tasks WHERE project = ? AND status NOT IN ('disabled', 'completed')",
+        (s.project.name,),
+    ).fetchone()[0]
+    if count >= s.max_queued:
+        print(
+            f"[queue] {_ts()} info: {s.project.name}: {count} tasks admitted "
+            f"(cap max_queued_tasks_per_project={s.max_queued}).",
+            file=sys.stderr,
+        )
+
+
+def _commit_batch(s: _Sync) -> None:
+    """W4.3: one commit for all upserts accumulated while scanning files."""
+    if not s.dirty:
+        return
+    try:
+        s.conn.commit()
+    except sqlite3.Error as exc:
+        # F-158: roll back so the connection is not left holding a failed txn that blocks later HTTP writers.
+        try:
+            s.conn.rollback()
+        except sqlite3.Error:
+            pass
+        s.pending_cache.clear()
+        print(f"[queue] {_ts()} warn: {s.project.name}: batch upsert commit failed: {exc}", file=sys.stderr)
+
+
+def _store_pending_cache(s: _Sync) -> None:
+    """Remember the files that were upserted and committed; evict the oldest past the entry / byte budget."""
+    global _yaml_cache_bytes
+    cache = s.cache
+    for k, v in s.pending_cache.items():
+        old = cache.pop(k, None)
+        if cache is _yaml_mtime_cache and old is not None:
+            _yaml_cache_bytes -= int(old[3]) if len(old) >= 4 else 0
+        cache[k] = v
+        if cache is _yaml_mtime_cache:
+            _yaml_cache_bytes += int(v[3])
+        while len(cache) > _YAML_CACHE_MAX or (
+            cache is _yaml_mtime_cache and _yaml_cache_bytes > _YAML_CACHE_MAX_BYTES
+        ):
+            evicted = cache.pop(next(iter(cache)))
+            if cache is _yaml_mtime_cache:
+                _yaml_cache_bytes -= int(evicted[3]) if len(evicted) >= 4 else 0
+
+
+def _forget_gone_cache_entries(s: _Sync, yaml_paths: list[Path], *, purge_failed: bool) -> None:
+    """F-070: drop cache entries for paths no longer present under this queue_dir (and, F-313, broken-file memory)."""
+    global _yaml_cache_bytes
+    live_keys = {str(p) for p in yaml_paths}
+    qdir_str = str(s.project.queue_dir)
+    qdir_resolved = Path(_resolved(qdir_str))  # F-349: the TTL cache, not a syscall per sync
+    dir_memo: dict[str, bool] = {}
+    for k in list(s.cache):
+        try:
+            if k not in live_keys and _in_queue_dir(k, qdir_str, qdir_resolved, dir_memo):
+                old = s.cache.pop(k, None)
+                if s.cache is _yaml_mtime_cache and old is not None:
+                    _yaml_cache_bytes -= int(old[3]) if len(old) >= 4 else 0
+        except (OSError, TypeError, ValueError):
+            continue
+    if purge_failed:
+        # F-313: forget broken files that no longer exist (deleted or renamed), so the dict cannot grow forever.
+        for k in list(_FAILED_YAML):
+            try:
+                if k not in live_keys and _in_queue_dir(k, qdir_str, qdir_resolved, dir_memo):
+                    _FAILED_YAML.pop(k, None)
+            except (OSError, TypeError, ValueError):
+                continue
+
+
+def _unregister_missing(s: _Sync) -> None:
+    """Clean up tasks in the database that no longer have YAML files.
+
+    A transient SQLite lock here must never crash the daemon (it did: one "database is locked" in this DELETE killed
+    the whole process, orphaning every running task's monitoring).
+    """
+    try:
+        db_tasks = s.conn.execute("SELECT task_id, status FROM tasks WHERE project = ?", (s.project.name,)).fetchall()
+        deleted_any = False
+        for row in db_tasks:
+            tid = row["task_id"]
+            if tid in s.found or row["status"] == "running":
+                continue
+            # F-312: re-check the status in the DELETE itself; a worker may have claimed the task since the SELECT
+            # above, and its runs must only go with a row that actually went.
+            gone = s.conn.execute(
+                "DELETE FROM tasks WHERE project = ? AND task_id = ? AND status != 'running'",
+                (s.project.name, tid),
+            ).rowcount
+            if not gone:
+                continue
+            s.conn.execute("DELETE FROM runs WHERE project = ? AND task_id = ?", (s.project.name, tid))
+            deleted_any = True
+            s.deleted += 1
+            print(f"[queue] {_ts()} unregistered old task: {s.project.name}/{tid}", flush=True)
+        if deleted_any:
+            s.conn.commit()
+    except sqlite3.Error as exc:
+        # F-312: never leave a half-done delete (task row gone, its runs orphaned) for a later commit to keep.
+        try:
+            s.conn.rollback()
+        except sqlite3.Error:
+            pass
+        print(
+            f"[queue] {_ts()} warn: {s.project.name}: sync cleanup failed (will retry next sync): {exc}",
+            file=sys.stderr,
+        )
+
+
+def _sync_project_unlocked(
     conn,
     project: Project,
     *,
     cache: dict | None = None,
     home: Path | None = None,
     force: bool = False,
+    delete_missing: bool = True,
+    preserve_status: bool = False,
 ) -> dict[str, int]:
     """Reconcile one project's YAMLs into the DB. ``force`` ignores the mtime cache (re-parse all).
+    ``delete_missing=False`` never unregisters tasks whose YAML is absent; ``preserve_status=True`` keeps every
+    existing row's status (definition fields still update). Relocate uses both: moving a folder must not re-queue
+    finished tasks whose YAML still says ``enabled: true``, and the status is kept inside the same transaction so
+    the scheduler never sees the intermediate state.
 
+    Stages: guard the folder, load what the DB already has, scan each file (`_sync_one_file`), commit once, emit
+    messages, remember parsed files, unregister vanished tasks, forget vanished files.
     Returns ``{"upserted": n, "deleted": m}`` for this call (F-119 metrics).
     """
-    global _yaml_cache_bytes, _yaml_cache_hits, _yaml_cache_misses
     empty = {"upserted": 0, "deleted": 0}
     if cache is None:
         cache = _yaml_mtime_cache
@@ -230,26 +632,26 @@ def _sync_project_unlocked(  # noqa: C901 - D3 residual (touch when next changin
     from tqdaemon.db import get_config
 
     cfg = get_config(conn)
-    allow_remote = bool(cfg.get("notify_allow_remote"))
-    # W4.11: max queued tasks per project (default 500); warn but do not delete.
-    _max_queued = int(cfg.get("max_queued_tasks_per_project", 500))
-    found_task_ids: set[str] = set()
-    _aliases = alias_map(conn)  # {old project id: new} from `tq project rename`
-    pending_msgs: list[tuple[str, str, str]] = []  # (kind, file, text) -> project messages after the commit
-    dirty = False  # W4.3: only commit if at least one upsert was needed
-    upserted = 0
-    deleted = 0
+    # F-060: presence vs admission - load existing IDs before scanning files.
+    rows = conn.execute("SELECT task_id, status, enabled FROM tasks WHERE project = ?", (project.name,)).fetchall()
+    existing = {r["task_id"]: r["status"] for r in rows}
+    s = _Sync(
+        conn=conn,
+        project=project,
+        cache=cache,
+        home=home,
+        force=force,
+        preserve_status=preserve_status,
+        allow_remote=bool(cfg.get("notify_allow_remote")),
+        max_queued=int(cfg.get("max_queued_tasks_per_project", 500)),
+        aliases=alias_map(conn),
+        existing=existing,
+        existing_enabled={r["task_id"]: int(r["enabled"] or 0) for r in rows},
+        admitted=sum(1 for status in existing.values() if status not in ("disabled", "completed")),
+    )
 
-    # F-060: presence vs admission — load existing IDs before scanning files.
-    existing_rows = conn.execute(
-        "SELECT task_id, status FROM tasks WHERE project = ?",
-        (project.name,),
-    ).fetchall()
-    existing: dict[str, str] = {r["task_id"]: r["status"] for r in existing_rows}
-    admitted = sum(1 for status in existing.values() if status not in ("disabled", "completed"))
-
-    # F-079: materialize the listing first. Path.glob on a vanished dir returns []
-    # (no OSError); if we then DELETE every missing task_id we wipe the project.
+    # F-079: materialize the listing first. Path.glob on a vanished dir returns [] (no OSError); if we then DELETE
+    # every missing task_id we wipe the project.
     try:
         yaml_paths = list(iter_queue_files(project.queue_dir))
     except OSError as exc:
@@ -265,289 +667,34 @@ def _sync_project_unlocked(  # noqa: C901 - D3 residual (touch when next changin
             file=sys.stderr,
         )
         return empty
-    enumerated_ok = True
 
-    pending_cache: dict[str, tuple] = {}
     for yaml_path in yaml_paths:
-        try:
-            # W4.11: skip oversized YAML files before read_text (512 KiB cap).
-            _YAML_SIZE_CAP = 512 * 1024
-            try:
-                yaml_size = yaml_path.stat().st_size
-            except OSError:
-                yaml_size = 0
-            if yaml_size > _YAML_SIZE_CAP:
-                print(
-                    f"[queue] {_ts()} warn: {project.name}: skipping {yaml_path.name} "
-                    f"({yaml_size // 1024} KiB > {_YAML_SIZE_CAP // 1024} KiB cap)",
-                    file=sys.stderr,
-                )
-                # F-076: do not parse, but keep rows already registered from this
-                # path. Otherwise cleanup treats the file as gone and deletes them.
-                for _kept in conn.execute(
-                    "SELECT task_id FROM tasks WHERE project = ? AND yaml_source = ?",
-                    (project.name, str(yaml_path)),
-                ):
-                    found_task_ids.add(_kept["task_id"])
-                continue
-
-            # W4.3: skip re-parsing files that haven't changed since last sync.
-            key = str(yaml_path)
-            try:
-                mtime_ns = yaml_path.stat().st_mtime_ns
-            except OSError:
-                mtime_ns = None
-            _cached = cache.get(key)
-            if (
-                not force
-                and mtime_ns is not None
-                and _cached is not None
-                and len(_cached) >= 5
-                and _cached[0] == mtime_ns
-                and _cached[1] == YAML_PARSER_GEN
-                and _cached[2] is not None
-                and _cached[4] is not None
-            ):
-                _yaml_cache_hits += 1
-                # F-040: file unchanged — skip full upsert to avoid constant WAL churn
-                found_task_ids.update(_cached[2])
-                # F-261: still push YAML enabled flags into DB when they drifted.
-                for tid, en in zip(_cached[2], _cached[4], strict=True):
-                    cur = conn.execute(
-                        "UPDATE tasks SET enabled = ?, updated_at = ? "
-                        "WHERE project = ? AND task_id = ? AND enabled != ?",
-                        (int(en), _now(), project.name, tid, int(en)),
-                    )
-                    if (cur.rowcount or 0) > 0:
-                        dirty = True
-                        upserted += 1
-                continue
-            _yaml_cache_misses += 1
-
-            # R10: parse_task_yaml_many returns >=1 tasks (>1 for matrix: YAMLs)
-            with warnings.catch_warnings(record=True) as _caught:
-                warnings.simplefilter("always")
-                task_list = parse_task_yaml_many(yaml_path, project, allow_remote_notify=allow_remote)
-            for _w in _caught:
-                if issubclass(_w.category, UserWarning):
-                    pending_msgs.append(("spec.warning", yaml_path.name, str(_w.message)))
-            _file_skipped = False
-            for task in task_list:
-                if _aliases and (task.depends_on or task.depends_on_any):
-                    # After `tq project rename`, YAMLs written with the old id keep working.
-                    task = dataclasses.replace(
-                        task,
-                        depends_on=canonical_dep_refs(task.depends_on, _aliases),
-                        depends_on_any=canonical_dep_refs(task.depends_on_any, _aliases),
-                    )
-                # F-060: mark present before cap logic so cleanup never deletes
-                # YAML-backed tasks merely because the admission cap is full.
-                found_task_ids.add(task.task_id)
-                genuinely_new = task.task_id not in existing
-                old_status = existing.get(task.task_id)
-                re_enabled = not genuinely_new and task.enabled and old_status in ("disabled", "completed")
-                if _max_queued > 0 and (genuinely_new or re_enabled) and task.enabled and admitted >= _max_queued:
-                    print(
-                        f"[queue] {_ts()} warn: {project.name}: task {task.task_id} skipped "
-                        f"(max_queued_tasks_per_project={_max_queued} reached)",
-                        file=sys.stderr,
-                    )
-                    _file_skipped = True
-                    continue
-                # Batch: execute without committing; commit once after the loop.
-                _upsert_task_no_commit(conn, task)
-                # F-218: the file parses again — drop a stale parse-error annotation.
-                conn.execute(
-                    "UPDATE tasks SET block_reason = NULL "
-                    "WHERE project = ? AND task_id = ? AND block_reason LIKE 'invalid_yaml:%'",
-                    (project.name, task.task_id),
-                )
-                upserted += 1
-                if genuinely_new:
-                    stamp_provenance(conn, project.name, [task.task_id], "yaml", commit=False)
-                dirty = True
-                if (genuinely_new or re_enabled) and task.enabled:
-                    admitted += 1
-                    existing[task.task_id] = "queued"
-            # Only remember the file once every task was upserted (and, below, the batch
-            # committed); a failed/skipped upsert must be retried on the next sync.
-            if mtime_ns is not None and not _file_skipped:
-                # F-235/F-261: cache ids + enabled flags only — never pin QueueTask objects.
-                pending_cache[key] = (
-                    mtime_ns,
-                    YAML_PARSER_GEN,
-                    tuple(t.task_id for t in task_list),
-                    int(yaml_size),
-                    tuple(1 if t.enabled else 0 for t in task_list),
-                )
-        except Exception as exc:  # noqa: BLE001 - a bad YAML file is disabled, not the whole sync
-            pending_msgs.append(("spec.invalid", yaml_path.name, str(exc)))
-            print(
-                f"[queue] {_ts()} warn: {project.name}: failed to parse {yaml_path.name}: {exc}",
-                file=sys.stderr,
-            )
-            # I-14: surface the parse error in tq list / the UI.
-            try:
-                stem = yaml_path.stem
-                msg = f"invalid_yaml: {exc} in {yaml_path.name}"
-                # F-218: rows already registered from this file keep their status (a
-                # completed task flipped to disabled would be re-queued, i.e. re-run,
-                # once the file parses again); only annotate them. A sentinel row is
-                # inserted only for a file that never parsed.
-                cur = conn.execute(
-                    "UPDATE tasks SET block_reason = ?, updated_at = ? "
-                    "WHERE project = ? AND (yaml_source = ? OR task_id = ?) AND status != 'running'",
-                    (msg, _now(), project.name, str(yaml_path), stem),
-                )
-                known = conn.execute(
-                    "SELECT 1 FROM tasks WHERE project = ? AND (yaml_source = ? OR task_id = ?) LIMIT 1",
-                    (project.name, str(yaml_path), stem),
-                ).fetchone()
-                if known is None:
-                    conn.execute(
-                        "INSERT INTO tasks (project, task_id, status, enabled, block_reason, "
-                        "command, enqueued_at, updated_at) VALUES (?, ?, 'disabled', 0, ?, '', ?, ?)",
-                        (project.name, stem, msg, _now(), _now()),
-                    )
-                dirty = dirty or known is None or (cur.rowcount or 0) > 0
-                found_task_ids.add(stem)
-                # Keep every task already registered from this file (matrix / multi-doc
-                # ids differ from the stem), or delete-missing cleanup wipes them and
-                # their history on a half-saved edit.
-                for _kept in conn.execute(
-                    "SELECT task_id FROM tasks WHERE project = ? AND yaml_source = ?",
-                    (project.name, str(yaml_path)),
-                ):
-                    found_task_ids.add(_kept["task_id"])
-            except Exception as _exc2:  # noqa: BLE001 - a failed sentinel write must roll back, whatever the cause
-                # A failed DML leaves the implicit transaction open, holding the
-                # write lock and starving every HTTP write (retry, lease renew).
-                if not dirty:
-                    conn.rollback()
-                print(
-                    f"[queue] {_ts()} warn: could not upsert disabled sentinel for {yaml_path.name}: {_exc2}",
-                    file=sys.stderr,
-                )
-
-    # W4.11: summary if cap was hit — re-query for accurate post-loop count.
-    if _max_queued > 0:
-        _final_count = conn.execute(
-            "SELECT COUNT(*) FROM tasks WHERE project = ? AND status NOT IN ('disabled', 'completed')",
-            (project.name,),
-        ).fetchone()[0]
-        if _final_count >= _max_queued:
-            print(
-                f"[queue] {_ts()} info: {project.name}: {_final_count} tasks admitted "
-                f"(cap max_queued_tasks_per_project={_max_queued}).",
-                file=sys.stderr,
-            )
-
-    # W4.3: batch commit for all upserts accumulated in the parse loop above.
-    if dirty:
-        try:
-            conn.commit()
-        except sqlite3.Error as exc:
-            # F-158: roll back so the connection is not left holding a failed txn
-            # that blocks later HTTP writers on the same connection.
-            try:
-                conn.rollback()
-            except sqlite3.Error:
-                pass
-            pending_cache.clear()
-            print(f"[queue] {_ts()} warn: {project.name}: batch upsert commit failed: {exc}", file=sys.stderr)
-    if pending_msgs and home is not None:
-        _emit_spec_messages(home, project.name, pending_msgs)
-    if dirty and home is not None:
+        _sync_one_file(s, yaml_path)
+    _log_cap_summary(s)
+    _commit_batch(s)
+    if s.pending_msgs and home is not None:
+        _emit_spec_messages(home, project.name, s.pending_msgs)
+    if s.dirty and home is not None:
         _check_broken_deps(conn, home, project.name)
-    for _k, _v in pending_cache.items():
-        old = cache.pop(_k, None)
-        if cache is _yaml_mtime_cache and old is not None:
-            _yaml_cache_bytes -= int(old[3]) if len(old) >= 4 else 0
-        cache[_k] = _v
-        if cache is _yaml_mtime_cache:
-            _yaml_cache_bytes += int(_v[3])
-        while len(cache) > _YAML_CACHE_MAX or (
-            cache is _yaml_mtime_cache and _yaml_cache_bytes > _YAML_CACHE_MAX_BYTES
-        ):
-            evicted_key = next(iter(cache))
-            evicted = cache.pop(evicted_key)
-            if cache is _yaml_mtime_cache:
-                _yaml_cache_bytes -= int(evicted[3]) if len(evicted) >= 4 else 0
+    _store_pending_cache(s)
 
-    # Clean up tasks in database that no longer have YAML files.
-    # A transient SQLite lock here must never crash the daemon (it did:
-    # this DELETE previously had no exception handling, unlike the parse
-    # loop above it -- one "database is locked" here killed the whole
-    # process, orphaning every currently-running task's monitoring).
-    # F-079: only DELETE when enumeration succeeded and the dir is still present.
-    # Guard: if the project had tasks before and now zero YAMLs were found, the
-    # queue dir may be temporarily empty (network mount, transient FS hiccup).
-    # Skip cleanup in that case rather than wiping every task.
-    if found_task_ids == set() and existing:
+    # F-079: only DELETE when enumeration succeeded and the dir is still present. Guard: if the project had tasks
+    # before and now zero YAMLs were found, the queue dir may be temporarily empty (network mount, transient FS
+    # hiccup). Skip cleanup in that case rather than wiping every task.
+    if not s.found and s.existing:
         print(
             f"[queue] {_ts()} warn: {project.name}: 0 YAML files found but "
-            f"{len(existing)} task(s) in DB — skipping cleanup (transient empty dir?)",
+            f"{len(s.existing)} task(s) in DB — skipping cleanup (transient empty dir?)",
             file=sys.stderr,
             flush=True,
         )
-        # Still evict mtime cache entries for paths that are gone (F-070 partial).
-        live_keys = {str(p) for p in yaml_paths}
-        qdir_resolved = Path(_resolved(str(project.queue_dir)))
-        qdir_str = str(project.queue_dir)
-        for k in list(cache):
-            try:
-                if k not in live_keys and _in_queue_dir(k, qdir_str, qdir_resolved):
-                    old = cache.pop(k, None)
-                    if cache is _yaml_mtime_cache and old is not None:
-                        _yaml_cache_bytes -= int(old[3]) if len(old) >= 4 else 0
-            except (OSError, TypeError, ValueError):
-                continue
-        return {"upserted": upserted, "deleted": 0}
-    if enumerated_ok and project.queue_dir.is_dir():
-        try:
-            db_tasks = conn.execute("SELECT task_id, status FROM tasks WHERE project = ?", (project.name,)).fetchall()
-            deleted_any = False
-            for row in db_tasks:
-                tid = row["task_id"]
-                if tid not in found_task_ids:
-                    if row["status"] != "running":
-                        conn.execute(
-                            "DELETE FROM tasks WHERE project = ? AND task_id = ?",
-                            (project.name, tid),
-                        )
-                        conn.execute(
-                            "DELETE FROM runs WHERE project = ? AND task_id = ?",
-                            (project.name, tid),
-                        )
-                        deleted_any = True
-                        deleted += 1
-                        print(f"[queue] {_ts()} unregistered old task: {project.name}/{tid}", flush=True)
-            if deleted_any:
-                conn.commit()
-        except sqlite3.Error as exc:
-            print(
-                f"[queue] {_ts()} warn: {project.name}: sync cleanup failed (will retry next sync): {exc}",
-                file=sys.stderr,
-            )
-
-    # F-070: drop cache entries for paths no longer present under this queue_dir.
-    if enumerated_ok and project.queue_dir.is_dir():
-        live_keys = {str(p) for p in yaml_paths}
-        qdir_resolved = project.queue_dir.resolve()
-        qdir_str = str(project.queue_dir)
-        stale = []
-        dir_memo: dict[str, bool] = {}
-        for k in list(cache):
-            try:
-                if k not in live_keys and _in_queue_dir(k, qdir_str, qdir_resolved, dir_memo):
-                    stale.append(k)
-            except (OSError, TypeError, ValueError):
-                continue
-        for k in stale:
-            old = cache.pop(k, None)
-            if cache is _yaml_mtime_cache and old is not None:
-                _yaml_cache_bytes -= int(old[3]) if len(old) >= 4 else 0
-    return {"upserted": upserted, "deleted": deleted}
+        _forget_gone_cache_entries(s, yaml_paths, purge_failed=False)  # still evict paths that are gone (F-070 partial)
+        return {"upserted": s.upserted, "deleted": 0}
+    if delete_missing and project.queue_dir.is_dir():
+        _unregister_missing(s)
+    if project.queue_dir.is_dir():
+        _forget_gone_cache_entries(s, yaml_paths, purge_failed=True)
+    return {"upserted": s.upserted, "deleted": s.deleted}
 
 
-from tqdaemon._time import _ts  # noqa: E402 (after local imports)
+from tqdaemon._time import _ts

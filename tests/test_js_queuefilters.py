@@ -48,13 +48,16 @@ g.tqApplySavedFilter('f1');
 r.applied = [S.queueStatusFilter, S.savedToday, S.queuePage, doc.getElementById('queue-search').value, refreshed, g.localStorage.getItem('tq_status')];
 g.tqApplySavedFilter('nope');
 r.unknown = refreshed;
-g.window.prompt = () => 'My filter';
+// F-285: the name is asked in a modal. Type into its input, then press the primary (Save) button.
+const answer = async (text) => {
+  doc.getElementById('tq-save-filter-name').value = text;
+  await doc.getElementById('gen-modal-footer').children[1].onclick();
+};
 S.queueStatusFilter = 'failed'; doc.getElementById('queue-search').value = ' zz ';
-g.tqSaveCurrentFilter();
+const p1 = g.tqSaveCurrentFilter(); await answer('My filter'); await p1;
 const saved = S.savedFilters[1];
 r.saved = [saved.name, saved.status, saved.search, saved.today, toasts.pop()];
-g.window.prompt = () => '   ';
-g.tqSaveCurrentFilter();
+const p2 = g.tqSaveCurrentFilter(); await answer('   '); await p2;
 r.blank = S.savedFilters.length;
 const ev = { stopped: false, stopPropagation() { this.stopped = true; } };
 g.tqDeleteSavedFilter('f1', ev);

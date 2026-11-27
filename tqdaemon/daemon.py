@@ -23,11 +23,11 @@ from typing import Any
 from tqdaemon import config as tqconfig
 from tqdaemon import errors as tqerr
 from tqdaemon._db_runs import finish_run, mark_stale_workers_offline, reclaim_expired_leases
-from tqdaemon._db_tasks import get_task, set_task_status, transition_task
+from tqdaemon._db_tasks import get_task, transition_task
 from tqdaemon._fmt import fmt_duration as _fmt_duration  # H1: shared helper
 from tqdaemon._time import (
     _now,
-    _ts,  # noqa: E402 (after local imports)
+    _ts,
 )
 from tqdaemon.config import Project, load_projects
 from tqdaemon.cron import check_cron_schedule as _check_cron_schedule
@@ -44,6 +44,7 @@ from tqdaemon.db import (
     release_master_lease,
     set_master_instance_id,
 )
+from tqdaemon.gpu_lock import holders_from_active_runs, sync_from_holders
 from tqdaemon.lease import (  # noqa: F401  (re-exported for callers/tests)
     MasterLease,
     MasterLeaseLockTimeout,
@@ -161,15 +162,15 @@ def rotate_own_log(home: Path, max_bytes: int = DAEMON_LOG_MAX_BYTES) -> bool:
 
 
 # F-208: pure helpers live in daemon_clock (re-exported for existing imports/tests).
-from tqdaemon.daemon_clock import clock_jump_threshold, is_clock_jump  # noqa: E402
-from tqdaemon.lifecycle import (  # noqa: E402,F401 - re-exported for existing callers
+from tqdaemon.daemon_clock import clock_jump_threshold, is_clock_jump
+from tqdaemon.lifecycle import (  # noqa: F401 - re-exported for existing callers
     BootClass,
     _count_recent_clock_jump_runs,
     adopt_live_runs,
     classify_daemon_boot,
     requeue_orphaned_running,
 )
-from tqdaemon.pressure import (  # noqa: E402,F401 - re-exported for existing callers
+from tqdaemon.pressure import (  # noqa: F401 - re-exported for existing callers
     RAM_PRESSURE,
     VRAM_PRESSURE,
     PressureSpec,
@@ -234,11 +235,8 @@ def _preempt_scavenger(
     if now - float(state.get("at", 0.0)) < cooldown:
         return False
 
-    def _stop_flag(k) -> int:
-        r = conn.execute("SELECT stop_requested FROM tasks WHERE project=? AND task_id=?", k).fetchone()
-        return int(r["stop_requested"] or 0) if r else 0
-
-    if any(_stop_flag(k) for k in scavs):
+    # F-404: one query for every running scavenger (was one SELECT each per tick).
+    if any(int(r["stop_requested"] or 0) for r in _rows_for_keys(conn, "stop_requested", scavs)):
         return False
     contender = conn.execute(
         "SELECT project, task_id FROM tasks WHERE status IN ('queued','stopped') "
@@ -301,6 +299,7 @@ def _detect_hung_remote(
     cfg: dict,
     hung_state: dict,
     tick_sec: float = 0.0,
+    home: Path | None = None,
 ) -> None:
     """I-17: Detect remote tasks with no stdout/progress for K ticks; re-queue idempotent ones.
 
@@ -367,15 +366,21 @@ def _detect_hung_remote(
                         f"({count} ticks no progress) → {dest}",
                         flush=True,
                     )
-                else:
-                    _note_block(
-                        conn,
+                elif count == hung_k and home is not None:
+                    # F-391: block_reason only lands on waiting rows (F-328), so the old hint on this *running*
+                    # task was a no-op that still committed every tick. Tell the project once per run instead.
+                    from tqdaemon.messages import emit
+
+                    emit(
+                        home,
+                        "task.hung",
                         row["project"],
-                        row["task_id"],
-                        tqerr.INFRA_HUNG,
-                        f"hung for {count} ticks on worker {row['worker_id']}; "
-                        f"set idempotent: true or execution_semantics: idempotent "
-                        f"in YAML to enable auto-reassign",
+                        task_id=row["task_id"],
+                        run_id=int(row["run_id"]),
+                        summary=f"no progress for {count} ticks on worker {row['worker_id']} ({tqerr.INFRA_HUNG})",
+                        body="Set `idempotent: true` or `execution_semantics: idempotent` in the YAML to let tqdaemon "
+                        "re-queue hung remote runs automatically; otherwise stop it or wait.",
+                        dedupe_key=f"task.hung:{row['task_id']}:{row['run_id']}",
                     )
                 continue
             print(
@@ -401,8 +406,8 @@ def _detect_hung_remote(
         raise
 
 
-from tqdaemon.stop_reasons import FORCED_STOP_REASONS as _FORCED_STOP_REASONS  # noqa: E402
-from tqdaemon.stop_reasons import PRESSURE_STOP_REASONS, stopped_by_for  # noqa: E402
+from tqdaemon.stop_reasons import FORCED_STOP_REASONS as _FORCED_STOP_REASONS
+from tqdaemon.stop_reasons import PRESSURE_STOP_REASONS, stopped_by_for
 
 
 def _recover_after_tick_failure(conn, active_runs: dict, home: Path | None, frozen_alerted=None) -> None:
@@ -575,12 +580,19 @@ def _collect_finished_runs(
                 frozen_alerted.discard(int(run.run_id))
             try:
                 if run.stop_reason == "frozen_restart":
-                    set_task_status(conn, key[0], key[1], STATUS_QUEUED)
-                    conn.execute(
-                        "UPDATE tasks SET last_error_code = NULL, block_reason = NULL "
-                        "WHERE project = ? AND task_id = ?",
-                        (key[0], key[1]),
+                    # F-325: one guarded transition + commit. The old unguarded set_task_status overwrote a
+                    # disable/cancel made since finalize, and its follow-up UPDATE was never committed, so the
+                    # write lock stayed held until some later commit.
+                    transition_task(
+                        conn,
+                        key[0],
+                        key[1],
+                        to=STATUS_QUEUED,
+                        from_=status,
+                        last_error_code=None,
+                        block_reason=None,
                     )
+                    conn.commit()
                 elif err_code == tqerr.RUN_CAP:
                     from tqdaemon.db import apply_cap_auto_retry
 
@@ -791,6 +803,10 @@ class _UsageAccumulator:
                 self.proj_cpu.clear()
             except sqlite3.Error as exc:
                 print(f"[queue] {_ts()} warn: project_usage flush failed: {exc}", file=sys.stderr)
+                try:
+                    conn.rollback()  # F-400: a half-applied decay must not hold the write lock or ride a later commit
+                except sqlite3.Error:
+                    pass
             self.last_decay = now
 
         # R10: hourly usage_snapshot flush. F-227: stamp the clock hour the samples were
@@ -816,6 +832,10 @@ class _UsageAccumulator:
                 self.op_since = None
             except sqlite3.Error as exc:
                 print(f"[queue] {_ts()} warn: usage_snapshot flush failed: {exc}", file=sys.stderr)
+                try:
+                    conn.rollback()  # F-400: same as project_usage above
+                except sqlite3.Error:
+                    pass
             self.last_flush = now
 
 
@@ -882,7 +902,7 @@ class _HardwareRefresher:
         return True
 
 
-def _handle_clock_jump(conn, active_runs: dict, *, gap: float, jump_thr: float) -> None:
+def _handle_clock_jump(conn, active_runs: dict, *, gap: float, jump_thr: float, home: Path | None = None) -> None:
     """F-001: wall-clock jump (sleep/hibernate wake) → stop locals + re-queue ghosts."""
     print(
         f"[queue] {_ts()} clock jump detected ({gap:.0f}s > {jump_thr:.0f}s); reclaiming running tasks",
@@ -890,12 +910,21 @@ def _handle_clock_jump(conn, active_runs: dict, *, gap: float, jump_thr: float) 
     )
     # Stop locals but do not finalize — requeue_orphaned_running owns DB
     # (finalize→interrupted would skip the status='running' requeue filter).
+    # F-326: stop in the background. A foreground stop() per run held the tick for N x (grace + 30 s) after a
+    # wake. Nothing is lost by not waiting: requeue_orphaned_running below reaps any process tree still alive
+    # (pid + create_time) before it re-queues, so a stop that failed here cannot leave a ghost that runs twice.
     for key, run in list(active_runs.items()):
         try:
-            run.stop()
+            run.stop(background=True)
         except Exception as exc:  # noqa: BLE001 - a stop failure must not stop the wake loop
             print(f"[queue] {_ts()} warn: stop after wake {task_key(*key)}: {exc}", file=sys.stderr)
         active_runs.pop(key, None)
+    if home is not None:
+        # F-402: the removed runs no longer hold the host GPU lock (it was only rebuilt at the next restart).
+        try:
+            sync_from_holders(home, holders_from_active_runs(active_runs))
+        except Exception:  # noqa: BLE001 - lock file is advisory
+            _log.debug("gpu.lock resync after clock jump failed", exc_info=True)
     grace = float(get_config(conn).get("graceful_stop_sec", 30))
     requeue_orphaned_running(conn, reason="clock-jump", graceful_sec=grace, gap_sec=gap)
 
@@ -916,10 +945,36 @@ def _revalidate_running_deps(conn, home: Path, active_runs: dict) -> None:
         )
 
 
+def _rows_for_keys(conn, cols: str, keys: list) -> list:
+    """``tasks`` rows for exact (project, task_id) keys, in bind-limit-safe chunks."""
+    out: list = []
+    for i in range(0, len(keys), 400):
+        chunk = keys[i : i + 400]
+        out.extend(
+            conn.execute(
+                f"SELECT {cols} FROM tasks WHERE (project, task_id) IN (VALUES "  # noqa: S608 - cols are literals
+                + ",".join("(?,?)" for _ in chunk)
+                + ")",
+                [v for k in chunk for v in k],
+            ).fetchall()
+        )
+    return out
+
+
 def _enforce_stops_and_caps(conn, active_runs: dict, home: Path, suspend_grace: float) -> None:
     """Honour stop requests and wall-clock caps for every active local run."""
+    # F-404: one query for every active run (was get_task per run per tick).
+    rows_by_key: dict = {}
+    if active_runs:
+        try:
+            # Exact (project, task_id) keys: the old ``project IN`` read every task of every
+            # project with a running task, each tick.
+            for r in _rows_for_keys(conn, "project, task_id, stop_requested, wall_clock_cap_sec", list(active_runs)):
+                rows_by_key[(r["project"], r["task_id"])] = r
+        except (sqlite3.Error, TypeError, AttributeError):  # test doubles without a real connection
+            rows_by_key = {k: get_task(conn, *k) for k in active_runs}
     for key, run in list(active_runs.items()):
-        task_row = get_task(conn, *key)
+        task_row = rows_by_key.get(key)
         # The cap branch below owns a cap stop (it sets stop_requested itself).
         if task_row and int(task_row["stop_requested"] or 0) >= 2:
             # Operator hard stop: no cooperative grace, no sleep-tier exemption.
@@ -995,8 +1050,10 @@ def _heartbeat_and_sanity(
     """Heartbeat: persist progress and run frozen / progress-sanity / GPU / leak checks."""
     from tqdaemon.progress_sanity import sanity_snapshot
 
+    # F-269: one process-table snapshot for the whole heartbeat batch.
+    _hb_children = build_process_children_map() if active_runs else None
     for key, run in active_runs.items():
-        run.update_db_progress(conn)
+        run.update_db_progress(conn, children_map=_hb_children)
         cur_active = run.refresh_active_cpu()
         task_res = row_resources(run.task_row)
         gpu_requested_gib = float(task_res.get("gpu_vram_gib", 0.0))
@@ -1006,8 +1063,9 @@ def _heartbeat_and_sanity(
         settle_sec = float(cfg.get("settle_window_sec", 180))
         gpu_util_warn_pct = float(cfg.get("gpu_util_warn_pct", 15))
         if gpu_requested and run.elapsed_sec() > settle_sec:
-            if run.peak_vram_gib < 0.1:
-                # VRAM near zero: model is almost certainly on CPU.
+            if run.peak_vram_gib < 0.1 and not getattr(run, "_gpu_cpu_warned", False):
+                # VRAM near zero: model is almost certainly on CPU. Warn once per run (was every heartbeat).
+                run._gpu_cpu_warned = True
                 print(
                     f"[queue] {_ts()} WARN {task_key(*key)} declares "
                     f"gpu_vram_gib={gpu_requested_gib:.1f} but peak_vram={run.peak_vram_gib:.3f} GiB "
@@ -1015,8 +1073,15 @@ def _heartbeat_and_sanity(
                     "Check CUDA availability, driver, and library installation.",
                     flush=True,
                 )
-            elif run.gpu_util_ema is not None and run._gpu_util_samples >= 3 and run.gpu_util_ema < gpu_util_warn_pct:
-                # VRAM allocated but GPU barely active: pipeline is CPU-bound.
+            elif (
+                run.peak_vram_gib >= 0.1
+                and not getattr(run, "_gpu_util_warned", False)
+                and run.gpu_util_ema is not None
+                and run._gpu_util_samples >= 3
+                and run.gpu_util_ema < gpu_util_warn_pct
+            ):
+                # VRAM allocated but GPU barely active: pipeline is CPU-bound. Once per run.
+                run._gpu_util_warned = True
                 print(
                     f"[queue] {_ts()} WARN {task_key(*key)} GPU util EMA "
                     f"{run.gpu_util_ema:.1f}% < {gpu_util_warn_pct:.0f}% threshold "
@@ -1205,6 +1270,7 @@ class TickState:
         self.last_log_rotate = 0.0  # monotonic
         self.last_heartbeat = 0.0
         self.last_wall = time.time()
+        self.lease_reclaim_after = 0.0  # F-327: monotonic; no remote-lease reclaim until workers could renew
         self.last_history_prune = 0.0  # C5: hourly resource_history pruning
         self.admit_frozen_until = 0.0  # D9: monotonic time until admission is frozen
         self.cooldown_logged = False
@@ -1232,14 +1298,29 @@ def _run_hourly_maintenance(conn, home) -> None:
     except sqlite3.Error:
         pass
     try:
+        # F-350: a long-lived reader (SSE, MCP long-poll) can keep SQLite from checkpointing on its own; a PASSIVE
+        # checkpoint never blocks readers or writers and keeps the WAL file from growing without bound.
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+    except sqlite3.Error:
+        pass
+    try:
+        from tqdaemon.messages import prune_messages
+
+        prune_messages(conn)  # F-333: per-project retention; was a global cutoff on every insert
+    except sqlite3.Error:
+        pass
+    try:
         from tqdaemon.usage_track import (
             DEFAULT_RETENTION_DAYS,
             RECORDER,
             prune_api_usage,
+            prune_usage_snapshot,
         )
 
         RECORDER.flush(conn)
-        prune_api_usage(conn, int(get_config(conn).get("retention_usage_days", DEFAULT_RETENTION_DAYS)))
+        _usage_days = int(get_config(conn).get("retention_usage_days", DEFAULT_RETENTION_DAYS))
+        prune_api_usage(conn, _usage_days)
+        prune_usage_snapshot(conn, _usage_days)  # F-350
     except Exception:  # noqa: BLE001 - usage tracking is best-effort
         _log.debug("usage flush/prune failed", exc_info=True)
     try:
@@ -1388,8 +1469,14 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
             st.last_wall = wall
             return False
 
+    # F-327: after a host sleep every remote lease looks expired, because this master was not there to take the
+    # workers' renewals. Decide "was there a clock jump" BEFORE reclaiming, and hold reclaim for a couple of
+    # heartbeats so healthy workers can renew; otherwise their runs were interrupted/re-queued on wake.
+    _jump_thr0 = clock_jump_threshold(st.interval, float(cfg.get("clock_jump_threshold_sec", 0)))
+    if is_clock_jump(st.last_wall, wall, _jump_thr0):
+        st.lease_reclaim_after = now + max(60.0, 2.0 * float(heartbeat_sec))
     # Leases: reclaim dead remote runs; demote stale workers
-    for proj, tid in reclaim_expired_leases(conn, heartbeat_sec=heartbeat_sec):
+    for proj, tid in reclaim_expired_leases(conn, heartbeat_sec=heartbeat_sec) if now >= st.lease_reclaim_after else []:
         reclaimed_row = get_task(conn, proj, tid)
         code = (
             reclaimed_row["last_error_code"]
@@ -1405,16 +1492,19 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
         print(f"[queue] {_ts()} marked {n_off} worker(s) offline", flush=True)
 
     # F-001: wall-clock jump (sleep/hibernate wake) → stop locals + re-queue ghosts
-    jump_thr = clock_jump_threshold(st.interval, float(cfg.get("clock_jump_threshold_sec", 0)))
+    jump_thr = _jump_thr0  # F-402: computed once above (same inputs)
     gap = wall - st.last_wall if st.last_wall > 0 else 0.0
     if st.last_wall > 0 and gap > jump_thr * 0.8 and gap <= jump_thr:
         print(
             f"[queue] {_ts()} WARN scheduler tick slow: {gap:.0f}s (clock-jump threshold {jump_thr:.0f}s)",
             flush=True,
         )
-    if is_clock_jump(st.last_wall, wall, jump_thr):
-        _handle_clock_jump(conn, active_runs, gap=gap, jump_thr=jump_thr)
+    jumped = is_clock_jump(st.last_wall, wall, jump_thr)
+    # Advance first: when the handler raises (locked DB) last_wall used to stay stale, so EVERY following tick saw a
+    # bigger "jump" and stopped the local runs again (observed: gap 2427 s, 2462 s, 2607 s ... on a stalled daemon).
     st.last_wall = wall
+    if jumped:
+        _handle_clock_jump(conn, active_runs, gap=gap, jump_thr=jump_thr, home=home)
 
     # Keep daemon.log bounded on its own timer (it used to ride the sync block).
     if now - st.last_log_rotate > 60:
@@ -1465,7 +1555,7 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
             )
 
     # I-17: hung remote task detection
-    _detect_hung_remote(conn, cfg, st.hung_state, tick_sec=float(cfg.get("scheduler_interval_sec", 5)))
+    _detect_hung_remote(conn, cfg, st.hung_state, tick_sec=st.interval, home=home)
 
     # Check stop requests and wall-clock caps
     frozen_threshold = float(cfg.get("frozen_threshold_sec", 600))
@@ -1577,6 +1667,9 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
     return True
 
 
+_MIN_FULL_TICK_GAP_SEC = 1.0
+
+
 def idle_wait_and_fast_admit(env: TickEnv, st: TickState) -> None:
     """Wait for the next tick; a wake (finished run / YAML change) reaps and admits at once."""
     conn, home = env.conn, env.home
@@ -1609,6 +1702,11 @@ def idle_wait_and_fast_admit(env: TickEnv, st: TickState) -> None:
                 cpu_ema=st.cpu_ema,
                 frozen_alerted=st.frozen_alerted,
             )
+            # Frequent wakes (finished runs, YAML events, probes) used to chain full ticks back to
+            # back; keep at least _MIN_FULL_TICK_GAP_SEC between the wait start and the next tick.
+            gap = _MIN_FULL_TICK_GAP_SEC - (time.time() - st.last_wall)
+            if gap > 0 and not env.is_shutdown():
+                time.sleep(gap)
             # F-193: long fast-admit must not look like host-sleep on next tick.
             st.last_wall = time.time()
 
@@ -1786,6 +1884,131 @@ def _stop_and_finalize_all(active_runs: dict[RunKey, ActiveRun]) -> None:
         _shutdown_one(_k, _r, _pre_exit[_k])
 
 
+def _recover_previous_session(
+    conn: sqlite3.Connection,
+    home: Path,
+    projects: dict,
+    active_runs: dict,
+    *,
+    instance_id: str,
+    lease_epoch: int | None,
+) -> None:
+    """Startup: adopt live wrapper runs into ``active_runs``, re-queue orphans, reclaim expired
+    remote leases and rebuild gpu.lock from what is still running."""
+    # Re-queue tasks and close stale run records left by a previous daemon session.
+    # Also SIGTERM/SIGKILL any local orphan PIDs recorded on those runs.
+    cfg0 = get_config(conn)
+    grace0 = float(cfg0.get("graceful_stop_sec", 30))
+    # Wave 7: wrapper-started runs left by the previous daemon are adopted, not reaped. A keep-runs
+    # marker the previous daemon never consumed (killed rather than signalled) is cleared here, so a
+    # later `tq stop-daemon` still stops tasks.
+    from tqdaemon.adopt import consume_keep_runs as _clear_keep_runs
+
+    _clear_keep_runs(home)
+    active_runs.update(adopt_live_runs(conn, home, projects, graceful_sec=grace0))
+    _orphan_keys: list[str] = []
+    n_orphans = requeue_orphaned_running(
+        conn,
+        reason="orphan",
+        graceful_sec=grace0,
+        keep_run_ids=frozenset(int(r.run_id) for r in active_runs.values()),
+        out_tasks=_orphan_keys,
+    )
+    if n_orphans:
+        insert_daemon_event(
+            conn,
+            DAEMON_EVENT_ORPHAN_REQUEUE,
+            pid=os.getpid(),
+            instance_id=instance_id,
+            epoch=lease_epoch,
+            detail={"orphans": n_orphans, "tasks": _orphan_keys[:50]},
+        )
+        print(f"[queue] {_ts()} startup: re-queued {n_orphans} orphaned task(s)", flush=True)
+
+    # I-17: also reclaim any remote tasks whose leases expired during downtime
+    from tqdaemon.db import reclaim_expired_leases as _reclaim
+
+    heartbeat0 = float(cfg0.get("heartbeat_sec", 30))
+    stale_remote = _reclaim(conn, heartbeat_sec=heartbeat0)
+    if stale_remote:
+        print(f"[queue] {_ts()} startup: reclaimed {len(stale_remote)} stale remote lease(s)", flush=True)
+
+    # F-241: scrub stale gpu.lock pids, then rebuild from adopted local GPU runs.
+    try:
+        from tqdaemon.gpu_lock import holders_from_active_runs, scrub_stale, sync_from_holders
+
+        n_stale = scrub_stale(home)
+        sync_from_holders(home, holders_from_active_runs(active_runs))
+        if n_stale:
+            print(f"[queue] {_ts()} startup: scrubbed {n_stale} stale gpu.lock holder(s)", flush=True)
+    except Exception:  # noqa: BLE001 - lock file is advisory
+        _log.debug("gpu.lock startup scrub failed", exc_info=True)
+
+
+def _daemon_shutdown(
+    conn: sqlite3.Connection,
+    home: Path,
+    active_runs: dict,
+    *,
+    watchdog_observer: Any,
+    pid_path: Path,
+    clean_path: Path,
+    instance_id: str,
+    lease_epoch: int | None,
+) -> None:
+    """Orderly exit after the main loop: stop the file watcher, stop (or hand over) local runs,
+    drop the PID file, mark a clean shutdown and release the master lease."""
+    from tqdaemon.power import set_prevent_sleep
+
+    set_prevent_sleep(False)
+
+    if watchdog_observer is not None:
+        try:
+            watchdog_observer.stop()
+            watchdog_observer.join(timeout=2)
+        except Exception:  # noqa: BLE001 - third-party watchdog observer at shutdown
+            _log.debug("file watcher stop failed", exc_info=True)
+
+    # `tq restart` with adoptable (wrapper-started) runs: leave them running for the next daemon.
+    from tqdaemon.adopt import consume_keep_runs
+
+    if consume_keep_runs(home):
+        _detach_adoptable_runs(active_runs)
+    # Graceful shutdown: stop all running tasks
+    print(f"[queue] {_ts()} shutdown: stopping running tasks", flush=True)
+    try:
+        _stop_and_finalize_all(active_runs)
+        # F-241: drop holders whose pids we just killed; keep adoptable (still-live) ones.
+        try:
+            from tqdaemon.gpu_lock import scrub_stale
+
+            scrub_stale(home)
+        except Exception:  # noqa: BLE001 - lock file is advisory
+            _log.debug("gpu.lock shutdown scrub failed", exc_info=True)
+    finally:
+        pid_path.unlink(missing_ok=True)
+    try:
+        clean_path.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), encoding="utf-8")
+    except OSError as exc:
+        print(f"[queue] {_ts()} warn: could not write daemon.clean: {exc}", file=sys.stderr)
+    try:
+        if release_master_lease(conn, instance_id):
+            print(f"[queue] {_ts()} master lease released", flush=True)
+    except sqlite3.Error as exc:
+        print(f"[queue] {_ts()} warn: could not release master lease: {exc}", file=sys.stderr)
+    try:
+        insert_daemon_event(
+            conn,
+            DAEMON_EVENT_CLEAN_SHUTDOWN,
+            pid=os.getpid(),
+            instance_id=instance_id,
+            epoch=lease_epoch,
+        )
+    except sqlite3.Error as exc:
+        print(f"[queue] {_ts()} warn: could not record clean_shutdown: {exc}", file=sys.stderr)
+    print(f"[queue] {_ts()} daemon exited", flush=True)
+
+
 def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901 - D3 residual (tick extracted; loop body still large)
     home.mkdir(parents=True, exist_ok=True)
     pid_path = tqconfig.pid_path(home)
@@ -1884,54 +2107,7 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
     active_runs: dict[RunKey, ActiveRun] = {}
     projects: dict[str, Project] = load_projects(home)
 
-    # Re-queue tasks and close stale run records left by a previous daemon session.
-    # Also SIGTERM/SIGKILL any local orphan PIDs recorded on those runs.
-    cfg0 = get_config(conn)
-    grace0 = float(cfg0.get("graceful_stop_sec", 30))
-    # Wave 7: wrapper-started runs left by the previous daemon are adopted, not reaped. A keep-runs
-    # marker the previous daemon never consumed (killed rather than signalled) is cleared here, so a
-    # later `tq stop-daemon` still stops tasks.
-    from tqdaemon.adopt import consume_keep_runs as _clear_keep_runs
-
-    _clear_keep_runs(home)
-    active_runs.update(adopt_live_runs(conn, home, projects, graceful_sec=grace0))
-    _orphan_keys: list[str] = []
-    n_orphans = requeue_orphaned_running(
-        conn,
-        reason="orphan",
-        graceful_sec=grace0,
-        keep_run_ids=frozenset(int(r.run_id) for r in active_runs.values()),
-        out_tasks=_orphan_keys,
-    )
-    if n_orphans:
-        insert_daemon_event(
-            conn,
-            DAEMON_EVENT_ORPHAN_REQUEUE,
-            pid=os.getpid(),
-            instance_id=_my_instance,
-            epoch=_lease_epoch,
-            detail={"orphans": n_orphans, "tasks": _orphan_keys[:50]},
-        )
-        print(f"[queue] {_ts()} startup: re-queued {n_orphans} orphaned task(s)", flush=True)
-
-    # I-17: also reclaim any remote tasks whose leases expired during downtime
-    from tqdaemon.db import reclaim_expired_leases as _reclaim
-
-    heartbeat0 = float(cfg0.get("heartbeat_sec", 30))
-    stale_remote = _reclaim(conn, heartbeat_sec=heartbeat0)
-    if stale_remote:
-        print(f"[queue] {_ts()} startup: reclaimed {len(stale_remote)} stale remote lease(s)", flush=True)
-
-    # F-241: scrub stale gpu.lock pids, then rebuild from adopted local GPU runs.
-    try:
-        from tqdaemon.gpu_lock import holders_from_active_runs, scrub_stale, sync_from_holders
-
-        n_stale = scrub_stale(home)
-        sync_from_holders(home, holders_from_active_runs(active_runs))
-        if n_stale:
-            print(f"[queue] {_ts()} startup: scrubbed {n_stale} stale gpu.lock holder(s)", flush=True)
-    except Exception:  # noqa: BLE001 - lock file is advisory
-        _log.debug("gpu.lock startup scrub failed", exc_info=True)
+    _recover_previous_session(conn, home, projects, active_runs, instance_id=_my_instance, lease_epoch=_lease_epoch)
 
     # Initial sync
     for project in projects.values():
@@ -2047,44 +2223,17 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
             _log.debug("project cache reset failed", exc_info=True)
 
     def _relocate_with_conn(conn, name: str, new_root_s: str) -> dict:
-        from tqdaemon.project_relocate import (
-            count_running,
-            relocate_project_files,
-            status_histogram,
-        )
+        from tqdaemon.project_relocate import relocate_with_conn
 
-        n_run = count_running(conn, name)
-        if n_run:
-            return {"ok": False, "error": f"{n_run} task(s) running in {name}; stop them first"}
-        if _queue_watches is not None:
-            _queue_watches.release(name, projects)
-        try:
-            summary = relocate_project_files(home, conn, name, Path(new_root_s))
-        except (KeyError, ValueError, FileNotFoundError, OSError) as exc:
-            return {"ok": False, "error": str(exc)}
-        summary.pop("project_obj", None)
-        try:
-            _replace_registry(projects, load_projects(home))
-        except Exception as exc:  # noqa: BLE001 - keep previous registry on bad yaml
-            return {"ok": False, "error": f"files rewritten but projects.yaml reload failed: {exc}", **summary}
-        if _queue_watches is not None:
-            _queue_watches.clear_release(name)
-            _queue_watches.update(projects)
-        proj = projects.get(name)
-        sync_stats = {"upserted": 0, "deleted": 0}
-        if proj is not None:
-            sync_stats = _sync_project(conn, proj, home=home, force=True)
-        after = status_histogram(conn, name)
-        after_n = sum(after.values())
-        before = summary.get("before") or {}
-        matched = before.get("count") == after_n and before.get("status") == after
-        summary["after"] = {"count": after_n, "status": after}
-        summary["sync"] = sync_stats
-        summary["state_match"] = matched
-        if not matched:
-            summary["ok"] = False
-            summary["error"] = "task count/status mismatch after relocate sync"
-        return summary
+        return relocate_with_conn(
+            home,
+            conn,
+            name,
+            new_root_s,
+            projects=projects,
+            queue_watches=_queue_watches,
+            replace_registry=_replace_registry,
+        )
 
     cfg = get_config(conn)
     port = int(cfg.get("web_port", 8765))
@@ -2188,7 +2337,30 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
 
     from tqdaemon.tick_watchdog import TickWatchdog
 
-    _tick_wd = TickWatchdog()
+    # F-268: probe own /api/status so HTTP starvation dumps threads even when ticks beat.
+    _probe_host = "127.0.0.1" if bind_host in ("0.0.0.0", "::", "[::]") else bind_host  # noqa: S104 - compares, not binds
+
+    def _tell_port_conflict(holders: list[tuple[int, str]]) -> None:
+        from tqdaemon.messages import broadcast
+
+        who = ", ".join(f"pid {p} ({c})" for p, c in holders)
+        broadcast(
+            home,
+            "platform.port_conflict",
+            title=f"tq daemon port {port} is shared with another program",
+            summary=who[:200],
+            body=(
+                f"Another process listens on port {port}: {who}. Requests to the tq API may reach it instead "
+                "(404s, 'master did not answer'). Do not retry `tq add` blindly. Stop that process, or move tqdaemon "
+                "with `tq config set web_port N` (`ports.py free` picks a free port)."
+            ),
+        )
+
+    _tick_wd = TickWatchdog(
+        status_url=f"http://{_probe_host}:{port}/api/status",
+        port=port,
+        on_port_conflict=_tell_port_conflict,
+    )
     _tick_wd.start()
 
     while not shutdown:
@@ -2212,56 +2384,28 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
             time.sleep(st.interval)
 
     _tick_wd.stop()
+    _daemon_shutdown(
+        conn,
+        home,
+        active_runs,
+        watchdog_observer=_watchdog_observer,
+        pid_path=pid_path,
+        clean_path=clean_path,
+        instance_id=_my_instance,
+        lease_epoch=_lease_epoch,
+    )
 
-    from tqdaemon.power import set_prevent_sleep
 
-    set_prevent_sleep(False)
-
-    if _watchdog_observer is not None:
-        try:
-            _watchdog_observer.stop()
-            _watchdog_observer.join(timeout=2)
-        except Exception:  # noqa: BLE001 - third-party watchdog observer at shutdown
-            _log.debug("file watcher stop failed", exc_info=True)
-
-    # `tq restart` with adoptable (wrapper-started) runs: leave them running for the next daemon.
-    from tqdaemon.adopt import consume_keep_runs
-
-    if consume_keep_runs(home):
-        _detach_adoptable_runs(active_runs)
-    # Graceful shutdown: stop all running tasks
-    print(f"[queue] {_ts()} shutdown: stopping running tasks", flush=True)
+def _stop_standby_server(thread: Any) -> None:
+    server = getattr(thread, "server", None)
+    if server is None:
+        return
     try:
-        _stop_and_finalize_all(active_runs)
-        # F-241: drop holders whose pids we just killed; keep adoptable (still-live) ones.
-        try:
-            from tqdaemon.gpu_lock import scrub_stale
-
-            scrub_stale(home)
-        except Exception:  # noqa: BLE001 - lock file is advisory
-            _log.debug("gpu.lock shutdown scrub failed", exc_info=True)
-    finally:
-        pid_path.unlink(missing_ok=True)
-    try:
-        clean_path.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), encoding="utf-8")
-    except OSError as exc:
-        print(f"[queue] {_ts()} warn: could not write daemon.clean: {exc}", file=sys.stderr)
-    try:
-        if release_master_lease(conn, _my_instance):
-            print(f"[queue] {_ts()} master lease released", flush=True)
-    except sqlite3.Error as exc:
-        print(f"[queue] {_ts()} warn: could not release master lease: {exc}", file=sys.stderr)
-    try:
-        insert_daemon_event(
-            conn,
-            DAEMON_EVENT_CLEAN_SHUTDOWN,
-            pid=os.getpid(),
-            instance_id=_my_instance,
-            epoch=_lease_epoch,
-        )
-    except sqlite3.Error as exc:
-        print(f"[queue] {_ts()} warn: could not record clean_shutdown: {exc}", file=sys.stderr)
-    print(f"[queue] {_ts()} daemon exited", flush=True)
+        server.shutdown()
+        server.server_close()
+    except OSError:
+        pass
+    thread.join(timeout=5)
 
 
 def run_standby(home: Path, *, port: int = 8765, bind_host: str = "127.0.0.1") -> bool:
@@ -2284,7 +2428,7 @@ def run_standby(home: Path, *, port: int = 8765, bind_host: str = "127.0.0.1") -
 
     from tqdaemon.web import start_standby_server
 
-    start_standby_server(conn, home, port=port, bind_host=bind_host, promote_event=_promote_event)
+    standby_thread = start_standby_server(conn, home, port=port, bind_host=bind_host, promote_event=_promote_event)
 
     shutdown = False
 
@@ -2301,6 +2445,14 @@ def run_standby(home: Path, *, port: int = 8765, bind_host: str = "127.0.0.1") -
             time.sleep(1)
     except KeyboardInterrupt:
         pass
+    finally:
+        # Free the port and the DB connection: a promote runs run_daemon on the same port next,
+        # and bind_exclusive would fail after 15 s while this server still held it.
+        _stop_standby_server(standby_thread)
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
 
     if _promote_event.is_set():
         print(f"[standby] {_ts()} promote received — transitioning to master", flush=True)

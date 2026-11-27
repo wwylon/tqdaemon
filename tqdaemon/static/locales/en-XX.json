@@ -486,6 +486,7 @@
   "messages.colMessage": "XXXXXXX",
   "messages.colSent": "XXXX XX",
   "messages.ack": "XXXXXXXXXXX",
+  "messages.ackAll": "XXXXXXXXXXXXXXX",
   "messages.acked": "XXXXXXXXXXXX",
   "nav.api": "XXX",
   "nav.docs": "XXXX",

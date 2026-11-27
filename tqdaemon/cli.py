@@ -4,9 +4,15 @@ Daemon
   tq start                          Start the daemon (background, detached)
   tq stop-daemon [--force] [--keep-runs]  Ask daemon to shut down gracefully (--keep-runs: adoptable runs keep running)
   tq drain [on | off | status]      Stop starting new tasks (running ones finish); for a slow restart
-  tq messages list|check|test|ack   Project messages: what tqdaemon tells projects, and where (docs/messaging.md)
+  tq messages list|check|test|ack|subscribe|broadcast   Project messages: what tqdaemon tells projects, and where (docs/messaging.md)
+  tq messages list [--project P] [--channel C] [--all] [--limit N]   Recent messages (--all includes acknowledged)
+  tq messages test <project> [--channel C]   Send a test message and show the delivery results
+  tq messages ack <id> | --all [--project P]   Acknowledge one message, or every open one (of a project)
+  tq messages subscribe <project> <channel> [mask ...] [--min-severity S]   Set a subscription (no mask = unsubscribe)
+  tq messages broadcast <kind> --title T [--summary S] [--body B] [--severity S] [--project P ...]   News to projects
   tq restart [--force]              Stop (wait for exit) then start; refuses while tasks run (adoptable runs survive)
   tq doctor [--json] [--torch] [--fix|--dry-run]     Health; --fix/--dry-run list remediations (no writes)
+  tq port [--free]                  Print the daemon's web_port; --free: a TCP port nothing listens on (for ad-hoc servers)
   tq log [--bytes N] [--grep PAT]   Tail daemon.log (scheduler stdout; not task logs)
   tq detect                         Detect host hardware
   tq master-status                  Who holds master_lease
@@ -37,7 +43,7 @@ Tasks
                                     Export old finished tasks to <home>/archive/*.jsonl and drop them from the queue
   tq add <yaml> --project P         Enqueue from a YAML file (via master HTTP)
   tq submit <yaml> --project P      Alias for add
-  tq validate [--fix] [path.yaml]  Lint YAMLs; --fix rewrites legacy keys in place
+  tq validate [--fix] [--deep] [--json] [--project P] [path.yaml]  Lint YAMLs; --fix rewrites legacy keys; --deep also checks command, deps, host fit
   tq stop <project/task_id> [--force]  Graceful stop (checkpoints first)
   tq stop <project/task_id> --now   Hard stop: kill the process tree immediately (also --project P --now)
   tq stop --project P               Stop all running tasks in project P
@@ -128,8 +134,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from tqdaemon._cli_admin import *  # noqa: F401,F403
-from tqdaemon._cli_helpers import (  # noqa: F401
+from tqdaemon._cli_admin import *
+from tqdaemon._cli_helpers import (
     _daemon_running,
     _db,
     _ensure_python,
@@ -140,9 +146,9 @@ from tqdaemon._cli_helpers import (  # noqa: F401
     _web_port,
     emit_json,
 )
-from tqdaemon._cli_project import *  # noqa: F401,F403
-from tqdaemon._cli_task import *  # noqa: F401,F403
-from tqdaemon._cli_worker import *  # noqa: F401,F403
+from tqdaemon._cli_project import *
+from tqdaemon._cli_task import *
+from tqdaemon._cli_worker import *
 
 # ── arg helpers (shared by command wrappers) ─────────────────────────────────
 
@@ -275,67 +281,53 @@ def _cmd_status(home: Path, rest: list[str]) -> int:
 
 
 def _cmd_list(home: Path, rest: list[str]) -> int:
+    # F-278: flagparse (was hand-rolled _pop_flag / _parse_kv_flags).
+    from tqdaemon.flagparse import FlagError, parse_flags
+
     project, rest = _pop_project(rest)
-    verbose, rest = _pop_flag(rest, "--verbose")
-    if not verbose:
-        verbose, rest = _pop_flag(rest, "-v")
-    as_json, rest = _pop_flag(rest, "--json")
-    artifacts, rest = _pop_flag(rest, "--artifacts")
-
-    # Collect all --tag values (may appear multiple times).
-    tags_filter: list[str] = []
-    while True:
-        tag, rest = _pop_value(rest, "--tag")
-        if tag is None:
-            break
-        tags_filter.append(tag)
-
-    kv, rest = _parse_kv_flags(
-        rest,
-        {
-            "--suite": None,
-            "--status": None,
-            "--worker": None,
-            "--limit": None,
-            "--offset": None,
-        },
-    )
-    if rest:
-        print(f"Unknown argument: {rest[0]}")
+    try:
+        opts, leftover = parse_flags(
+            rest,
+            bools=("verbose", "json", "artifacts"),
+            values=("suite", "status", "worker", "limit", "offset"),
+            repeat=("tag",),
+            aliases={"-v": "verbose"},
+        )
+    except FlagError as exc:
+        print(f"Usage: tq list [--project P] … ({exc})")
+        return 1
+    if leftover:
+        print(f"Unknown argument: {leftover[0]}")
         return 1
 
-    suite = kv.get("--suite")
-    status_filter = kv.get("--status")
-    worker_filter = kv.get("--worker")
-
     limit: int | None = None
-    if "--limit" in kv:
+    if opts.get("limit") is not None:
         try:
-            limit = int(kv["--limit"])
+            limit = int(str(opts["limit"]))
         except ValueError:
             print("Usage: tq list --limit N (N must be an integer)")
             return 1
-
     offset = 0
-    if "--offset" in kv:
+    if opts.get("offset") is not None:
         try:
-            offset = int(kv["--offset"])
+            offset = int(str(opts["offset"]))
         except ValueError:
             print("Usage: tq list --offset N (N must be an integer)")
             return 1
+    tags_filter = list(opts.get("tag") or [])  # type: ignore[arg-type]
 
     return cmd_list(
         home,
         project,
         tags=tags_filter or None,
-        suite=suite,
-        status_filter=status_filter,
-        worker_filter=worker_filter,
-        verbose=verbose,
-        as_json=as_json,
+        suite=opts.get("suite"),  # type: ignore[arg-type]
+        status_filter=opts.get("status"),  # type: ignore[arg-type]
+        worker_filter=opts.get("worker"),  # type: ignore[arg-type]
+        verbose=bool(opts.get("verbose")),
+        as_json=bool(opts.get("json")),
         limit=limit,
         offset=offset,
-        artifacts=artifacts,
+        artifacts=bool(opts.get("artifacts")),
     )
 
 
@@ -528,13 +520,11 @@ def _cmd_hold(home: Path, rest: list[str]) -> int:
     if not rest2:
         print(f"Usage: {usage}")
         return 1
-    try:
-        duration_sec = float(dur_s) if dur_s else 600.0
-    except ValueError:
-        print("Error: --for must be seconds (number)")
-        return 1
-    if duration_sec <= 0:
-        print("Error: --for must be > 0")
+    from tqdaemon.mutations import parse_hold_seconds
+
+    duration_sec, dur_err = parse_hold_seconds(dur_s)
+    if dur_err:
+        print(f"Error: --for: {dur_err}")
         return 1
     key, *extra = rest2
     bad = _reject_leftover("hold", extra, usage=usage)
@@ -766,6 +756,18 @@ def _cmd_logs(home: Path, rest: list[str]) -> int:
 
 def _cmd_detect(home: Path, rest: list[str]) -> int:
     cmd_detect()
+    return 0
+
+
+def _cmd_port(home: Path, rest: list[str]) -> int:
+    free, rest = _pop_flag(rest, "--free")
+    bad = _reject_args("port [--free]", rest)
+    if bad is not None:
+        return bad
+    from tqdaemon._cli_helpers import _web_port
+    from tqdaemon.netutil import free_port
+
+    print(free_port() if free else _web_port(home))
     return 0
 
 
@@ -1111,19 +1113,40 @@ def _cmd_token(home: Path, rest: list[str]) -> int:
 
 def _cmd_validate(home: Path, rest: list[str]) -> int:
     fix = False
+    deep = False
+    as_json = False
+    project: str | None = None
     path: str | None = None
-    for a in rest:
+    usage = "Usage: tq validate [--fix] [--deep] [--json] [--project P] [path.yaml]"
+    args = list(rest)
+    while args:
+        a = args.pop(0)
         if a == "--fix":
             fix = True
+        elif a == "--deep":
+            deep = True
+        elif a == "--json":
+            as_json = True
+        elif a == "--project":
+            if not args:
+                print(usage)
+                return 2
+            project = args.pop(0)
         elif a.startswith("-"):
-            print("Usage: tq validate [--fix] [path.yaml]")
+            print(usage)
             return 1
         elif path is None:
             path = a
         else:
-            print("Usage: tq validate [--fix] [path.yaml]")
+            print(usage)
             return 1
-    return cmd_validate(home, path, fix=fix)
+    if deep and path:
+        print("tq validate --deep checks all registered projects; omit the path")
+        return 1
+    if project and path:
+        print("tq validate: --project and a file path are alternatives")
+        return 1
+    return cmd_validate(home, path, fix=fix, deep=deep, as_json=as_json, project=project)
 
 
 def _cmd_mcp(home: Path, rest: list[str]) -> int:
@@ -1609,6 +1632,9 @@ def _record_cli_call(home: Path, cmd: str, rest: list[str], t0: float, rc: objec
         if cmd == "wait":
             project = _wait_usage_project(rest)
         conn = open_db(db_path, migrate=False)
+        # Usage counting must never stall a command's exit behind the daemon's write lock
+        # (the default 30 s busy wait did, under load): give up after 200 ms.
+        conn.execute("PRAGMA busy_timeout=200")
         try:
             record_direct(
                 conn,
@@ -1838,18 +1864,21 @@ def _cmd_diff(home: Path, rest: list[str]) -> int:
     if len(rest) != 2 or not all(a.isdigit() for a in rest):
         print("Usage: tq diff <run_a> <run_b> [--json]  (run ids, see `tq status`)", file=sys.stderr)
         return 2
-    from tqdaemon.db import open_db
+    from tqdaemon.db import open_ro
     from tqdaemon.run_diff import diff_runs, render_diff
 
     dbp = _db(home)
     if not dbp.exists():
         print(f"No queue DB at {dbp}", file=sys.stderr)
         return 3
+    conn = open_ro(dbp)  # a diagnostic must never migrate the live DB
     try:
-        d = diff_runs(open_db(dbp), int(rest[0]), int(rest[1]))
+        d = diff_runs(conn, int(rest[0]), int(rest[1]))
     except LookupError as exc:
         print(str(exc), file=sys.stderr)
         return 3
+    finally:
+        conn.close()
     if as_json:
         emit_json(d)
     else:
@@ -1938,6 +1967,7 @@ COMMANDS: dict[str, Callable[[Path, list[str]], int]] = {
     "logs": _cmd_logs,
     "detect": _cmd_detect,
     "doctor": _cmd_doctor,
+    "port": _cmd_port,
     "log": _cmd_log,
     "my-tasks": _cmd_my_tasks,
     "capacity": _cmd_capacity,
@@ -2042,6 +2072,7 @@ def main(argv: list[str] | None = None) -> int:
         "list",
         "watch",
         "doctor",
+        "port",
         "workers",
         "logs",
         "log",

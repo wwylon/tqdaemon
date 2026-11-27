@@ -22,7 +22,7 @@ from tqdaemon._cli_helpers import (
 )
 from tqdaemon._db_tasks import get_task, get_task_status
 from tqdaemon._time import parse_iso as _parse_iso
-from tqdaemon.jsonutil import json_list
+from tqdaemon.jsonutil import json_list, parse_json_obj
 from tqdaemon.rows import has_col, row_get, row_resources
 
 
@@ -132,7 +132,7 @@ def _list_json(rows, occupancy: dict, home: Path, *, stat_artifacts: bool = Fals
                 "group": r["grp"] or "" if has_col(r, "grp") else "",
                 "last_log_line": row_get(r, "last_log_line"),
                 "progress_pct": row_get(r, "progress_pct"),
-                "metadata": json.loads(r["metadata"] or "{}") if has_col(r, "metadata") else {},
+                "metadata": parse_json_obj(r["metadata"]) if has_col(r, "metadata") else {},
                 "artifacts": artifacts_info,
                 "depends_on": json_list(r["depends_on"]) if has_col(r, "depends_on") else [],
                 "depends_on_any": json_list(r["depends_on_any"]) if has_col(r, "depends_on_any") else [],
@@ -308,7 +308,7 @@ def cmd_describe(home: Path, key: str) -> int:
     if not db.exists():
         print("No queue DB.")
         return 1
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     conn = open_db(db, migrate=False)
     row = get_task(conn, project, task_id)
     if row is None:
@@ -351,7 +351,7 @@ def cmd_describe(home: Path, key: str) -> int:
 def cmd_stop(home: Path, key: str, *, force: bool = False, reason: str | None = None, hard: bool = False) -> int:
     from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     params = {"reason": reason, "hard": "1" if hard else None}
     resp, mode = master_mutation(home, f"/api/stop/{project}/{task_id}", force=force, params=params)
     if mode == "unreachable":
@@ -411,6 +411,7 @@ def cmd_stop_project(home: Path, project: str, *, hard: bool = False) -> int:
     db = open_db(_db(home))
     rows = [r for r in get_running_tasks(db) if r["project"] == project]
     n = 0
+    failed = 0
     for row in rows:
         suffix = "?hard=1" if hard else ""
         resp = via_master(home, "POST", f"/api/stop/{row['project']}/{row['task_id']}{suffix}")
@@ -420,13 +421,20 @@ def cmd_stop_project(home: Path, project: str, *, hard: bool = False) -> int:
                 print("[ERROR] daemon is running but did not answer; refusing a direct SQLite write.", file=sys.stderr)
                 return EXIT_UNREACHABLE
             request_stop_with_control(db, home, row["project"], row["task_id"], hard=hard)
+        elif resp.get("unreachable"):
+            # F-344: via_master reports a busy/foreign master as a dict, not None; this used to print a per-task
+            # error, count nothing and exit 0 - "Stop requested for 0 running task(s)" while nothing was stopped.
+            db.close()
+            print(f"[ERROR] {resp.get('error', 'master unreachable')}", file=sys.stderr)
+            return EXIT_UNREACHABLE
         elif not resp.get("ok"):
             print(f"Error stopping {row['project']}/{row['task_id']}: {resp.get('error', resp)}")
+            failed += 1
             continue
         n += 1
     db.close()
     print(f"Stop requested for {n} running task(s) in {project}.")
-    return 0
+    return 1 if failed else 0
 
 
 # Patchable fields that are mirrored in tasks columns, so a patch can be checked after it is applied.
@@ -471,7 +479,7 @@ def cmd_patch(home: Path, key: str, pairs: list[str], *, force: bool = False) ->
     from tqdaemon.db import get_config, get_task, open_db, parse_task_yaml, upsert_task
     from tqdaemon.yaml_patch import patch_task_yaml
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     updates: dict = {}
     for p in pairs:
         if "=" not in p:
@@ -500,7 +508,12 @@ def cmd_patch(home: Path, key: str, pairs: list[str], *, force: bool = False) ->
         db.close()
         print(f"Error: {key} not found or has no yaml_source.")
         return 1
-    if _check_ownership_or_print(row, key, force=force, conn=db):
+    # F-344: with a live master the HTTP route transfers ownership; doing it here as well wrote local SQLite next to
+    # the daemon (and twice). Only an offline CLI passes its connection.
+    from tqdaemon._cli_helpers import _daemon_running
+
+    _offline = _daemon_running(home) is None and not (os.environ.get("TQ_MASTER") or "").strip()
+    if _check_ownership_or_print(row, key, force=force, conn=db if _offline else None):
         db.close()
         return 1
     prior_status = str(row["status"] or "")
@@ -565,7 +578,7 @@ def cmd_suspend(home: Path, key: str) -> int:
     """Ask a running task to exit 75 via control file (no SIGTERM)."""
     from tqdaemon.db import get_task, open_db, write_control_action
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     db = open_db(_db(home))
     row = get_task(db, project, task_id)
     db.close()
@@ -585,7 +598,7 @@ def cmd_hold(home: Path, key: str, *, duration_sec: float = 600.0, reason: str |
     from tqdaemon._cli_helpers import master_mutation
     from tqdaemon.db import get_task, open_db, write_control_action
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     params: dict = {"duration_sec": float(duration_sec)}
     if reason:
         params["reason"] = reason
@@ -617,7 +630,7 @@ def cmd_unhold(home: Path, key: str) -> int:
     from tqdaemon._cli_helpers import master_mutation
     from tqdaemon.db import clear_control_file, get_task, open_db
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     resp, mode = master_mutation(home, f"/api/unhold/{project}/{task_id}")
     if mode == "unreachable":
         return EXIT_UNREACHABLE
@@ -711,7 +724,7 @@ def cmd_retry(
 
     if enable_downstream:
         downstream = True
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     db = open_db(_db(home))
     row = get_task(db, project, task_id)
 
@@ -864,7 +877,7 @@ def cmd_reverify(home: Path, root_key: str, up_to: str) -> int:
     )
     from tqdaemon.yaml_patch import patch_task_yaml
 
-    project, root_id = _split_key(root_key)
+    project, root_id = _split_key(root_key, home)
     up_id = up_to.split("/", 1)[-1] if "/" in up_to else up_to
 
     # F-196: never dual-write under a live daemon (previous code refused only
@@ -954,7 +967,7 @@ def cmd_locks(home: Path, *, as_json: bool = False) -> int:
 def cmd_force(home: Path, key: str, *, start_now: bool = False) -> int:
     from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     route = "start-now" if start_now else "force"
     resp, mode = master_mutation(home, f"/api/{route}/{project}/{task_id}")
     if mode == "unreachable":
@@ -987,7 +1000,7 @@ def cmd_claim(home: Path, key: str) -> int:
     if not op:
         print("Error: TQ_OPERATOR must be set to claim a task", file=sys.stderr)
         return 1
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     resp, mode = master_mutation(home, f"/api/tasks/{project}/{task_id}/claim")
     if mode == "unreachable":
         return EXIT_UNREACHABLE
@@ -1015,7 +1028,7 @@ def cmd_claim(home: Path, key: str) -> int:
 def cmd_remove(home: Path, key: str, *, force: bool = False) -> int:
     from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     resp, mode = master_mutation(home, f"/api/remove/{project}/{task_id}", force=force)
     if mode == "unreachable":
         return EXIT_UNREACHABLE
@@ -1393,7 +1406,7 @@ def cmd_logs_extended(
         read_log_tail,
     )
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     db = open_db(_db(home))
     row = db.execute(
         "SELECT log_path FROM runs WHERE project=? AND task_id=? ORDER BY run_id DESC LIMIT 1",
@@ -1458,7 +1471,7 @@ def follow_log(
 
     out = out or sys.stdout
     sleep = sleep or time.sleep
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     dbp = _db(home)
     if not dbp.exists():
         print("No queue DB.", file=sys.stderr)
@@ -1517,7 +1530,7 @@ def cmd_result(home: Path, key: str) -> int:
     """Print the last non-empty line of the latest log; exit 0 iff status=completed."""
     from tqdaemon.db import open_db
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     db_path = _db(home)
     if not db_path.exists():
         print("No queue DB.", file=sys.stderr)
@@ -1557,7 +1570,7 @@ def cmd_tail(home: Path, key: str, *, last_n: int | None = None) -> int:
 
     from tqdaemon.db import open_db
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     db_path = _db(home)
     if not db_path.exists():
         print("No queue DB.")
@@ -1634,7 +1647,7 @@ def cmd_tag(home: Path, action: str, key: str, tags_list: list[str]) -> int:
         if block:
             print(f"[ERROR] {block}", file=sys.stderr)
             return EXIT_UNREACHABLE
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     conn = open_db(db_path)
     row = conn.execute("SELECT tags FROM tasks WHERE project=? AND task_id=?", (project, task_id)).fetchone()
     if row is None:

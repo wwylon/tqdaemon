@@ -81,6 +81,8 @@ VALID_CONFIG_KEYS = {
     "admission_drain": (int, 0, 1),
     "ollama_unload_url": (str, 0, 253),
     "require_token_local": (int, 0, 1),
+    "allowed_hosts": (str, 0, 500),
+    "link_hosts": (str, 0, 500),
     "cpu_charge_measured": (int, 0, 1),
     "suspend_grace_sec": (int, 0, 600),
     "notify_allow_remote": (int, 0, 1),
@@ -125,6 +127,8 @@ VALID_CONFIG_KEYS = {
     "max_concurrent_tasks": (int, 0, 256),
     # PC-1: remote best-fit placement (plan/placement_capacity.md)
     "placement_mode": (str, 1, 32),
+    # OS priority for task processes; below_normal keeps the daemon/UI responsive under load.
+    "task_cpu_priority": (str, 1, 32),
     "placement_age_sec": (int, 0, 86400),
     "placement_shadow_mode": (int, 0, 1),
     "placement_prefer_last_worker": (int, 0, 1),
@@ -153,7 +157,26 @@ _ENUM_CONFIG: dict[str, frozenset[str]] = {
     "limit_decrease_policy": frozenset({"ignore", "evict", "block"}),
     "frozen_action": frozenset({"log", "stop", "restart"}),
     "placement_mode": frozenset({"binpack", "first_fit"}),
+    "task_cpu_priority": frozenset({"normal", "below_normal", "idle"}),
 }
+
+
+def exposure_error(before: dict, changes: dict) -> str | None:
+    """F-300: refuse a config change that leaves a non-loopback bind without an auth token.
+
+    The daemon checks this only at startup, so a runtime ``auth_token=""`` (or ``bind_host=0.0.0.0`` with no
+    token) would silently open the API to the whole LAN. ``before`` is the current config, ``changes`` the new values.
+    """
+    from tqdaemon.netutil import is_loopback_host
+
+    host = str(changes.get("bind_host", before.get("bind_host")) or "127.0.0.1")
+    token = str(changes.get("auth_token", before.get("auth_token")) or "").strip()
+    if not is_loopback_host(host) and not token:
+        return (
+            f"refused: bind_host={host} is reachable from the network, so auth_token must not be empty "
+            "(set an auth_token first, or bind_host=127.0.0.1)"
+        )
+    return None
 
 
 def validate_config(key: str, val: any) -> str | None:
@@ -206,10 +229,6 @@ def pid_path(home: Path) -> Path:
 def clean_shutdown_path(home: Path) -> Path:
     """Marker written only on clean daemon exit; consumed on next boot."""
     return home / "daemon.clean"
-
-
-def daemon_log_path(home: Path) -> Path:
-    return home / "daemon.log"
 
 
 def logs_dir(home: Path, project: str) -> Path:

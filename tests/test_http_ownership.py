@@ -84,3 +84,11 @@ def test_http_retry_force_overrides_header_mismatch(tmp_path: Path) -> None:
     )
     assert code == 200
     assert body.get("ok") is True
+
+
+def test_f383_force_start_now_enable_are_ownership_gated(tmp_path: Path) -> None:
+    H, _db, home = make_handler_env(tmp_path)
+    _seed(home, started_by="cursor-agent", status="queued")
+    for path in ("/api/force/p/t1", "/api/start-now/p/t1", "/api/enable/p/t1?enabled=0", "/api/tasks/p/t1/hint-reset"):
+        code, body = http_request(H, "POST", path, {})
+        assert code == 403, (path, code, body)

@@ -162,3 +162,70 @@ r.urls = urls;
     )
     assert out["urls"] == ["/api/logs/4", "/api/logs/4?from=6", "/api/logs/4?from=8", "/api/logs/4"]
     assert out["after"] and out["same"]
+
+
+def test_log_stream_cap_spans_queue_cards_and_dashboard_maps():
+    """F-347: one LOG_SSE_MAX across all three maps, so tabs cannot each keep their own streams."""
+    out = run_js(
+        _js("""
+const mk = () => ({ closed: false, close() { this.closed = true; } });
+const es = [mk(), mk(), mk(), mk()];
+g._trackLogSse(S.logSseMap, 1, es[0]);
+g._trackLogSse(S.cardLogSseMap, 2, es[1]);
+g._trackLogSse(S.dashLogSseMap, 3, es[2]);
+g._trackLogSse(S.dashLogSseMap, 4, es[3]);   // 4th stream across ALL maps: the oldest must be evicted
+r.closed = es.map(e => e.closed);
+""")
+    )
+    assert out["closed"] == [True, False, False, False]
+
+
+def test_messages_badge_follows_the_status_payload_and_is_labelled():
+    out = run_js(
+        _js("""
+const b = $('nav-messages-badge', { hidden: true, textContent: '' });
+g._applyMessagesBadge(3);
+r.on = [b.textContent, b.hidden, b.attrs && b.attrs['aria-label']];
+g._applyMessagesBadge(0);
+r.off = [b.textContent, b.hidden];
+g._applyMessagesBadge(undefined);   // an old daemon without the field: leave it alone
+r.untouched = b.textContent;
+""")
+    )
+    assert out["on"][:2] == ["3", False]
+    assert out["off"] == ["0", True] and out["untouched"] == "0"
+
+
+def test_banner_warns_when_every_live_stream_slot_is_taken():
+    out = run_js(
+        _js("""
+const b = $('lifecycle-banner', { style: {}, textContent: '' });
+g._setLifecycle({ sse_full: true }, 0);
+r.full = [b.textContent.includes('lifecycle.sseFull'), b.style.display];
+g._setLifecycle({ sse_full: false }, 0);
+r.free = b.style.display;
+g._setLifecycle({ draining: true, sse_full: true }, 3);
+r.drainWins = b.textContent.includes('lifecycle.draining');  // a stronger state keeps priority
+""")
+    )
+    assert out["full"] == [True, ""] and out["free"] == "none" and out["drainWins"] is True
+
+
+def test_token_rows_show_expiry_and_rotate():
+    out = run_js(
+        _js("""
+const past = new Date(Date.now() - 86400000).toISOString(), future = new Date(Date.now() + 5 * 86400000).toISOString();
+g.fetch = async (url) => ({ ok: true, json: async () => ({ tokens: [
+  { id: 1, name: 'live', prefix: 'tq_live_a', scope: 'read', created_at: past, expires_at: future, revoked_at: null },
+  { id: 2, name: 'old', prefix: 'tq_live_b', scope: 'read', created_at: past, expires_at: past, revoked_at: null },
+  { id: 3, name: 'forever', prefix: 'tq_live_c', scope: 'write', created_at: past, expires_at: null, revoked_at: null },
+  { id: 4, name: 'gone', prefix: 'tq_live_d', scope: 'read', created_at: past, expires_at: null, revoked_at: past },
+] }), headers: { get: () => null } });
+await g.loadApiTokens();
+const html = doc.getElementById('tokens-tbody').innerHTML;
+r.rotateButtons = (html.match(/tqRotateToken/g) || []).length;   // not for the revoked one
+r.expired = html.includes('api.expired');
+r.rows = doc.getElementById('tokens-tbody').innerHTML.split('<tr>').length - 1;
+""")
+    )
+    assert out["rotateButtons"] == 3 and out["expired"] is True and out["rows"] == 4

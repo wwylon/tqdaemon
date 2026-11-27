@@ -31,9 +31,9 @@ from tqdaemon._db_runs import update_run_metrics, update_run_progress
 from tqdaemon._db_tasks import (
     clear_control_file,
     set_started_by,
-    set_task_status,
     write_control_action,
 )
+from tqdaemon.db import get_config
 from tqdaemon.log_issues import (
     classify_log_line,
     empty_log_counts,
@@ -118,6 +118,10 @@ def preflight(command: Path, requires_paths: tuple[Path, ...]) -> str | None:
 MAX_METRIC_KEYS = 64  # distinct TQ_METRIC keys kept per run
 
 
+_TAIL_POLL_MIN_SEC = 0.05
+_TAIL_POLL_MAX_SEC = 0.5
+
+
 class ActiveRun:
     """Manages a single running task subprocess."""
 
@@ -195,6 +199,8 @@ class ActiveRun:
         # RSS trend detection: rolling window of (timestamp, rss_gib) samples, max 10 min at 10s/sample
         self._rss_window: collections.deque[tuple[float, float]] = collections.deque(maxlen=60)
         self._rss_leak_warned: bool = False  # avoid flooding the log
+        self._gpu_cpu_warned: bool = False  # "likely running on CPU" printed once per run
+        self._gpu_util_warned: bool = False  # low GPU-util EMA printed once per run
         keys = task_row.keys() if hasattr(task_row, "keys") else []
         self._task_resources = parse_json_obj(task_row["resources"] if "resources" in keys else {})
         self._requires_services = parse_json_list(task_row["requires_services"] if "requires_services" in keys else [])
@@ -319,20 +325,25 @@ class ActiveRun:
         """Start the subprocess. Returns error string on preflight failure, else None."""
         from tqdaemon.platform_utils import pythonw_if_available, resolve_command
 
-        command = pythonw_if_available(resolve_command(self.task_row["command"], self.cwd))
-        requires_raw = json_list(self.task_row["requires_paths"])
-        requires = [Path(p) if Path(p).is_absolute() else self.cwd / p for p in requires_raw]
-        err = preflight(command, tuple(requires))
-        if err:
-            return err
+        try:
+            # F-368: anything raised before the claim fails only this task (preflight path),
+            # never the whole admission tick.
+            command = pythonw_if_available(resolve_command(self.task_row["command"], self.cwd))
+            requires_raw = json_list(self.task_row["requires_paths"])
+            requires = [Path(p) if Path(p).is_absolute() else self.cwd / p for p in requires_raw]
+            err = preflight(command, tuple(requires))
+            if err:
+                return err
 
-        argv_tail, args_override_raw, err = self._resolve_argv_tail(use_resume)
-        if err:
-            return err
-        argv = [str(command), *argv_tail]
-        log_path = self._unique_log_path()
+            argv_tail, args_override_raw, err = self._resolve_argv_tail(use_resume)
+            if err:
+                return err
+            argv = [str(command), *argv_tail]
+            log_path = self._unique_log_path()
+        except Exception as exc:  # noqa: BLE001 - pre-claim failure is this task's preflight error
+            return f"start preparation failed: {exc}"
 
-        from tqdaemon.db import claim_and_insert_local_run, clear_task_error
+        from tqdaemon.db import claim_and_insert_local_run
 
         try:
             # F-088: claim + insert_run in one BEGIN IMMEDIATE (no running-without-run window).
@@ -346,7 +357,7 @@ class ActiveRun:
             if run_id is None:
                 return "task already claimed (not queued)"
             self.run_id = run_id
-            clear_task_error(self.conn, self.project, self.task_id)
+            # (F-405: claim_and_insert_local_run already cleared last_error_code and block_reason.)
             self.started_at = time.monotonic()
 
             self._log_path = log_path
@@ -362,6 +373,9 @@ class ActiveRun:
             self._notify_started()
             return None
         except Exception as exc:  # noqa: BLE001 - any error after the claim must fail the claimed run, not leak it
+            if not self.run_id and self.proc is None:
+                # F-369: the claim itself raised (e.g. database is locked): transient, retry next tick.
+                return f"claim failed (retry next tick): {exc}"
             return self._fail_start(f"start failed after claim: {exc}")
 
     def _resolve_argv_tail(self, use_resume: bool) -> tuple[list, str | None, str | None]:
@@ -444,6 +458,8 @@ class ActiveRun:
             inject_python_hide_console,
         )
 
+        prio = self._task_cpu_priority()
+
         popen_kwargs: dict = {
             "args": argv,
             "cwd": str(self.cwd),
@@ -467,7 +483,7 @@ class ActiveRun:
             _argv = popen_kwargs.pop("args")
             try:
                 self.proc, self._guard_handle = spawn_with_guard(
-                    _argv, kill_on_close=not self.adoptable, **popen_kwargs
+                    _argv, kill_on_close=not self.adoptable, cpu_priority=prio, **popen_kwargs
                 )
             finally:
                 try:
@@ -483,7 +499,17 @@ class ActiveRun:
             popen_kwargs["errors"] = "replace"
             popen_kwargs["bufsize"] = 1
             _argv = popen_kwargs.pop("args")
-            self.proc, self._guard_handle = spawn_with_guard(_argv, **popen_kwargs)
+            self.proc, self._guard_handle = spawn_with_guard(_argv, cpu_priority=prio, **popen_kwargs)
+
+    def _task_cpu_priority(self) -> str:
+        """OS priority for task processes: TQ_TASK_CPU_PRIORITY, else config (default below_normal)."""
+        env = os.environ.get("TQ_TASK_CPU_PRIORITY")
+        if env:
+            return env
+        try:
+            return str(get_config(self.conn).get("task_cpu_priority") or "below_normal")
+        except Exception:  # noqa: BLE001 - priority is advisory
+            return "below_normal"
 
     def _record_pid(self) -> None:
         """Store pid + create time (pid-reuse safe kills after a daemon restart)."""
@@ -555,9 +581,9 @@ class ActiveRun:
                 last_error_code=tqerr.RUN_PREFLIGHT,
                 only_if_running=True,
             )
-        else:
-            set_task_status(self.conn, self.project, self.task_id, "failed")
-        set_task_error(self.conn, self.project, self.task_id, tqerr.RUN_PREFLIGHT, block_reason=err)
+            set_task_error(self.conn, self.project, self.task_id, tqerr.RUN_PREFLIGHT, block_reason=err)
+        # F-369: no claim happened (run_id None) -> the row is not ours; leave it to the
+        # caller's guarded queued->failed transition instead of overwriting a worker's claim.
         if self._log_file is not None:
             try:
                 self._log_file.close()
@@ -674,9 +700,11 @@ class ActiveRun:
             with open(self._log_path, encoding="utf-8", errors="replace") as rf:
                 if self._tail_from_end:
                     rf.seek(0, os.SEEK_END)
+                idle_sleep = _TAIL_POLL_MIN_SEC
                 while True:
                     line = rf.readline()
                     if line:
+                        idle_sleep = _TAIL_POLL_MIN_SEC
                         if not line.endswith("\n"):
                             pending += line
                             time.sleep(0.05)
@@ -694,7 +722,10 @@ class ActiveRun:
                         if pending:
                             self._handle_output_line(pending, stamped=False)
                         break
-                    time.sleep(0.05)
+                    # Quiet task: back off (50 ms -> 500 ms) so N idle readers do not wake the
+                    # daemon 20x/s each; any new output resets to the fast rate.
+                    time.sleep(idle_sleep)
+                    idle_sleep = min(_TAIL_POLL_MAX_SEC, idle_sleep * 1.5)
         except Exception as exc:  # noqa: BLE001 - reader thread guard: a crash must still finalize the run
             crashed = True
             try:
@@ -896,16 +927,10 @@ class ActiveRun:
             run_teardown=True,
         )
 
-        # notify_on_attention: fire webhook when task lands on attention list.
-        try:
-            if bool(note["cfg"].get("notify_on_attention")) and status in (
-                "failed",
-                "interrupted",
-                "blocked",
-            ):
-                emit_task_notify(home, status=f"attention:{status}", **note)
-        except Exception:  # noqa: BLE001 - attention notification is best-effort
-            _log.debug("attention notify failed", exc_info=True)
+        # F-335: the `notify_on_attention` hook that lived here passed a pseudo-status ("attention:failed") that is
+        # not terminal, so emit_task_notify returned at once - it never fired. failed/interrupted already notify
+        # through notify_url and the project messages (task.failed / task.stopped), and "blocked" is not a final
+        # run status. The setting stays accepted (existing configs) but does nothing.
 
     def _finalize_notify_context(self, code: int | None, last_error_code: str | None) -> tuple[Path, dict, str | None]:
         """(home, emit_task_notify kwargs, stop_reason) for the terminal notifications."""
@@ -1174,9 +1199,13 @@ class ActiveRun:
             self._last_history_ts = now
             self._rss_window.append((now, self.current_ram_gib))
 
-    def update_resources(self) -> None:
-        """Measure current resource usage of the process and children, and update peaks."""
-        live_pids = self._sample_tree()
+    def update_resources(self, children_map: dict[int, list[int]] | None = None) -> None:
+        """Measure current resource usage of the process and children, and update peaks.
+
+        F-269: prefer a shared ``children_map`` (tick or heartbeat batch) over
+        ``children(recursive=True)`` per run.
+        """
+        live_pids = self._sample_tree(children_map)
         if live_pids is None:
             return
 
@@ -1191,7 +1220,7 @@ class ActiveRun:
             resolve_nvidia_smi,
             shared_gpu_probe,
         )
-        from tqdaemon.win_console import hide_console_check_output_kwargs  # noqa: PLC0415
+        from tqdaemon.win_console import hide_console_check_output_kwargs
 
         probe = shared_gpu_probe("apps", lambda: probe_gpu_compute_apps(timeout=2.0))
         if not probe.ok:
@@ -1240,9 +1269,9 @@ class ActiveRun:
         """Flush cached peaks/progress without nvidia-smi (finalize hot path)."""
         self._write_progress(conn, force=True)
 
-    def update_db_progress(self, conn=None) -> None:
+    def update_db_progress(self, conn=None, children_map: dict[int, list[int]] | None = None) -> None:
         """Heartbeat: sample resources (incl. GPU), then persist progress and peaks."""
-        self.update_resources()
+        self.update_resources(children_map)
         self._write_progress(conn, force=True)
 
     def _write_progress(self, conn=None, *, force: bool = False) -> None:
@@ -1270,6 +1299,7 @@ class ActiveRun:
                 self.peak_ram_gib,
                 self.peak_vram_gib,
                 self.peak_cpu_pct,
+                peak_private_gib=float(self.peak_private_gib or 0.0) or None,
                 commit=False,
             )
             self._flush_metrics_json(conn=conn, commit=False)

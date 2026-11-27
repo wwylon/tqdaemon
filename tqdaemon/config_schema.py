@@ -28,6 +28,16 @@ SCHEMA: dict[str, tuple[str, str]] = {
         "server",
         "Require the API token from loopback clients too (default: local processes skip it).",
     ),
+    "allowed_hosts": (
+        "server",
+        "Extra Host names the API accepts while no auth_token is set (comma-separated; DNS-rebinding guard). "
+        "Local names and IP addresses are always accepted.",
+    ),
+    "link_hosts": (
+        "server",
+        "Extra host names whose URLs in a task's metadata the web UI shows as links (comma-separated). "
+        "Loopback and the host serving the UI always are; any other URL stays plain text.",
+    ),
     "ollama_unload_url": (
         "scheduling",
         "Ollama base URL (e.g. http://127.0.0.1:11434): unload its resident models when a GPU task is blocked on VRAM (empty = off).",
@@ -40,7 +50,11 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "reservation_max_ticks": ("scheduling", "Ticks RAM/VRAM is held for the top waiting task (0 = no holds)."),
     "admit_max_per_tick": ("scheduling", "Max tasks started per scheduler tick (0 = no cap)."),
     "admit_candidate_window": ("scheduling", "How many queued tasks are considered per tick."),
-    "admit_settle_sec": ("scheduling", "Pause between starts in one tick so memory readings settle."),
+    "admit_settle_sec": (
+        "scheduling",
+        "Pause between starts in one tick so memory readings settle "
+        "(clamped to 2s; sleeps on the scheduler thread — F-270).",
+    ),
     "settle_window_sec": ("scheduling", "Seconds a new task's estimate is held until its usage is measured."),
     "max_concurrent_unknown": ("scheduling", "Max running tasks with no RAM estimate yet (0 = no cap)."),
     "default_task_ram_gib": ("scheduling", "RAM assumed for a task with no declaration or history, GiB."),
@@ -52,6 +66,10 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "admission_shadow_mode": ("scheduling", "Log what resource gates would block but admit anyway (testing)."),
     "max_concurrent_tasks": ("scheduling", "Legacy cap overlapping max_running_tasks; keep 0."),
     "placement_mode": ("scheduling", "Remote worker placement: binpack or first_fit."),
+    "task_cpu_priority": (
+        "scheduling",
+        "OS priority of task processes: normal, below_normal (default; keeps the UI responsive) or idle.",
+    ),
     "placement_age_sec": ("scheduling", "Queue age after which placement prefers any free worker, s."),
     "placement_shadow_mode": ("scheduling", "Log best-fit placement decisions without applying them."),
     "placement_prefer_last_worker": ("scheduling", "Prefer the worker that ran the task last."),
@@ -83,7 +101,10 @@ SCHEMA: dict[str, tuple[str, str]] = {
     # --- notifications ---
     "notify_url": ("notifications", "Webhook URL called when a task finishes."),
     "notify_default": ("notifications", "Write every finished task to notify.jsonl."),
-    "notify_on_attention": ("notifications", "Notify when a task needs attention."),
+    "notify_on_attention": (
+        "notifications",
+        "Deprecated, no effect: failed/interrupted tasks already notify through notify_url and project messages.",
+    ),
     "notify_allow_remote": ("notifications", "Allow webhook URLs outside localhost."),
     "toast_notifications": ("notifications", "Desktop toasts for finished tasks."),
     # --- server ---

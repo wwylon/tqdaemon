@@ -20,6 +20,10 @@ class Rec:
             return lambda *a: self.calls.append((name, *a)) or {}
         raise AttributeError(name)
 
+    def _split2(self, s):  # the real handler also unquotes and resolves renamed projects (F-340)
+        project, _, task = s.partition("/")
+        return project, task
+
     def send_error(self, code):
         self.calls.append(("send_error", code))
 

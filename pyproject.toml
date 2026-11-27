@@ -1,6 +1,6 @@
 [project]
 name = "tqdaemon"
-version = "0.10.0"
+version = "0.11.0"
 description = "Local resource-aware task queue daemon (CLI, web UI, MCP, remote workers)"
 license = "MIT"
 readme = "README.md"
@@ -67,6 +67,18 @@ check_untyped_defs = true
 # Gradual: worker core first (Wave 6 / F-209). Expand modules as annotations land.
 files = [
     "tqdaemon/set_caps.py",
+    "tqdaemon/_caches.py",
+    "tqdaemon/messages.py",
+    "tqdaemon/message_signals.py",
+    "tqdaemon/project_relocate.py",
+    "tqdaemon/validate.py",
+    "tqdaemon/submit.py",
+    "tqdaemon/submit_keys.py",
+    "tqdaemon/tick_watchdog.py",
+    "tqdaemon/web/routes_messages.py",
+    "tqdaemon/config_audit.py",
+    "tqdaemon/hygiene.py",
+    "tqdaemon/master_client.py",
     "tqdaemon/worker_http.py",
     "tqdaemon/worker_outbox.py",
     "tqdaemon/worker_journal.py",
@@ -97,7 +109,6 @@ files = [
     "tqdaemon/run_wrapper.py",
     "tqdaemon/backoff.py",
     "tqdaemon/dbtxn.py",
-    "tqdaemon/submit.py",
     "tqdaemon/mutations.py",
 ]
 ignore_missing_imports = true
@@ -117,7 +128,7 @@ line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "SIM", "UP", "PERF", "C901", "S110", "BLE001", "S104", "S105", "S202", "S324", "S606", "S608", "S310", "S603", "S607"]
+select = ["E", "F", "W", "I", "B", "SIM", "UP", "PERF", "C901", "S110", "BLE001", "S104", "S105", "S202", "S324", "S606", "S608", "S310", "S603", "S607", "RUF100"]
 ignore = [
     "E501",   # line too long (handled by formatter separately)
     "SIM118", # `k in row.keys()` is required for sqlite3.Row (`k in row` tests values)
@@ -147,15 +158,18 @@ max-complexity = 40
 "tqdaemon/web/__init__.py" = ["F401"]
 "tqdaemon/web/deps.py" = ["F401"]
 # Tests and scripts may swallow cleanup errors in teardown.
-"tests/**" = ["S110", "BLE001", "S105", "S104", "S608", "S310", "S603", "S607"]
+"tests/**" = ["S110", "BLE001", "S105", "S104", "S608", "S310", "S603", "S607", "RUF100"]
 # Lambdas are called inside the same loop iteration by timed().
 "scripts/bench_scale.py" = ["B023"]
-"scripts/**" = ["S110", "BLE001", "S608", "S310", "S603", "S607"]
+"scripts/**" = ["S110", "BLE001", "S608", "S310", "S603", "S607", "RUF100"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 120
 timeout_method = "thread"
+# Wave G: a typo in a marker must fail, not silently put a test in the fast lane.
+addopts = "--strict-markers"
+xfail_strict = true
 markers = [
     "stress: optional slow/heavy fixtures (not run in default CI)",
     "slow: >5 s each (process-table scans, compilers, large fixtures); skip with -m 'not slow' for a quick run",

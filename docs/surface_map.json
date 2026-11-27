@@ -2,7 +2,7 @@
   "version": 1,
   "capabilities": {
     "submit": {
-      "mcp": ["submit_task", "submit_matrix", "list_projects"],
+      "mcp": ["submit_task", "submit_matrix", "list_projects", "sync_project", "validate_task_yaml", "validate_queue"],
       "cli": ["add", "submit", "clone", "validate", "sync"]
     },
     "admit": {
@@ -18,7 +18,7 @@
       "cli": ["wait", "watch", "tail", "result", "logs", "messages"]
     },
     "diagnose": {
-      "mcp": ["diagnose", "task_result", "report", "explain_error"],
+      "mcp": ["diagnose", "task_result", "report", "explain_error", "hint_show", "hint_reset"],
       "cli": ["diagnose", "hint", "explain", "metrics", "report", "hygiene", "diff", "health"]
     },
     "workers": {
@@ -31,7 +31,7 @@
     },
     "observe": {
       "mcp": ["my_tasks", "attention_list", "task_health", "queue_status", "progress_snapshot", "log_tail", "agent_usage_summary"],
-      "cli": ["status", "list", "describe", "top", "capacity", "my-tasks", "agents", "doctor", "version", "log", "detect", "usage"]
+      "cli": ["status", "list", "describe", "top", "capacity", "my-tasks", "agents", "doctor", "port", "version", "log", "detect", "usage"]
     },
     "admin": {
       "mcp": [],

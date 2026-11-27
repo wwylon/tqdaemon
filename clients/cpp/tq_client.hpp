@@ -20,6 +20,7 @@
 // Cooperative suspend: exit with EXIT_SUSPENDED (75).
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -36,6 +37,12 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+// Declared here so the header does not pull in <windows.h> (same signature, so including it later is fine).
+extern "C" __declspec(dllimport) int __stdcall MoveFileExA(const char* existing, const char* replacement,
+                                                           unsigned long flags);
+#endif
 
 namespace tq {
 
@@ -191,7 +198,46 @@ inline void env_info(bool print_it = false) {
   std::cout << "TQ_HOME=" << env_or_empty("TQ_HOME") << "\n"
             << "TQ_PROJECT=" << env_or_empty("TQ_PROJECT") << "\n"
             << "TQ_TASK_ID=" << env_or_empty("TQ_TASK_ID") << "\n"
-            << "TQ_CONTROL_FILE=" << env_or_empty("TQ_CONTROL_FILE") << std::endl;
+            << "TQ_CONTROL_FILE=" << env_or_empty("TQ_CONTROL_FILE") << "\n"
+            << "TQ_OPERATOR=" << env_or_empty("TQ_OPERATOR") << "\n"
+            << "TQ_DRY_RUN=" << env_or_empty("TQ_DRY_RUN") << std::endl;
+}
+
+/** Operator who started the run (``TQ_OPERATOR``; empty when unset). */
+inline std::string operator_name() { return env_or_empty("TQ_OPERATOR"); }
+
+/** True when the runner set ``TQ_DRY_RUN`` to a truthy value (``1``/``true``/``yes``): plan, do not write. */
+inline bool dry_run() {
+  std::string v = env_or_empty("TQ_DRY_RUN");
+  std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return v == "1" || v == "true" || v == "yes" || v == "on";
+}
+
+/** Fail fast when no usable GPU is present (YAML ``--require-gpu`` convention, same as the Python client).
+
+    Runs ``nvidia-smi -L``; on failure prints ``require_gpu: ...`` and exits with ``exit_code``. */
+inline void require_gpu(int exit_code = 2) {
+#if defined(_WIN32)
+  FILE* p = _popen("nvidia-smi -L 2>&1", "r");
+#else
+  FILE* p = popen("nvidia-smi -L 2>&1", "r");
+#endif
+  if (!p) {
+    std::cout << "require_gpu: cannot run nvidia-smi" << std::endl;
+    std::exit(exit_code);
+  }
+  std::string out;
+  char buf[256];
+  while (std::fgets(buf, sizeof buf, p)) out += buf;
+#if defined(_WIN32)
+  const int rc = _pclose(p);
+#else
+  const int rc = pclose(p);
+#endif
+  if (rc == 0 && out.find("GPU") != std::string::npos) return;
+  while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+  std::cout << "require_gpu: nvidia-smi -L failed (rc=" << rc << "): " << out << std::endl;
+  std::exit(exit_code);
 }
 
 /** Atomic JSON checkpoint write (tmp + rename). ``payload_json`` must be valid JSON text. */
@@ -205,17 +251,18 @@ inline void save_checkpoint(const std::string& path, const std::string& payload_
     out << payload_json;
     out.flush();
   }
+  // Atomic replace of an existing destination. Retry briefly: a reader or virus scanner holding the
+  // destination open makes it fail transiently on Windows (same policy as the Python client).
+  for (int i = 0; i < 10; ++i) {
 #if defined(_WIN32)
-  // replace: remove destination then rename (Windows rename fails if dest exists)
-  std::remove(path.c_str());
-  if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-    throw std::runtime_error("save_checkpoint: rename failed for " + path);
-  }
+    if (MoveFileExA(tmp.c_str(), path.c_str(), 0x1 /* MOVEFILE_REPLACE_EXISTING */) != 0) return;
 #else
-  if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-    throw std::runtime_error("save_checkpoint: rename failed for " + path);
-  }
+    if (std::rename(tmp.c_str(), path.c_str()) == 0) return;
 #endif
+    std::this_thread::sleep_for(std::chrono::milliseconds(50 * (i + 1)));
+  }
+  std::remove(tmp.c_str());
+  throw std::runtime_error("save_checkpoint: rename failed for " + path);
 }
 
 inline std::optional<std::string> load_checkpoint(const std::string& path) {

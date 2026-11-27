@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from tqdaemon._time import parse_iso as _parse_iso
-from tqdaemon.deprefs import resolve_dep_ref, row_dep_refs  # noqa: E402,F401
+from tqdaemon.deprefs import resolve_dep_ref, row_dep_refs  # noqa: F401
 
 # Peers that cannot satisfy depends_on (UI paints these as dead; admission blocks).
-from tqdaemon.statuses import CANCEL_TRIGGER_STATUSES, DEAD_DEP_STATUSES  # noqa: F401
+from tqdaemon.statuses import CANCEL_TRIGGER_STATUSES, DEAD_DEP_STATUSES
 
 _CHUNK = 400  # max (project, task_id) pairs per VALUES CTE — keeps SQLite under 999 bind vars
 
@@ -443,23 +443,6 @@ def status_counts(
         sql += " WHERE " + " AND ".join(where)
     sql += " GROUP BY status"
     return {str(r["status"]): int(r["n"]) for r in conn.execute(sql, params)}
-
-
-def list_disabled(
-    conn: sqlite3.Connection,
-    *,
-    project: str | None = None,
-    limit: int = 500,
-) -> list[dict[str, Any]]:
-    """Disabled tasks (status=disabled)."""
-    sql = "SELECT project, task_id, status, enabled, updated_at FROM tasks WHERE status = 'disabled'"
-    params: list[Any] = []
-    if project:
-        sql += " AND project = ?"
-        params.append(project)
-    sql += " ORDER BY updated_at DESC LIMIT ?"
-    params.append(limit)
-    return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
 def build_task_health(

@@ -197,7 +197,7 @@ _HINT_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 # Canonical tolerant parsers live in jsonutil; re-exported here for existing callers.
-from tqdaemon.jsonutil import parse_json_list, parse_json_obj  # noqa: E402
+from tqdaemon.jsonutil import parse_json_list, parse_json_obj
 
 
 def task_requires_gpu(resources: Any) -> bool:
@@ -796,12 +796,6 @@ def _detect_gpus() -> list[dict[str, Any]]:
     return probe_gpus().gpus
 
 
-def gpu_used_vram_gib() -> float:
-    """Current GPU VRAM used in GiB across all devices (0.0 if no GPU)."""
-    gpus = _detect_gpus()
-    return round(sum(float(g.get("vram_used_gib", 0.0)) for g in gpus), 2)
-
-
 def pack_gpu(gpus_free: list[dict[str, Any]], request_vram: float) -> int | None:
     """First-fit: return device index that can hold request_vram, or None."""
     if request_vram <= 0:
@@ -891,19 +885,6 @@ def sort_queued_fairshare(
     return sorted(queued, key=_sort_key)
 
 
-def cpu_cores_used_by_pids(pids: list[int]) -> int:
-    """Estimate cores consumed by a list of PIDs (sum of cpu_affinity lengths)."""
-    total = 0
-    for pid in pids:
-        try:
-            p = psutil.Process(pid)
-            aff = p.cpu_affinity()
-            total += len(aff) if aff else 1
-        except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError):
-            total += 1
-    return total
-
-
 def cpu_cores_from_load() -> float:
     """Host CPU usage expressed as cores-equivalent (non-blocking).
 
@@ -917,6 +898,39 @@ def cpu_cores_from_load() -> float:
         return sum(pcts) / 100.0  # e.g. 4 cores at 50% each → 2.0 cores
     except (OSError, psutil.Error):
         return 0.0
+
+
+def gpu_admit_held_gib(
+    budget: ResourceBudget,
+    *,
+    declared_tasks_vram: float,
+    leased_vram: float = 0.0,
+    unsettled_vram: float = 0.0,
+) -> float:
+    """VRAM treated as occupied for admission / lease grant (F-271).
+
+    Matches the C3 seed rule: ``max(live, declared+leases)`` plus any unsettled
+    shortfall already reserved on the budget, never ``live + declared``.
+    """
+    base = max(float(budget.gpu_live), float(declared_tasks_vram) + float(leased_vram))
+    return base + max(0.0, float(unsettled_vram))
+
+
+def gpu_headroom_gib(
+    budget: ResourceBudget,
+    *,
+    declared_tasks_vram: float,
+    leased_vram: float = 0.0,
+    unsettled_vram: float = 0.0,
+) -> float:
+    """Free VRAM headroom for the next admit / lease grant (F-271)."""
+    held = gpu_admit_held_gib(
+        budget,
+        declared_tasks_vram=declared_tasks_vram,
+        leased_vram=leased_vram,
+        unsettled_vram=unsettled_vram,
+    )
+    return max(0.0, float(budget.gpu_limit) - held)
 
 
 class ResourceBudget:
@@ -1090,14 +1104,22 @@ class ResourceBudget:
             )
         return True, ""
 
-    def antiflap_ram(self, hint_ram_gib: float, last_peak_ram_gib: float) -> tuple[bool, str]:
+    def antiflap_ram(self, own_peak_ram_gib: float, last_peak_ram_gib: float | None = None) -> tuple[bool, str]:
         """Return (blocked, reason) if starting would likely hit the hard limit again.
 
-        Uses live host RSS only — not ``ram_reserved``, which may include P6
-        headroom holds and same-tick admission bookkeeping that are not yet
-        allocated (see docs: live_used + max(hint, last_peak) > hard).
+        F-266: uses **own** peak only (caller applies ``capped_last_peak``). Sibling/group
+        estimates must not inflate antiflap via ``max(hint, peak)``.
+
+        Legacy two-arg form ``(hint, peak)``: the second arg is the own peak when > 0;
+        otherwise the first arg is used (tests / no-history fallback). Prefer the
+        one-arg form from the scheduler.
+
+        Uses live host RSS only — not ``ram_reserved`` (P6 holds / same-tick bookkeeping).
         """
-        est = max(float(hint_ram_gib or 0.0), float(last_peak_ram_gib or 0.0))
+        if last_peak_ram_gib is not None and float(last_peak_ram_gib or 0.0) > 0:
+            est = float(last_peak_ram_gib or 0.0)
+        else:
+            est = float(own_peak_ram_gib or 0.0)
         if est <= 0:
             return False, ""
         if self.ram_live + est > self.ram_hard_limit:

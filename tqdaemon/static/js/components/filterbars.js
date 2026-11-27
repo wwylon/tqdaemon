@@ -1,8 +1,15 @@
 // @ts-check
 // Filter bars: header project/worker selects, queue/history project chips, tag chips and the broken-deps banner.
-// Uses app.js globals at call time (tqAct, i18n, showToast, setProject, setQueueActive, refresh, renderQueue, ...).
+// Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { escHtml } from '../util/format.js';
+import { showToast } from './modals.js';
+import { _updateSetBulkBar, projectsInSetFilter, setProjectSet } from './setfilter.js';
+import { act as tqAct } from '../core/actions.js';
+import { setQueueActive } from '../core/nav.js';
+import { refresh } from '../core/refresh.js';
+import { _syncProjSelect, _syncUrl, setProject } from '../core/url.js';
+import { _resetQueueSearchForFilter } from '../views/queue.js';
 
 export function _populateProjectSelect(projects) {
   const sel = document.getElementById('project-select');
@@ -65,19 +72,11 @@ export function onWorkerChange() {
   S.queuePage = 0;
   S.historyOffset = 0;
   S.historyPage = 0;
-  if (typeof window.refresh === 'function') window.refresh();
-  else {
-    renderQueue();
-    renderHistory();
-    renderDashboard();
-  }
+  refresh();
 }
 
 export function _populateProjectChips(projects) {
-  let visibleProjects = projects;
-  if (typeof projectsInSetFilter === 'function') {
-    visibleProjects = projectsInSetFilter(visibleProjects);
-  }
+  let visibleProjects = projectsInSetFilter(projects);
   if (S.tagFilter && S.allTagProjects[S.tagFilter]) {
     const taggedSet = new Set(S.allTagProjects[S.tagFilter]);
     visibleProjects = visibleProjects.filter(p => taggedSet.has(p));
@@ -87,8 +86,8 @@ export function _populateProjectChips(projects) {
     visibleProjects = visibleProjects.filter(p => mine.has(p));
   }
   const mineChip = (S.operator)
-    ? `<button class="filter-chip${S.mineOnly ? ' active' : ''}" data-scope="mine" data-click="${tqAct([['tqSetMineScope', true]])}" title="Tasks you started" data-i18n="filter.mine" data-i18n-title="filter.mineTitle">mine</button>` +
-      `<button class="filter-chip${!S.mineOnly ? ' active' : ''}" data-scope="all" data-click="${tqAct([['tqSetMineScope', false]])}" title="All operators" data-i18n="filter.viewAll" data-i18n-title="filter.viewAllTitle">all ops</button>`
+    ? `<button class="filter-chip${S.mineOnly ? ' active' : ''}" data-scope="mine" data-click="${tqAct([['tqSetMineScope', true]])}" data-i18n="filter.mine" data-i18n-title="filter.mineTitle" title="${escHtml(i18n.t('filter.mineTitle'))}">mine</button>` +
+      `<button class="filter-chip${!S.mineOnly ? ' active' : ''}" data-scope="all" data-click="${tqAct([['tqSetMineScope', false]])}" data-i18n="filter.viewAll" data-i18n-title="filter.viewAllTitle" title="${escHtml(i18n.t('filter.viewAllTitle'))}">all ops</button>`
     : '';
   const selected = new Set(
     (Array.isArray(S.selectedProjects) && S.selectedProjects.length)
@@ -109,9 +108,7 @@ export function _populateProjectChips(projects) {
   }
   const hbar = document.getElementById('history-proj-bar');
   if (hbar) {
-    let histProjects = (typeof projectsInSetFilter === 'function')
-      ? projectsInSetFilter(projects)
-      : projects;
+    let histProjects = projectsInSetFilter(projects);
     if (S.mineOnly && S.operator && Array.isArray(S.myProjects)) {
       histProjects = histProjects.filter(p => S.myProjects.includes(p));
     }
@@ -123,7 +120,7 @@ export function _populateProjectChips(projects) {
         return `<button class="filter-chip${on?' active':''}" data-project="${escHtml(p)}" data-click="${tqAct([['toggleProjectChip', String(p)]])}">${on?'☑ ':'☐ '}${escHtml(p)}</button>`;
       }).join('');
   }
-  if (typeof _updateSetBulkBar === 'function') _updateSetBulkBar();
+  _updateSetBulkBar();
 }
 
 const _PROJECT_STATES = ['failed', 'interrupted', 'running', 'waiting', 'completed'];
@@ -171,7 +168,7 @@ export function _updateTagChips() {
     return `<button class="filter-chip${active ? ' active' : ''}" data-click="${tqAct([['toggleTagFilter', String(tag)]])}">${escHtml(tag)}</button>`;
   }).join('') + (S.allTags.length > shown.length
     ? `<span class="filter-label">${i18n.t('filter.tagsMore', {n: S.allTags.length - shown.length})}</span>` : '');
-  bar.innerHTML = `<span class="filter-label" data-click="${tqAct([['_toggleTagBar']])}" style="cursor:pointer;user-select:none">${i18n.t('filter.tagsLabel', {arrow: expanded ? '▴' : '▾'})}</span>`
+  bar.innerHTML = `<span class="filter-label" data-click="${tqAct([['_toggleTagBar']])}" data-style="cursor:pointer;user-select:none">${i18n.t('filter.tagsLabel', {arrow: expanded ? '▴' : '▾'})}</span>`
     + (expanded ? chips : '');
   bar.style.display = '';
 }
@@ -215,7 +212,7 @@ export function _updateBrokenDepsBanner() {
   const names = items.slice(0, 5).map(b => `${b.project}/${b.task_id}`).join(', ');
   const more = n > 5 ? i18n.t('banner.brokenDepsMore', {n: n - 5}) : '';
   el.innerHTML = `<span>${i18n.t('banner.brokenDeps', {n})} — ${escHtml(names)}${more ? ' ' + escHtml(more) : ''}</span>`
-    + `<button type="button" class="action-btn" style="margin-left:auto" data-click="${tqAct([['dismissBrokenDepsBanner']])}">${i18n.t('banner.dismiss')}</button>`;
+    + `<button type="button" class="action-btn tq-ml-auto" data-click="${tqAct([['dismissBrokenDepsBanner']])}">${i18n.t('banner.dismiss')}</button>`;
   el.style.display = 'flex';
   try {
     if (!sessionStorage.getItem('tq_broken_deps_toasted')) {

@@ -29,7 +29,8 @@ def test_free_task_should_start_and_unknown_task_404(tmp_path: Path, monkeypatch
     H, db, _ = make_handler_env(tmp_path)
     seed_queued_task(db, project="p", task_id="free", dispatch="local")
     info = explain_task(db, "p", "free", system=SYSTEM)
-    assert info["plan"]["verdict"] == "start" and "should start" in info["reasons"][0]
+    # Wording changed with the approximate dry-run ("nothing blocks it ..."); the verdict is what matters.
+    assert info["plan"]["verdict"] == "start" and "nothing blocks it" in info["reasons"][0]
     assert info["plan"]["need"]["cpu_cores"] > 0 and info["plan"]["free"]["cpu_cores"] > 0
     assert "needs CPU" in format_explanation(info) and "free)" in format_explanation(info)
     status, body = http_request(H, "GET", "/api/tasks/p/nope/why")

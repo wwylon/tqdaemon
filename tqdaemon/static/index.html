@@ -13,17 +13,19 @@
 <!-- Bug #6: offline banner -->
 </head>
 <body>
-<div id="offline-banner" role="alert" aria-live="assertive" style="display:none;position:fixed;top:0;inset-inline:0;z-index:9999;
+<div id="offline-banner" role="alert" aria-live="assertive" data-style="display:none;position:fixed;top:0;inset-inline:0;z-index:9999;
   background:#7f1d1d;color:#fca5a5;padding:8px 16px;font-size:13px;font-weight:600;text-align:center;
   border-bottom:2px solid #dc2626;">
   <span data-i18n="header.offlineBanner">⚠ Daemon offline — reconnecting…</span>
+  <span id="offline-retry-in" class="tq-offline-retry"></span>
+  <button type="button" class="tq-offline-retry-btn" data-click='[["tqRetryNow"]]' data-i18n="header.retryNow">Retry now</button>
 </div>
-<div id="health-banner" role="status" aria-live="polite" style="display:none;position:fixed;top:0;inset-inline:0;z-index:9997;
+<div id="health-banner" role="status" aria-live="polite" data-style="display:none;position:fixed;top:0;inset-inline:0;z-index:9997;
   background:#7c2d12;color:#fed7aa;padding:8px 16px;font-size:13px;font-weight:600;text-align:center;
   border-bottom:2px solid #ea580c;">
   <span data-i18n="header.sseStarveBanner">⚠ Live updates stalled — reconnecting…</span>
 </div>
-<div id="lifecycle-banner" role="status" aria-live="polite" style="display:none;position:fixed;top:0;inset-inline:0;z-index:9998;
+<div id="lifecycle-banner" role="status" aria-live="polite" data-style="display:none;position:fixed;top:0;inset-inline:0;z-index:9998;
   background:#78350f;color:#fde68a;padding:8px 16px;font-size:13px;font-weight:600;text-align:center;
   border-bottom:2px solid #d97706;"></div>
 <div id="tq-a11y-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
@@ -139,7 +141,7 @@
       </select>
       <button type="button" class="cfg-btn side-foot-btn" id="prefs-toggle" data-click='[["togglePrefs"]]' data-i18n-title="header.preferences" title="Preferences" data-i18n-aria-label="header.preferences" aria-label="Preferences">⊞</button>
       <button type="button" id="notif-bell" class="side-foot-btn" data-click='[["toggleNotifPanel"]]' data-i18n-title="notif.title" title="Notifications" data-i18n-aria-label="notif.title" aria-label="Notifications">
-        🔔<span id="notif-badge" style="display:none;position:absolute;top:-3px;right:-2px;background:#e74c3c;color:#fff;font-size:9px;font-weight:700;border-radius:8px;padding:0 4px;line-height:14px;min-width:14px;text-align:center"></span>
+        🔔<span id="notif-badge" data-style="display:none;position:absolute;top:-3px;right:-2px;background:#e74c3c;color:#fff;font-size:9px;font-weight:700;border-radius:8px;padding:0 4px;line-height:14px;min-width:14px;text-align:center"></span>
       </button>
       <button type="button" class="cfg-btn side-foot-btn" data-click='[["tqRefreshBusy"]]' data-i18n-title="header.refreshNow" title="Refresh now" data-i18n-aria-label="header.refreshNow" aria-label="Refresh now">⟳</button>
     </div>
@@ -147,16 +149,16 @@
 </aside>
 <div id="content-col" role="main">
 <header id="main-header">
-  <label data-i18n="header.labelProject">project:</label>
+  <label for="project-select" data-i18n="header.labelProject">project:</label>
   <select id="project-select" data-change='[["onProjectChange"]]'>
     <option value="" data-i18n="filter.all">all</option>
     <option value="active" data-i18n="filter.active">active</option>
   </select>
-  <label data-i18n="header.labelWorker">worker:</label>
+  <label for="worker-select" data-i18n="header.labelWorker">worker:</label>
   <select id="worker-select" data-change='[["onWorkerChange"]]'>
-    <option value="">all</option>
+    <option value="" data-i18n="filter.all">all</option>
   </select>
-  <span id="over-limit-warn" style="display:none;color:#fbbf24;background:#451a03;padding:2px 8px;border-radius:10px;cursor:pointer" data-click='[["openCfg"]]' data-i18n="header.overTaskLimit" data-i18n-title="header.overTaskLimitTitle" title="Running tasks exceed max_running_tasks. Click to configure limit_decrease_policy.">⚠ over task limit — click to configure</span>
+  <span id="over-limit-warn" data-style="display:none;color:#fbbf24;background:#451a03;padding:2px 8px;border-radius:10px;cursor:pointer" data-click='[["openCfg"]]' data-i18n="header.overTaskLimit" data-i18n-title="header.overTaskLimitTitle" title="Running tasks exceed max_running_tasks. Click to configure limit_decrease_policy.">⚠ over task limit — click to configure</span>
   <span class="spacer"></span>
   <button type="button" id="health-pill" class="health-pill" hidden data-click='[["tqHealthClick"]]'></button>
   <button type="button" id="health-ack" class="health-ack" hidden data-click='[["tqHealthAck"]]' data-i18n="health.ack" data-i18n-title="health.ackTitle" title="Mark current failures as seen">Acknowledge</button>
@@ -170,41 +172,42 @@
     <button type="button" class="sc sc-completed" data-status="completed" data-click='[["jumpToStatus","completed"]]' data-i18n-title="header.countCompleted" title="Completed"><i></i><b id="sc-completed">0</b><span class="sc-label" data-i18n="filter.completed">completed</span></button>
   </div>
   <span class="header-divider" aria-hidden="true"></span>
-  <span id="sse-dot" style="width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block" data-i18n-title="sse.connecting" title="Connecting…"></span>
+  <span id="sse-dot" data-style="width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block" data-i18n-title="sse.connecting" title="Connecting…"></span>
   <span id="last-updated" class="refresh-note" aria-live="polite"></span>
   <span id="version-badge"></span>
-  <button id="header-help-btn" class="cfg-btn" data-click='[["tqHeaderMark"]]' style="padding:4px 8px" data-i18n-title="shortcuts.openTitle" title="Keyboard shortcuts">?</button>
+  <button type="button" id="header-help-btn" data-i18n-aria-label="shortcuts.openTitle" aria-label="Keyboard shortcuts" class="cfg-btn" data-click='[["tqHeaderMark"]]' data-style="padding:4px 8px" data-i18n-title="shortcuts.openTitle" title="Keyboard shortcuts">?</button>
 </header>
 <!-- W6.7: mobile FAB for running tasks -->
-<button id="mob-fab" data-click='[["openMobTaskPicker"]]' data-i18n-title="mobile.runTask" title="Run a task">▶</button>
+<button type="button" id="mob-fab" data-click='[["openMobTaskPicker"]]' data-i18n-title="mobile.runTask" data-i18n-aria-label="mobile.runTask" aria-label="Run a task" title="Run a task">▶</button>
 <div id="mob-task-picker">
   <div id="mob-task-picker-sheet">
-    <div style="display:flex;align-items:center;margin-bottom:12px">
-      <strong style="flex:1;font-size:15px" data-i18n="mobile.runTask">Run a task</strong>
-      <button data-click='[["closeMobTaskPicker"]]' style="background:none;border:none;cursor:pointer;color:var(--text2);font-size:20px;padding:0">✕</button>
+    <div data-style="display:flex;align-items:center;margin-bottom:12px">
+      <strong data-style="flex:1;font-size:15px" data-i18n="mobile.runTask">Run a task</strong>
+      <button type="button" data-click='[["closeMobTaskPicker"]]' data-i18n-aria-label="btn.close" aria-label="Close" data-style="background:none;border:none;cursor:pointer;color:var(--text2);font-size:20px;padding:0">✕</button>
     </div>
     <input id="mob-task-search" type="search" placeholder="Search tasks…" data-i18n-placeholder="mobile.searchTasksPlaceholder" data-input='[["tqMobSearchInput"]]'
-      style="width:100%;background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:14px;margin-bottom:10px">
-    <div id="mob-task-list" style="display:flex;flex-direction:column;gap:6px"></div>
+      data-style="width:100%;background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:14px;margin-bottom:10px">
+    <div id="mob-task-list" data-style="display:flex;flex-direction:column;gap:6px"></div>
   </div>
 </div>
 
 <!-- W6.5: notification panel -->
-<div id="notif-panel" style="display:none;position:fixed;bottom:56px;left:218px;width:360px;max-height:480px;overflow-y:auto;background:var(--bg2);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.4);z-index:200;font-size:12px">
-  <div style="display:flex;align-items:center;padding:10px 14px 8px;border-bottom:1px solid var(--border);gap:6px;flex-wrap:wrap">
-    <strong style="flex:1" data-i18n="notif.title">Notifications</strong>
-    <button data-click='[["_notifMarkRead"]]' class="cfg-btn" style="font-size:11px;padding:2px 8px" data-i18n="notif.markAllRead">Mark all read</button>
-    <button data-click='[["toggleNotifPanel"]]' style="background:none;border:none;cursor:pointer;color:var(--text2);font-size:16px;margin-left:6px;padding:0" data-i18n-aria-label="btn.close" aria-label="Close">✕</button>
+<div id="notif-panel" data-style="display:none;position:fixed;bottom:56px;left:218px;width:360px;max-height:480px;overflow-y:auto;background:var(--bg2);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.4);z-index:200;font-size:12px">
+  <div data-style="display:flex;align-items:center;padding:10px 14px 8px;border-bottom:1px solid var(--border);gap:6px;flex-wrap:wrap">
+    <strong data-style="flex:1" data-i18n="notif.title">Notifications</strong>
+    <button data-click='[["_notifMarkRead"]]' class="cfg-btn" data-style="font-size:11px;padding:2px 8px" data-i18n="notif.markAllRead">Mark all read</button>
+    <button data-click='[["toggleNotifPanel"]]' data-style="background:none;border:none;cursor:pointer;color:var(--text2);font-size:16px;margin-left:6px;padding:0" data-i18n-aria-label="btn.close" aria-label="Close">✕</button>
   </div>
-  <div id="notif-filter-bar" class="filter-bar" style="padding:6px 10px;border-bottom:1px solid var(--border);gap:4px">
+  <div id="notif-quiet" class="notif-quiet-banner" role="status" hidden></div>
+  <div id="notif-filter-bar" class="filter-bar" data-style="padding:6px 10px;border-bottom:1px solid var(--border);gap:4px">
     <button type="button" class="filter-chip active" data-notif-type="all" data-click='[["tqSetNotifTypeFilter","all"]]' data-i18n="notif.filterAll">all</button>
     <button type="button" class="filter-chip" data-notif-type="alert" data-click='[["tqSetNotifTypeFilter","alert"]]' data-i18n="notif.filterAlerts">alerts</button>
     <button type="button" class="filter-chip" data-notif-type="task" data-click='[["tqSetNotifTypeFilter","task"]]' data-i18n="notif.filterTasks">tasks</button>
-    <select id="notif-proj-filter" data-i18n="notif.filterByProject" data-i18n-attr="aria-label" aria-label="Filter by project" data-change='[["tqSetNotifProjectFilter",{"$":"this"}]]' style="margin-inline-start:auto;font-size:11px;max-width:120px">
+    <select id="notif-proj-filter" data-i18n="notif.filterByProject" data-i18n-attr="aria-label" aria-label="Filter by project" data-change='[["tqSetNotifProjectFilter",{"$":"this"}]]' data-style="margin-inline-start:auto;font-size:11px;max-width:120px">
       <option value="" data-i18n="deps.allProjects">all projects</option>
     </select>
   </div>
-  <div id="notif-list" style="padding:8px 0"></div>
+  <div id="notif-list" data-style="padding:8px 0"></div>
 </div>
 
 <!-- Dashboard -->
@@ -234,42 +237,43 @@
     <button class="filter-chip" data-status="disabled" data-click='[["setQueueFilter","disabled",{"$":"this"}]]' data-i18n="filter.disabled">disabled</button>
     <span class="saved-filters-wrap">
       <button type="button" class="cfg-btn" id="saved-filters-btn" data-click='[["tqToggleSavedFilters"]]' data-i18n="queue.saved">Saved</button>
-      <span style="position:relative;display:inline-block">
+      <span data-style="position:relative;display:inline-block">
         <button type="button" class="cfg-btn" id="queue-cols-btn" data-click='[["tqToggleColumnsMenu"]]' data-i18n="queue.columns">Columns</button>
         <div id="queue-cols-pop" class="tq-cols-pop" hidden></div>
       </span>
       <div id="saved-filters-pop" class="saved-filters-pop" hidden></div>
     </span>
     <button type="button" class="cfg-btn" id="save-filter-btn" data-click='[["tqSaveCurrentFilter"]]' data-i18n-title="queue.saveFilter" title="Save filter">★</button>
-    <button type="button" class="cfg-btn" id="retry-all-failed-btn" data-click='[["tqRetryAllFailed"]]' style="display:none"></button>
-    <span class="spacer" style="flex:1"></span>
-    <button id="proj-pause-btn" class="cfg-btn" data-click='[["toggleProjectPause"]]' style="display:none;font-size:11px" data-i18n="btn.pauseProject" data-i18n-title="btn.pauseProjectTitle" title="Queued tasks wait; running tasks continue">⏸ Pause project</button>
-    <button id="proj-freeze-btn" class="cfg-btn" data-click='[["toggleProjectFreeze"]]' style="display:none;font-size:11px" title="Block new starts for this project" data-i18n="btn.freeze" data-i18n-title="btn.freezeTitle">❄ Block project</button>
-    <button id="proj-limits-btn" class="cfg-btn" data-click='[["tqOpenProjectLimits"]]' style="display:none;font-size:11px" data-i18n="btn.projectLimits" title="Caps for this project (Settings → Limits)" data-i18n-title="btn.projectLimitsTitle">⚖ Limits…</button>
-    <button id="proj-archive-btn" class="cfg-btn" data-click='[["tqArchiveProject"]]' style="display:none;font-size:11px" data-i18n="btn.projectArchive" title="Archive old finished tasks of this project" data-i18n-title="btn.projectArchiveTitle">🗄 Archive…</button>
-    <button id="proj-rename-btn" class="cfg-btn" data-click='[["tqRenameProject"]]' style="display:none;font-size:11px" data-i18n="btn.projectRename" title="Rename this project id (history, limits and references move with it)" data-i18n-title="btn.projectRenameTitle">✏ Rename…</button>
-    <button id="proj-stopall-btn" class="cfg-btn" data-click='[["stopAllProject"]]' style="display:none;font-size:11px;color:var(--fail)" title="Stop all running tasks in project" data-i18n="btn.stopAll">⏹ Stop All</button>
+    <button type="button" class="cfg-btn" id="retry-all-failed-btn" data-click='[["tqRetryAllFailed"]]' data-style="display:none"></button>
+    <span class="spacer" data-style="flex:1"></span>
+    <button id="proj-pause-btn" class="cfg-btn" data-click='[["toggleProjectPause"]]' data-style="display:none;font-size:11px" data-i18n="btn.pauseProject" data-i18n-title="btn.pauseProjectTitle" title="Queued tasks wait; running tasks continue">⏸ Pause project</button>
+    <button id="proj-freeze-btn" class="cfg-btn" data-click='[["toggleProjectFreeze"]]' data-style="display:none;font-size:11px" title="Block new starts for this project" data-i18n="btn.freeze" data-i18n-title="btn.freezeTitle">❄ Block project</button>
+    <button id="proj-limits-btn" class="cfg-btn" data-click='[["tqOpenProjectLimits"]]' data-style="display:none;font-size:11px" data-i18n="btn.projectLimits" title="Caps for this project (Settings → Limits)" data-i18n-title="btn.projectLimitsTitle">⚖ Limits…</button>
+    <button id="proj-archive-btn" class="cfg-btn" data-click='[["tqArchiveProject"]]' data-style="display:none;font-size:11px" data-i18n="btn.projectArchive" title="Archive old finished tasks of this project" data-i18n-title="btn.projectArchiveTitle">🗄 Archive…</button>
+    <button id="proj-rename-btn" class="cfg-btn" data-click='[["tqRenameProject"]]' data-style="display:none;font-size:11px" data-i18n="btn.projectRename" title="Rename this project id (history, limits and references move with it)" data-i18n-title="btn.projectRenameTitle">✏ Rename…</button>
+    <button id="proj-stopall-btn" class="cfg-btn" data-click='[["stopAllProject"]]' data-style="display:none;font-size:11px;color:var(--fail)" title="Stop all running tasks in project" data-i18n="btn.stopAll">⏹ Stop All</button>
   </div>
-  <div class="filter-bar" id="queue-set-bar" style="display:none;flex-wrap:wrap;gap:4px;align-items:center"></div>
-  <div id="queue-set-bulk" class="filter-bar" hidden style="gap:6px;align-items:center"></div>
+  <div class="filter-bar" id="queue-set-bar" data-style="display:none;flex-wrap:wrap;gap:4px;align-items:center"></div>
+  <div id="queue-set-bulk" class="filter-bar" hidden data-style="gap:6px;align-items:center"></div>
   <div class="filter-bar" id="queue-proj-bar">
     <span class="filter-label" data-i18n="filter.labelProject">project:</span>
     <button class="filter-chip active" data-project="all" data-click='[["setProject","all"]]'>all</button>
         <button class="filter-chip" data-queue-view="active" data-click='[["setQueueActive"]]' title="All projects, without blocked tasks" data-i18n="filter.active" data-i18n-title="filter.activeTitle">active</button>
   </div>
   <div id="queue-filter-summary" class="filter-summary" hidden role="status" aria-live="polite"></div>
-  <div class="filter-bar" id="queue-group-bar" style="display:none"></div>
-  <div id="queue-tag-bar" class="filter-bar" style="display:none"></div>
+  <div class="filter-bar" id="queue-group-bar" data-style="display:none"></div>
+  <div id="queue-tag-bar" class="filter-bar" data-style="display:none"></div>
   <div id="broken-deps-banner" class="broken-deps-banner" role="status"></div>
+  <div id="fail-summary" class="fail-summary" role="status"></div>
   <!-- W9.9: project root info bar -->
-  <div id="proj-root-bar" style="display:none;padding:4px 20px;font-size:11px;color:var(--text2);background:var(--bg2);border-bottom:1px solid var(--border)">
+  <div id="proj-root-bar" data-style="display:none;padding:4px 20px;font-size:11px;color:var(--text2);background:var(--bg2);border-bottom:1px solid var(--border)">
     <span id="proj-root-text"></span>
   </div>
   <div class="card">
-    <div class="card-header" style="flex-wrap:wrap;gap:8px">
+    <div class="card-header" data-style="flex-wrap:wrap;gap:8px">
       <h2 id="queue-all-tasks-heading" data-i18n="queue.allTasks">All tasks</h2>
-      <button class="cfg-btn" style="font-size:11px;padding:3px 8px" data-click='[["sortQueue","deps"]]' id="qth-deps" data-i18n="queue.sortDeps" data-i18n-title="queue.sortDepsTitle" title="Upstream dependencies first">Deps ↑</button>
-      <button class="cfg-btn" style="font-size:11px;padding:3px 8px" data-click='[["sortQueue","order"]]' id="qth-order" data-i18n="queue.sortOrder" data-i18n-title="queue.sortOrderTitle" title="Timeline forecast start order (advisory)">Start order</button>
+      <button class="cfg-btn" data-style="font-size:11px;padding:3px 8px" data-click='[["sortQueue","deps"]]' id="qth-deps" data-i18n="queue.sortDeps" data-i18n-title="queue.sortDepsTitle" title="Upstream dependencies first">Deps ↑</button>
+      <button class="cfg-btn" data-style="font-size:11px;padding:3px 8px" data-click='[["sortQueue","order"]]' id="qth-order" data-i18n="queue.sortOrder" data-i18n-title="queue.sortOrderTitle" title="Timeline forecast start order (advisory)">Start order</button>
       <div class="queue-search-wrap">
         <input type="text" id="queue-search" placeholder="search task ID or description…" data-i18n-placeholder="queue.searchPlaceholder" data-input='[["onQueueSearchInput"]]'
           data-i18n="queue.searchAria" data-i18n-attr="aria-label" aria-label="Search task ID or description">
@@ -278,7 +282,7 @@
       </div>
       <button type="button" class="cfg-btn" data-click='[["tqExportQueue","csv"]]' data-i18n="queue.exportCsv">CSV</button>
       <button type="button" class="cfg-btn" data-click='[["tqExportQueue","json"]]' data-i18n="queue.exportJson">JSON</button>
-      <div id="queue-tag-chips" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center"></div>
+      <div id="queue-tag-chips" data-style="display:flex;gap:4px;flex-wrap:wrap;align-items:center"></div>
     </div>
     <p id="queue-today-note" class="queue-today-note" hidden></p>
     <div class="queue-pagination-ctrl"></div>
@@ -328,7 +332,7 @@
     <button class="filter-chip" data-history-view="active" data-click='[["setQueueActive"]]' title="All projects, without blocked tasks" data-i18n="filter.active" data-i18n-title="filter.activeTitle">active</button>
   </div>
   <div class="card">
-    <div class="card-header" style="flex-wrap:wrap;gap:8px">
+    <div class="card-header" data-style="flex-wrap:wrap;gap:8px">
       <h2 data-i18n="history.recentRuns">Recent runs</h2>
       <div class="queue-search-wrap">
         <input type="text" id="history-search" placeholder="search task, project, or #run…" data-i18n-placeholder="history.searchPlaceholder" data-input='[["onHistorySearchInput"]]'
@@ -336,6 +340,8 @@
         <button type="button" id="history-search-clear" class="queue-search-clear" data-click='[["clearHistorySearch"]]' hidden
           title="Clear search" data-i18n-title="history.clearSearch" aria-label="Clear search">×</button>
       </div>
+      <button type="button" class="cfg-btn" data-click='[["tqExportHistory","csv"]]' data-i18n="queue.exportCsv">CSV</button>
+      <button type="button" class="cfg-btn" data-click='[["tqExportHistory","json"]]' data-i18n="queue.exportJson">JSON</button>
       <button type="button" class="btn-sm" data-click='[["searchAllLogs"]]' data-i18n="history.searchLogs"
         data-i18n-title="history.searchLogsTitle" title="Search the text in recent run logs">Search logs</button>
     </div>
@@ -352,7 +358,7 @@
         <th data-i18n="history.thActions">Actions</th>
       </tr></thead><tbody id="history-tbody"></tbody></table>
     </div>
-    <div id="history-pagination" style="display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:12px;color:var(--muted)"></div>
+    <div id="history-pagination" data-style="display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:12px;color:var(--muted)"></div>
   </div>
 </div>
 
@@ -360,22 +366,22 @@
 <div id="workers" class="page">
   <div class="card">
     <div class="card-header"><h2 data-i18n="workers.title">Registered Workers</h2></div>
-    <div style="padding:15px; overflow-x:auto;">
-      <table style="width:100%;border-collapse:collapse;color:var(--text)" id="workers-table">
+    <div data-style="padding:15px; overflow-x:auto;">
+      <table data-style="width:100%;border-collapse:collapse;color:var(--text)" id="workers-table">
         <thead id="workers-thead">
-          <tr style="border-bottom:1px solid var(--border);color:var(--text2);text-align:left">
-            <th style="padding:10px 5px" data-i18n="workers.thWorkerIdStatusVersion">Worker ID / Status / Version</th>
-            <th style="padding:10px 5px" data-i18n="workers.thOsArch">OS / Arch</th>
-            <th style="padding:10px 5px" data-i18n="workers.thCores">Cores</th>
-            <th style="padding:10px 5px" data-i18n="workers.thRam">RAM</th>
-            <th style="padding:10px 5px" data-i18n="workers.thVram">VRAM</th>
-            <th style="padding:10px 5px" data-i18n="workers.thTasks">Tasks</th>
-            <th class="mob-hide" style="padding:10px 5px" data-i18n="workers.thProjects">Projects</th>
-            <th class="mob-hide" style="padding:10px 5px" data-i18n="workers.thLastSeen">Last Seen</th>
+          <tr data-style="border-bottom:1px solid var(--border);color:var(--text2);text-align:left">
+            <th data-style="padding:10px 5px" data-i18n="workers.thWorkerIdStatusVersion">Worker ID / Status / Version</th>
+            <th data-style="padding:10px 5px" data-i18n="workers.thOsArch">OS / Arch</th>
+            <th data-style="padding:10px 5px" data-i18n="workers.thCores">Cores</th>
+            <th data-style="padding:10px 5px" data-i18n="workers.thRam">RAM</th>
+            <th data-style="padding:10px 5px" data-i18n="workers.thVram">VRAM</th>
+            <th data-style="padding:10px 5px" data-i18n="workers.thTasks">Tasks</th>
+            <th class="mob-hide" data-style="padding:10px 5px" data-i18n="workers.thProjects">Projects</th>
+            <th class="mob-hide" data-style="padding:10px 5px" data-i18n="workers.thLastSeen">Last Seen</th>
           </tr>
         </thead>
         <tbody id="workers-tbody">
-          <tr><td colspan="10" style="text-align:center;padding:20px;color:var(--text2)" data-i18n="workers.noWorkers">No workers registered yet.</td></tr>
+          <tr><td colspan="10" data-style="text-align:center;padding:20px;color:var(--text2)" data-i18n="workers.noWorkers">No workers registered yet.</td></tr>
         </tbody>
       </table>
     </div>
@@ -387,87 +393,87 @@
   <div class="card">
     <div class="card-header">
       <h2 data-i18n="groups.title">Task Groups</h2>
-      <button data-click='[["loadGroups"]]' style="font-size:12px;padding:4px 10px;background:var(--accent);color:#fff;border:none;border-radius:5px;cursor:pointer" data-i18n="btn.refresh">Refresh</button>
+      <button data-click='[["loadGroups"]]' data-style="font-size:12px;padding:4px 10px;background:var(--accent);color:#fff;border:none;border-radius:5px;cursor:pointer" data-i18n="btn.refresh">Refresh</button>
     </div>
-    <div id="groups-content" style="padding:15px" data-i18n="status.loading">Loading…</div>
+    <div id="groups-content" data-style="padding:15px" data-i18n="status.loading">Loading…</div>
   </div>
 </div>
 
 <!-- Deps -->
 <div id="deps" class="page">
   <div class="card">
-    <div class="card-header" style="flex-wrap:wrap;gap:8px">
+    <div class="card-header" data-style="flex-wrap:wrap;gap:8px">
       <h2 data-i18n="deps.title">Dependency Graph</h2>
       <!-- status filter checkboxes (completed / disabled / cancelled start hidden) -->
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="running" id="deps-show-running" checked data-change='[["loadDeps"]]'> running
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="queued" id="deps-show-queued" checked data-change='[["loadDeps"]]'> queued
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="waiting" id="deps-show-waiting" checked data-change='[["loadDeps"]]'> waiting
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="failed" id="deps-show-failed" checked data-change='[["loadDeps"]]'> failed
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="interrupted" id="deps-show-interrupted" checked data-change='[["loadDeps"]]'> interrupted
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="suspended" id="deps-show-suspended" checked data-change='[["loadDeps"]]'> suspended
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="stopped" id="deps-show-stopped" checked data-change='[["loadDeps"]]'> stopped
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="unknown" id="deps-show-unknown" checked data-change='[["loadDeps"]]'> unknown
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="completed" id="deps-show-completed" data-change='[["loadDeps"]]'> completed
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="disabled" id="deps-show-disabled" data-change='[["loadDeps"]]'> disabled
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" class="deps-status-cb" data-status="cancelled" id="deps-show-cancelled" data-change='[["loadDeps"]]'> cancelled
       </label>
-      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" id="deps-all-projects" checked data-change='[["loadDeps"]]'> <span data-i18n="deps.allProjects">all projects</span>
       </label>
       <!-- W9.6: scale slider -->
-      <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2)">
+      <label data-style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2)">
         zoom
-        <button class="cfg-btn" data-click='[["tqDagZoomBy",-0.2]]' style="font-size:11px;padding:1px 6px">−</button>
-        <input type="range" id="deps-scale" min="0.02" max="2" step="0.01" value="1" data-input='[["tqDagScaleFrom",{"$":"this"}]]' style="width:80px">
-        <button class="cfg-btn" data-click='[["tqDagZoomBy",0.2]]' style="font-size:11px;padding:1px 6px">+</button>
+        <button class="cfg-btn" data-click='[["tqDagZoomBy",-0.2]]' data-style="font-size:11px;padding:1px 6px">−</button>
+        <input type="range" id="deps-scale" min="0.02" max="2" step="0.01" value="1" data-input='[["tqDagScaleFrom",{"$":"this"}]]' data-style="width:80px">
+        <button class="cfg-btn" data-click='[["tqDagZoomBy",0.2]]' data-style="font-size:11px;padding:1px 6px">+</button>
         <span id="deps-scale-label">1.0×</span>
       </label>
-      <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2);cursor:pointer">
+      <label data-style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2);cursor:pointer">
         <input type="checkbox" id="deps-show-files" data-change='[["loadDeps"]]'> <span data-i18n="deps.files">files</span>
       </label>
-      <button class="cfg-btn" data-click='[["_dagResetView"]]' style="font-size:11px" data-i18n="deps.resetView">Reset view</button>
+      <button class="cfg-btn" data-click='[["_dagResetView"]]' data-style="font-size:11px" data-i18n="deps.resetView">Reset view</button>
     </div>
     <!-- W9.6: flexible height, scrollable canvas -->
     <div id="dag-container">
       <div id="dag-tooltip"></div>
-      <svg id="dag-svg" style="position:absolute;top:0;left:0"><text x="50%" y="50%" text-anchor="middle" fill="var(--muted)" font-size="13" data-i18n="deps.loading">Loading dependency graph…</text></svg>
+      <svg id="dag-svg" data-style="position:absolute;top:0;left:0"><text x="50%" y="50%" text-anchor="middle" fill="var(--muted)" font-size="13" data-i18n="deps.loading">Loading dependency graph…</text></svg>
     </div>
-    <div id="dag-legend" style="margin-top:8px;font-size:11px;color:var(--text2);display:flex;gap:10px;flex-wrap:wrap"></div>
+    <div id="dag-legend" data-style="margin-top:8px;font-size:11px;color:var(--text2);display:flex;gap:10px;flex-wrap:wrap"></div>
   </div>
 </div>
 
 <!-- Resources -->
 <div id="resources" class="page">
   <!-- M1/M2: Cluster usage card -->
-  <div class="card" id="cluster-usage-card" style="margin-bottom:16px">
+  <div class="card" id="cluster-usage-card" data-style="margin-bottom:16px">
     <div class="card-header"><h2 data-i18n="resources.clusterUsage">Cluster usage</h2></div>
     <div id="cluster-usage-bars"><div class="empty" data-i18n="status.loading">Loading…</div></div>
   </div>
   <div class="res-panel">
     <div class="res-panel-header" data-click='[["toggleResPanel"]]'>
       <h2 data-i18n="resources.resourceUsage">Resource Usage</h2>
-      <span id="res-toggle-arrow" style="color:var(--muted);font-size:12px">▼</span>
+      <span id="res-toggle-arrow" data-style="color:var(--muted);font-size:12px">▼</span>
     </div>
     <div class="res-panel-body open" id="res-panel-body">
       <div class="res-bars" id="res-bars">
@@ -478,9 +484,9 @@
   <div class="card" id="hw-card">
     <div class="card-header">
       <h2 data-i18n="resources.hardwareMonitor">Hardware Monitor</h2>
-      <span style="flex:1"></span>
-      <span id="hw-refresh-ts" style="font-size:11px;color:var(--muted)"></span>
-      <button class="cfg-btn" data-click='[["loadHardware"]]' style="margin-left:8px" data-i18n="btn.refreshHardware">↻ refresh</button>
+      <span data-style="flex:1"></span>
+      <span id="hw-refresh-ts" data-style="font-size:11px;color:var(--muted)"></span>
+      <button class="cfg-btn" data-click='[["loadHardware"]]' data-style="margin-left:8px" data-i18n="btn.refreshHardware">↻ refresh</button>
     </div>
     <div id="hw-content"><div class="empty" data-i18n="status.loading">Loading…</div></div>
   </div>
@@ -489,19 +495,19 @@
 <!-- Usage page (R10 + W9.7) -->
 <div id="usage" class="page">
   <!-- W9.7: summary table per project -->
-  <div class="card" style="margin-bottom:16px">
+  <div class="card" data-style="margin-bottom:16px">
     <div class="card-header">
       <h2 data-i18n="usage.summary">Usage Summary</h2>
-      <span style="flex:1"></span>
+      <span data-style="flex:1"></span>
       <button class="cfg-btn" id="usage-range-1d" data-click='[["setUsageRange",1]]'>1d</button>
-      <button class="cfg-btn" id="usage-range-7d" data-click='[["setUsageRange",7]]' style="margin-left:4px">7d</button>
-      <button class="cfg-btn" id="usage-range-30d" data-click='[["setUsageRange",30]]' style="margin-left:4px">30d</button>
-      <span style="display:inline-block;width:1px;background:var(--border);height:16px;margin:0 8px;vertical-align:middle"></span>
-      <button class="cfg-btn" id="usage-type-line" data-click='[["setUsageType","line"]]' style="margin-left:0" data-i18n="usage.typeLine">Line</button>
-      <button class="cfg-btn" id="usage-type-area" data-click='[["setUsageType","area"]]' style="margin-left:4px" data-i18n="usage.typeArea">Area</button>
-      <button class="cfg-btn" id="usage-type-bar" data-click='[["setUsageType","bar"]]' style="margin-left:4px" data-i18n="usage.typeBar">Bar</button>
+      <button class="cfg-btn" id="usage-range-7d" data-click='[["setUsageRange",7]]' data-style="margin-left:4px">7d</button>
+      <button class="cfg-btn" id="usage-range-30d" data-click='[["setUsageRange",30]]' data-style="margin-left:4px">30d</button>
+      <span data-style="display:inline-block;width:1px;background:var(--border);height:16px;margin:0 8px;vertical-align:middle"></span>
+      <button class="cfg-btn" id="usage-type-line" data-click='[["setUsageType","line"]]' data-style="margin-left:0" data-i18n="usage.typeLine">Line</button>
+      <button class="cfg-btn" id="usage-type-area" data-click='[["setUsageType","area"]]' data-style="margin-left:4px" data-i18n="usage.typeArea">Area</button>
+      <button class="cfg-btn" id="usage-type-bar" data-click='[["setUsageType","bar"]]' data-style="margin-left:4px" data-i18n="usage.typeBar">Bar</button>
     </div>
-    <div id="usage-summary-table" style="overflow-x:auto">
+    <div id="usage-summary-table" data-style="overflow-x:auto">
       <div class="empty" data-i18n="status.loading">Loading…</div>
     </div>
   </div>
@@ -509,16 +515,16 @@
     <div class="card-header">
       <h2 data-i18n="usage.gpuCpuOverTime">GPU/CPU Over Time</h2>
       <select id="usage-project-select" data-change='[["loadUsage"]]'
-        style="background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:4px 8px;border-radius:6px;margin-left:8px">
+        data-style="background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:4px 8px;border-radius:6px;margin-left:8px">
         <option value="" data-i18n="usage.allProjects">All projects</option>
       </select>
     </div>
-    <div style="position:relative">
-      <canvas id="usage-canvas" height="220" style="width:100%;display:block;cursor:crosshair"></canvas>
-      <div id="usage-tooltip" style="display:none;position:absolute;background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:11px;color:var(--text);pointer-events:none;white-space:nowrap;z-index:10"></div>
+    <div data-style="position:relative">
+      <canvas id="usage-canvas" height="220" data-style="width:100%;display:block;cursor:crosshair"></canvas>
+      <div id="usage-tooltip" data-style="display:none;position:absolute;background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:11px;color:var(--text);pointer-events:none;white-space:nowrap;z-index:10"></div>
     </div>
-    <div id="usage-legend" style="margin-top:10px;font-size:12px;color:var(--text2)"></div>
-    <div id="usage-empty" class="empty" style="display:none" data-i18n="usage.noDataYet">No usage data yet. Data is recorded hourly while tasks run.</div>
+    <div id="usage-legend" data-style="margin-top:10px;font-size:12px;color:var(--text2)"></div>
+    <div id="usage-empty" class="empty" data-style="display:none" data-i18n="usage.noDataYet">No usage data yet. Data is recorded hourly while tasks run.</div>
   </div>
 </div>
 
@@ -528,7 +534,7 @@
       <h2 data-i18n="tasks.title">Task durations</h2>
       <div class="queue-search-wrap">
         <input type="text" id="tasks-search" placeholder="search project or task…" data-i18n-placeholder="tasks.searchPlaceholder" data-input='[["onTasksSearchInput"]]'
-          style="width:200px;padding:4px 28px 4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-size:12px">
+          data-style="width:200px;padding:4px 28px 4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-size:12px">
         <button type="button" id="tasks-search-clear" class="queue-search-clear" data-click='[["clearTasksSearch"]]' hidden
           title="Clear search" data-i18n-title="tasks.clearSearch" aria-label="Clear search">×</button>
       </div>
@@ -569,7 +575,7 @@
         <option value="168">7d</option>
       </select>
       <span id="tl-bunch" class="tl-bunch" hidden></span>
-      <span id="tl-stale" class="tl-bunch" style="color:var(--warn)" hidden></span>
+      <span id="tl-stale" class="tl-bunch" data-style="color:var(--warn)" hidden></span>
       <span class="spacer"></span>
       <button class="cfg-btn" data-click='[["tqTimelineBusy"]]' data-i18n="btn.refresh">Refresh</button>
     </div>
@@ -609,7 +615,7 @@
   <div class="card">
     <div class="card-header"><h2 data-i18n="alerts.title">System alerts</h2></div>
     <p class="alerts-intro" data-i18n="alerts.intro">Built-in events. Turn each on or off and choose whether to show a Windows popup. These cannot be deleted. Windows popup needs the optional winotify package (pip install winotify); otherwise use the notification bell and in-page toasts.</p>
-    <div id="alerts-notif-banner" hidden style="margin:0 0 12px;padding:10px 14px;background:var(--bg3);border:1px solid var(--border);border-radius:6px;display:flex;align-items:center;gap:10px">
+    <div id="alerts-notif-banner" hidden data-style="margin:0 0 12px;padding:10px 14px;background:var(--bg3);border:1px solid var(--border);border-radius:6px;display:flex;align-items:center;gap:10px">
       <span data-i18n="alerts.notifPrompt">Enable browser notifications to receive alerts in this tab.</span>
       <button class="cfg-btn" data-click='[["tqRequestNotifPermission"]]' data-i18n="alerts.notifBtn">Allow notifications</button>
     </div>
@@ -627,7 +633,7 @@
         <tbody id="alerts-tbody"></tbody>
       </table>
     </div>
-    <h3 style="margin:18px 0 8px" data-i18n="alerts.history">Alert history</h3>
+    <h3 data-style="margin:18px 0 8px" data-i18n="alerts.history">Alert history</h3>
     <div id="alerts-hist-empty" class="empty" hidden data-i18n="alerts.histEmpty">No alerts have fired yet.</div>
     <div class="table-responsive" id="alerts-hist-wrap">
       <table>
@@ -649,6 +655,7 @@
       <h2 data-i18n="messages.title">Project messages</h2>
       <span class="spacer"></span>
       <label class="cfg-btn"><input type="checkbox" id="messages-all" data-change='[["tqToggleMessagesAll"]]'> <span data-i18n="messages.showAcked">Show acknowledged</span></label>
+      <button class="cfg-btn" data-click='[["tqAckAllMessages"]]' data-i18n="messages.ackAll">Acknowledge all</button>
       <button class="cfg-btn" data-click='[["loadMessages"]]' data-i18n="btn.refresh">Refresh</button>
     </div>
     <p class="muted" data-i18n="messages.help">What tqdaemon told projects (advice, project news, task problems). Each project chooses where messages go and which kinds it receives: see the Project messages guide in Docs.</p>
@@ -721,9 +728,12 @@
         <option value="read">read</option>
         <option value="write">write</option>
         <option value="admin">admin</option>
+        <option value="feed">feed (Atom message feed only)</option>
       </select>
       <label data-i18n="api.projects">Projects (optional, comma separated)</label>
       <input id="token-projects" maxlength="300">
+      <label data-i18n="api.expires">Expires after (days, optional)</label>
+      <input id="token-expires" type="number" min="1" max="3650" step="1">
       <div class="op-form-actions">
         <button class="cfg-btn" type="submit" data-i18n="api.create">Create token</button>
       </div>
@@ -738,6 +748,7 @@
           <th data-i18n="api.colScope">Scope</th>
           <th data-i18n="api.colCreated">Created</th>
           <th data-i18n="api.colLast">Last used</th>
+          <th data-i18n="api.colExpires">Expires</th>
           <th data-i18n="api.colRevoked">Revoked</th>
           <th></th>
         </tr></thead>
@@ -769,25 +780,26 @@
 </div>
 
 <!-- W3.5 + W9.10: YAML modal with edit/save -->
-<div class="modal-bg" id="yaml-modal" data-click='[["closeYamlModal"]]' data-click-self style="display:none">
-  <div class="modal" style="max-width:700px;width:95vw">
+<div class="modal-bg" id="yaml-modal" data-click='[["closeYamlModal"]]' data-click-self data-style="display:none">
+  <div class="modal" data-style="max-width:700px;width:95vw">
     <h2 id="yaml-modal-title" data-i18n="yaml.title">Task YAML</h2>
-    <pre id="yaml-modal-pre" style="background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:14px;font-size:12px;line-height:1.5;overflow:auto;max-height:50vh;white-space:pre;tab-size:2;margin:0 0 8px"></pre>
-    <textarea id="yaml-modal-edit" rows="18" style="display:none;width:100%;background:var(--bg3);border:1px solid var(--accent);border-radius:6px;padding:10px;font-size:12px;font-family:monospace;color:var(--text);resize:vertical;margin-bottom:8px"></textarea>
-    <div id="yaml-modal-error" style="color:#f87171;font-size:13px;display:none"></div>
-    <div id="yaml-modal-ok" style="color:var(--ok);font-size:13px;display:none"></div>
+    <pre id="yaml-modal-pre" data-style="background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:14px;font-size:12px;line-height:1.5;overflow:auto;max-height:50vh;white-space:pre;tab-size:2;margin:0 0 8px"></pre>
+    <textarea id="yaml-modal-edit" rows="18" data-style="display:none;width:100%;background:var(--bg3);border:1px solid var(--accent);border-radius:6px;padding:10px;font-size:12px;font-family:monospace;color:var(--text);resize:vertical;margin-bottom:8px"></textarea>
+    <div id="yaml-modal-error" data-style="color:#f87171;font-size:13px;display:none"></div>
+    <div id="yaml-modal-ok" data-style="color:var(--ok);font-size:13px;display:none"></div>
     <div class="modal-footer">
       <button class="btn-cancel" data-click='[["closeYamlModal"]]' data-i18n="btn.close">Close</button>
       <button class="action-btn" id="yaml-edit-btn" data-click='[["yamlModalToggleEdit"]]' data-i18n="btn.edit">Edit</button>
       <button class="btn-primary" id="yaml-copy-btn" data-click='[["yamlModalCopy"]]' data-i18n="btn.copy">Copy</button>
-      <button class="action-btn" id="yaml-check-btn" data-click='[["yamlModalCheck"]]' style="display:none" data-i18n="yaml.check">Check</button>
-      <button class="btn-primary" id="yaml-save-btn" data-click='[["yamlModalSave"]]' style="display:none;background:#22c55e" data-i18n="btn.save">Save</button>
+      <button type="button" class="action-btn" id="yaml-prev-btn" data-click='[["yamlModalLoadPrevious"]]' data-style="display:none" data-i18n="yaml.previous">Previous version</button>
+      <button class="action-btn" id="yaml-check-btn" data-click='[["yamlModalCheck"]]' data-style="display:none" data-i18n="yaml.check">Check</button>
+      <button class="btn-primary" id="yaml-save-btn" data-click='[["yamlModalSave"]]' data-style="display:none;background:#22c55e" data-i18n="btn.save">Save</button>
     </div>
   </div>
 </div>
 
 <!-- W9.4 + W3.3: Resource/Metrics usage modal -->
-<div class="modal-bg" id="resource-modal" data-click='[["closeResourceModal"]]' data-click-self style="display:none">
+<div class="modal-bg" id="resource-modal" data-click='[["closeResourceModal"]]' data-click-self data-style="display:none">
   <div class="modal modal-metrics">
     <h2 id="resource-modal-title" data-i18n="resources.resourceUsage">Resource usage</h2>
     <div id="resource-modal-body" class="resource-modal-body"></div>
@@ -815,9 +827,9 @@
 
 <!-- W2.5: Generic modal — openModal({title,body,actions}), openConfirm(), openAlert() -->
 <div class="modal-bg" id="gen-modal" data-click='[["_closeGenModal"]]' data-click-self>
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="gen-modal-title" style="min-width:320px;max-width:520px">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="gen-modal-title" data-style="min-width:320px;max-width:520px">
     <h2 id="gen-modal-title"></h2>
-    <div id="gen-modal-body" style="font-size:13px;color:var(--text2);margin-bottom:4px"></div>
+    <div id="gen-modal-body" data-style="font-size:13px;color:var(--text2);margin-bottom:4px"></div>
     <div class="modal-footer" id="gen-modal-footer"></div>
   </div>
 </div>
@@ -826,7 +838,7 @@
   <div class="tq-drawer-dim" data-click='[["tqCloseDrawer"]]'></div>
   <aside id="tq-drawer" class="tq-drawer" role="dialog" aria-modal="true">
     <header class="tq-drawer-head">
-      <div style="min-width:0;flex:1">
+      <div data-style="min-width:0;flex:1">
         <div id="tq-drawer-id" class="tq-drawer-id"></div>
         <div id="tq-drawer-sub" class="tq-drawer-sub"></div>
       </div>
@@ -837,6 +849,7 @@
       <button type="button" data-dtab="info" data-click='[["tqDrawerTab","info"]]' data-i18n="drawer.info">Info</button>
       <button type="button" data-dtab="yaml" data-click='[["tqDrawerTab","yaml"]]' data-i18n="drawer.yaml">YAML</button>
       <button type="button" data-dtab="history" data-click='[["tqDrawerTab","history"]]' data-i18n="drawer.history">History</button>
+      <button type="button" data-dtab="audit" data-click='[["tqDrawerTab","audit"]]' data-i18n="drawer.audit">Audit</button>
     </div>
     <div id="tq-drawer-body" class="tq-drawer-body"></div>
     <footer class="tq-drawer-foot">
@@ -859,7 +872,7 @@
     <span class="tq-log-ico" aria-hidden="true">▸</span>
     <span id="tq-log-title" class="tq-log-title"></span>
     <span id="tq-log-live" class="live-pulse" hidden data-i18n="log.live">LIVE</span>
-    <span style="flex:1"></span>
+    <span data-style="flex:1"></span>
     <input type="text" id="tq-log-filter" class="tq-log-filter" data-i18n-placeholder="log.filterPlaceholder" placeholder="Filter (regex)"
       data-input='[["tqSetLogFilter",{"$":"this"}]]' data-i18n="log.filterAria" data-i18n-attr="aria-label" aria-label="Filter log lines">
     <select id="tq-log-level" class="tq-log-filter" data-change='[["tqSetLogLevel",{"$":"this"}]]' data-i18n="log.levelAria" data-i18n-attr="aria-label" aria-label="Log level">
@@ -867,6 +880,7 @@
       <option value="warn" data-i18n="log.levelWarn">Warnings + errors</option>
       <option value="error" data-i18n="log.levelError">Errors only</option>
     </select>
+    <button type="button" class="cfg-btn" id="tq-log-pause" aria-pressed="false" data-click='[["tqToggleLogPause"]]' data-i18n="log.pause">Pause</button>
     <button type="button" class="cfg-btn" data-click='[["tqLogJumpFirstError"]]' data-i18n="log.firstError">First error</button>
     <button type="button" class="cfg-btn" id="tq-log-wrap" data-click='[["tqToggleLogWrap"]]' data-i18n="log.wrap">Wrap</button>
     <button type="button" class="cfg-btn" data-click='[["tqDownloadLog"]]' data-i18n="log.download">Download</button>
@@ -878,8 +892,8 @@
 
 <div id="tq-shortcuts" class="tq-shortcuts" hidden data-click='[["tqToggleShortcuts"]]' data-click-self>
   <div class="tq-shortcuts-panel" role="dialog" aria-modal="true">
-    <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
-      <strong style="flex:1" data-i18n="shortcuts.title">Keyboard shortcuts</strong>
+    <div data-style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+      <strong data-style="flex:1" data-i18n="shortcuts.title">Keyboard shortcuts</strong>
       <button type="button" class="cfg-btn" data-click='[["tqToggleShortcuts"]]'>✕</button>
     </div>
     <table class="tq-shortcuts-table">
@@ -889,11 +903,13 @@
       <tr><td><kbd>r</kbd></td><td data-i18n="shortcuts.retry">Retry the highlighted task</td></tr>
       <tr><td><kbd>s</kbd></td><td data-i18n="shortcuts.stop">Stop the highlighted task</td></tr>
       <tr><td><kbd>a</kbd></td><td data-i18n="shortcuts.select">Select visible rows</td></tr>
+      <tr><td><kbd>f</kbd></td><td data-i18n="shortcuts.failed">Show only failed tasks (again: all)</td></tr>
+      <tr><td><kbd>e</kbd></td><td data-i18n="shortcuts.errorLog">Open the highlighted task's log at the first error</td></tr>
       <tr><td><kbd>Enter</kbd></td><td data-i18n="shortcuts.enter">Open the task drawer</td></tr>
       <tr><td><kbd>Esc</kbd></td><td data-i18n="shortcuts.esc">Close the top layer, then clear selection</td></tr>
       <tr><td><kbd>?</kbd></td><td data-i18n="shortcuts.helpKey">Toggle this list</td></tr>
     </table>
-    <button type="button" class="cfg-btn" style="margin-top:10px" data-click='[["tqCloseShortcuts"],["openHelp"]]' data-i18n="shortcuts.help">Operator help</button>
+    <button type="button" class="cfg-btn" data-style="margin-top:10px" data-click='[["tqCloseShortcuts"],["openHelp"]]' data-i18n="shortcuts.help">Operator help</button>
   </div>
 </div>
 

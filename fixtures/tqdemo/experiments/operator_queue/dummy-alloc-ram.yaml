@@ -4,7 +4,7 @@ command: python
 args: ["scripts/dummy_alloc_ram.py", "--mib", "64", "--hold-sec", "1"]
 wall_clock_cap_sec: 60
 priority: 95
-enabled: true
+enabled: false
 resources:
   cpu_cores: 1
   ram_gib: 0.5

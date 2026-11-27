@@ -48,10 +48,10 @@
         el.textContent = t(key);
       }
     });
-    document.querySelectorAll('[data-i18n-title]').forEach(function(el) {
+    document.querySelectorAll('[data-i18n-title]').forEach(function(/** @type {HTMLElement} */ el) {
       el.title = t(el.getAttribute('data-i18n-title'));
     });
-    document.querySelectorAll('[data-i18n-placeholder]').forEach(function(el) {
+    document.querySelectorAll('[data-i18n-placeholder]').forEach(function(/** @type {HTMLInputElement} */ el) {
       el.placeholder = t(el.getAttribute('data-i18n-placeholder'));
     });
     document.querySelectorAll('[data-i18n-aria-label]').forEach(function(el) {
@@ -69,5 +69,7 @@
 
   window.i18n = { t: t, load: load, applyDOM: applyDOM, get locale() { return _locale; } };
 
-  load(stored);
+  // Boot awaits this: strings built in JS before the catalog arrived stayed as raw keys
+  // (applyDOM only fixes data-i18n elements, and change detection skipped the redraw).
+  window.i18n.ready = load(stored);
 })();

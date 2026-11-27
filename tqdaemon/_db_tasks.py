@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from tqdaemon._time import _now  # noqa: F401  # canonical ISO timestamp helper
+from tqdaemon._time import _now  # canonical ISO timestamp helper
 from tqdaemon.deprefs import row_dep_refs
 from tqdaemon.models import STATUS_QUEUED, QueueTask, TaskResources  # noqa: F401
 from tqdaemon.project_limits import get_all_project_limits
@@ -690,7 +690,7 @@ def claim_task_running(
     commit together with ``insert_run`` (F-088 local start).
     """
     cur = conn.execute(
-        "UPDATE tasks SET status = 'running', force_run = 0, block_reason = NULL, "
+        "UPDATE tasks SET status = 'running', force_run = 0, block_reason = NULL, stop_requested = 0, "  # F-396
         "last_error_code = NULL, updated_at = ? "
         "WHERE project = ? AND task_id = ? AND status IN ('queued', 'stopped') AND enabled = 1",
         (_now(), project, task_id),
@@ -773,6 +773,31 @@ def set_task_error(
     )
     if commit:
         conn.commit()
+
+
+def set_task_block(
+    conn: sqlite3.Connection,
+    project: str,
+    task_id: str,
+    code: str,
+    reason: str,
+    *,
+    commit: bool = True,
+) -> bool:
+    """F-328: record why a task is waiting (queued/stopped) or was refused (failed, e.g. max_attempts), never on a
+    task that is running, completed or disabled.
+
+    The scheduler decides block reasons from an admit scan and may write them a moment later (batched). By then a
+    worker may have claimed the task: an unguarded write put "blocked: ..." on a running task.
+    """
+    cur = conn.execute(
+        "UPDATE tasks SET last_error_code = ?, block_reason = ?, updated_at = ? "
+        "WHERE project = ? AND task_id = ? AND status IN ('queued', 'stopped', 'failed')",
+        (code, reason, _now(), project, task_id),
+    )
+    if commit:
+        conn.commit()
+    return (cur.rowcount or 0) > 0
 
 
 def clear_task_error(conn: sqlite3.Connection, project: str, task_id: str) -> None:
@@ -1035,24 +1060,19 @@ def retry_tasks_batch(
         seen.add(k)
         ordered.append(k)
 
-    try:
-        conn.commit()
-    except sqlite3.Error:
-        pass
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-    except sqlite3.OperationalError as exc:
-        # Already inside a transaction is fine; a lock timeout must not degrade
-        # the batch into non-atomic per-row writes.
-        if "within a transaction" not in str(exc):
-            raise
+    # F-397: never commit the caller's open transaction blindly; join it instead (the caller commits on success
+    # the same way - this function's commit below finishes whichever transaction is open).
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")  # a lock timeout raises: never degrade into per-row writes
     try:
         for project, task_id in ordered:
             reason = retry_skip_reason(conn, project, task_id)
+            if reason == "max_attempts":
+                reason = None  # F-397/F-123: same rule as a single retry - an explicit retry resets the window
             if reason is not None:
                 skipped.append({"key": f"{project}/{task_id}", "reason": reason})
                 continue
-            if _retry_task_no_commit(conn, project, task_id):
+            if _requeue_row(conn, project, task_id, require_enabled=True):
                 requeued.append(f"{project}/{task_id}")
             else:
                 skipped.append({"key": f"{project}/{task_id}", "reason": "unchanged"})
@@ -1353,18 +1373,14 @@ def retry_task_with_downstream(
     Returns ``{"requeued": [ids], "skipped": [{"task_id", "reason"}, ...]}``.
     """
     ids = [task_id] + collect_downstream_task_ids(conn, project, task_id)
-    requeued: list[str] = []
-    skipped: list[dict[str, str]] = []
-    for tid in ids:
-        reason = retry_skip_reason(conn, project, tid)
-        if reason is not None:
-            skipped.append({"task_id": tid, "reason": reason})
-            continue
-        if retry_task(conn, project, tid, home=home):
-            requeued.append(tid)
-        else:
-            skipped.append({"task_id": tid, "reason": "unchanged"})
-    return {"requeued": requeued, "skipped": skipped}
+    # F-404: one transaction / one scheduler wake for the whole chain (was a commit + wake per task), with the
+    # same skip rules as a single retry (retry_tasks_batch).
+    out = retry_tasks_batch(conn, [(project, tid) for tid in ids], home=home)
+    prefix = f"{project}/"
+    return {
+        "requeued": [k[len(prefix) :] for k in out["requeued"]],
+        "skipped": [{"task_id": s["key"][len(prefix) :], "reason": s["reason"]} for s in out["skipped"]],
+    }
 
 
 def collect_ancestors_to_root(conn: sqlite3.Connection, project: str, task_id: str, *, root: str) -> set[str] | None:
@@ -1557,7 +1573,8 @@ def enable_task(conn: sqlite3.Connection, project: str, task_id: str) -> tuple[b
         return False, "cannot enable a running task"
     if enabled and status == "queued":
         return True, None
-    if enabled and status != "disabled":
+    if status == "completed" or (enabled and status != "disabled"):
+        # F-370: a finished task is never re-queued by Enable (the upsert never does either).
         return False, f"task is {status}; use retry to re-queue"
     yaml_path = row["yaml_source"]
     if yaml_path:
@@ -1569,11 +1586,14 @@ def enable_task(conn: sqlite3.Connection, project: str, task_id: str) -> tuple[b
             # A YAML that still says enabled:false would flip the DB back on the next sync.
             if Path(yaml_path).exists():
                 return False, f"could not update {Path(yaml_path).name}: {exc}"
-    conn.execute(
+    # F-370: guarded - the YAML patch above is slow; a claim in between must not be re-queued.
+    cur = conn.execute(
         "UPDATE tasks SET status = 'queued', enabled = 1, stop_requested = 0, "
         "last_error_code = NULL, block_reason = NULL, updated_at = ? "
-        "WHERE project = ? AND task_id = ?",
+        "WHERE project = ? AND task_id = ? AND status NOT IN ('running', 'completed')",
         (_now(), project, task_id),
     )
     conn.commit()
+    if cur.rowcount == 0:
+        return False, "task changed state while enabling (now running or completed)"
     return True, None

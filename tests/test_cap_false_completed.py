@@ -101,6 +101,35 @@ def test_reader_keeps_draining_past_cap(tmp_path: Path) -> None:
     assert run.last_log_line == "line 2" and run.stop_reason is None
 
 
+def _frozen_restart_run(db, *, disabled_meanwhile: bool):
+    def finalize(status, **kw):
+        db.execute("UPDATE tasks SET status = ? WHERE project='p' AND task_id='t1'", (status,))
+        if disabled_meanwhile:  # operator pauses the task between finalize and the requeue
+            db.execute("UPDATE tasks SET status = 'disabled', enabled = 0 WHERE project='p' AND task_id='t1'")
+        db.commit()
+
+    run, _ = _fake_run(-1, "frozen_restart")
+    run.finalize = finalize
+    return run
+
+
+def test_frozen_restart_requeues_and_commits(tmp_path: Path) -> None:
+    """F-325: the requeue is committed (it used to leave the write lock held)."""
+    db = _db_with_task(tmp_path)
+    db.execute("UPDATE tasks SET last_error_code='tq.run.frozen', block_reason='frozen' WHERE task_id='t1'")
+    db.commit()
+    _collect_finished_runs(db, {("p", "t1"): _frozen_restart_run(db, disabled_meanwhile=False)}, tmp_path)
+    assert not db.in_transaction
+    row = get_task(db, "p", "t1")
+    assert row["status"] == "queued" and not row["last_error_code"] and not row["block_reason"]
+
+
+def test_frozen_restart_does_not_undo_a_disable(tmp_path: Path) -> None:
+    db = _db_with_task(tmp_path)
+    _collect_finished_runs(db, {("p", "t1"): _frozen_restart_run(db, disabled_meanwhile=True)}, tmp_path)
+    assert get_task(db, "p", "t1")["status"] == "disabled"
+
+
 def test_pressure_victim_exit75_stays_stopped(tmp_path: Path) -> None:
     from tqdaemon.daemon import EXIT_SUSPENDED
 

@@ -42,16 +42,12 @@ def build_capacity(
     system["ram_used_gib"] = round(ram_used_gib(), 1)
     budget = ResourceBudget(system, cfg)
 
-    # Latest running run per task (prefer remote worker_id when present).
+    # F-274: join last_run_id instead of a correlated subquery per running task.
     running = conn.execute(
         """
-        SELECT t.project, t.task_id, t.resources,
-               (
-                 SELECT r.worker_id FROM runs r
-                 WHERE r.project = t.project AND r.task_id = t.task_id AND r.status = 'running'
-                 ORDER BY r.run_id DESC LIMIT 1
-               ) AS worker_id
+        SELECT t.project, t.task_id, t.resources, r.worker_id
         FROM tasks t
+        LEFT JOIN runs r ON r.run_id = t.last_run_id AND r.status = 'running'
         WHERE t.status = 'running'
         """
     ).fetchall()

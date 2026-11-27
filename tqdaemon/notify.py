@@ -56,7 +56,7 @@ def redact_notify_url(url: str) -> str:
 
 NOTIFY_LOG_NAME = "notify.jsonl"
 NOTIFY_FAILED_LOG_NAME = "notify_failed.jsonl"
-from tqdaemon.statuses import TERMINAL_STATUSES  # noqa: E402  # one definition, shared with tq wait
+from tqdaemon.statuses import TERMINAL_STATUSES  # one definition, shared with tq wait
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})  # kept for importers; checks use is_loopback_host
 
@@ -141,7 +141,7 @@ def validate_notify_url(url: str, *, allow_remote: bool = False) -> str:
     return raw
 
 
-from tqdaemon._time import _now as _now_iso  # noqa: E402
+from tqdaemon._time import _now as _now_iso
 
 
 def build_notify_payload(
@@ -436,13 +436,50 @@ def level_icon_path(level: str) -> str | None:
     return str(path)
 
 
-def _send_toast(title: str, message: str, icon_path: str | None = None, *, level: str | None = None) -> None:
+_toast_recent_cache: dict[str, float] = {}  # dedupe_key -> monotonic time of the toast that was shown
+_TOAST_DEDUPE_SEC = 30.0
+
+
+_toast_lock = threading.Lock()
+
+
+def task_toast_key(project: str, task_id: str, run_id: int | None, phase: str = "ended") -> str:
+    """One key per run *and phase* ("started" / "ended"), shared by the legacy task toast and the `toast` channel.
+
+    F-394: without the phase, a run shorter than 30 s had its completed/failed toast swallowed by its own
+    "started" toast.
+    """
+    return f"task:{project}/{task_id}:{run_id}:{phase}"
+
+
+def _toast_is_duplicate(key: str) -> bool:
+    now = time.monotonic()
+    with _toast_lock:  # F-394: called from runner, HTTP and tick threads
+        for k in [k for k, t in _toast_recent_cache.items() if now - t > _TOAST_DEDUPE_SEC]:
+            del _toast_recent_cache[k]
+        if key in _toast_recent_cache:
+            return True
+        _toast_recent_cache[key] = now
+        return False
+
+
+def _send_toast(
+    title: str,
+    message: str,
+    icon_path: str | None = None,
+    *,
+    level: str | None = None,
+    dedupe_key: str | None = None,
+) -> None:
     """Send a Windows toast notification. No-ops if winotify is absent or not on Windows.
 
     ``level`` (red / amber / green, see tqdaemon.health) prefixes the title with the
-    matching coloured emoji and uses a coloured-circle icon.
+    matching coloured emoji and uses a coloured-circle icon. ``dedupe_key``: a second toast with the same key within
+    30 s is dropped (F-335: `toast_notifications` and a subscribed `toast` channel both toasted the same event).
     """
     global _winotify_missing_logged, _toast_fail_logged
+    if dedupe_key and _toast_is_duplicate(dedupe_key):
+        return
     if level:
         from tqdaemon.health import LEVEL_ICONS
 
@@ -572,7 +609,11 @@ def emit_task_notify(
     if status not in TERMINAL_STATUSES:
         # Still send toast for terminal-like check (but skip webhook/jsonl)
         if toast_enabled and status == "started":
-            _send_toast(f"tq: {task_id} started", project)
+            _send_toast(
+                f"tq: {task_id} started",
+                project,
+                dedupe_key=task_toast_key(project, task_id, run_id, "started") if run_id is not None else None,
+            )
         return None
 
     # --- webhook + jsonl path ---
@@ -636,7 +677,12 @@ def emit_task_notify(
         if exit_code is not None and exit_code != 0:
             msg_parts.append(f"exit={exit_code}")
         level = "red" if status in ("failed", "unknown") else "green" if status == "completed" else "amber"
-        _send_toast(f"tq: {task_id} {status}", ", ".join(msg_parts), level=level)
+        _send_toast(
+            f"tq: {task_id} {status}",
+            ", ".join(msg_parts),
+            level=level,
+            dedupe_key=task_toast_key(project, task_id, run_id) if run_id is not None else None,
+        )
 
     return payload
 
@@ -723,7 +769,11 @@ def notify_task_started(
         msg_parts = [project]
         if description:
             msg_parts.append(description)
-        _send_toast(f"tq: {task_id} started", ", ".join(msg_parts))
+        _send_toast(
+            f"tq: {task_id} started",
+            ", ".join(msg_parts),
+            dedupe_key=task_toast_key(project, task_id, run_id, "started") if run_id is not None else None,
+        )
 
     return payload
 
@@ -760,11 +810,6 @@ def _write_notify_cursor_unlocked(home: Path, operator: str | None, offset: int)
         tmp.replace(p)
     except (OSError, TypeError, ValueError, AttributeError):
         pass
-
-
-def _write_notify_cursor(home: Path, operator: str | None, offset: int) -> None:
-    with _CURSOR_LOCK:  # serialize the read-modify-write across handler/MCP threads
-        _write_notify_cursor_unlocked(home, operator, offset)
 
 
 def drain_notifications(

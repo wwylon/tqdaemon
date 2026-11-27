@@ -3,7 +3,7 @@
 # Usage: pwsh scripts/ci.ps1 [-Mode fast|full|nightly] [-NoLint] [-NoTest] [-Serial]
 # full/nightly also run npm ci + eslint + tsc and the Playwright UI smoke test (fast runs eslint/tsc when node_modules exists).
 # fast/full tests run on 8 xdist workers (the suite is mostly sleeps/subprocess waits); -Serial opts out.
-# full enforces a coverage floor (measured 65% on 2026-11-04; raise it as coverage improves).
+# full enforces a coverage floor (--cov-fail-under below; measured 65% on 2026-11-04; raise it as coverage improves).
 param(
     [ValidateSet("fast", "full", "nightly")]
     [string]$Mode = "fast",
@@ -92,14 +92,19 @@ print('ok', spec.task_id)
     if ($LASTEXITCODE -ne 0) { throw "check_docs failed" }
 
     if (-not $NoTest) {
-        $marker = if ($Mode -eq "fast" -or $Mode -eq "full") { "not stress and not slow and not nightly and not flaky" } else { "stress or slow or nightly or flaky" }
-        if ($Mode -eq "nightly") { $marker = "stress or slow or nightly" }
+        # fast: quick lane; full: also the slow tests (so the coverage floor measures them); nightly: everything
+        # else, including the quarantined flaky tests (they run nowhere else).
+        $marker = switch ($Mode) {
+            "fast" { "not stress and not slow and not nightly and not flaky" }
+            "full" { "not stress and not nightly and not flaky" }
+            default { "stress or slow or nightly or flaky" }
+        }
         Write-Host "==> pytest (-m `"$marker`")" -ForegroundColor Cyan
         $pytestArgs = @("pytest", "tests/", "-q", "-m", $marker, "--durations=20")
         if (-not $Serial -and $Mode -ne "nightly") {  # stress fixtures stay serial
             $pytestArgs += @("-n", "8")
         }
-        if ($Mode -eq "full" -or $Mode -eq "nightly") {
+        if ($Mode -eq "full") {  # Wave G: nightly runs only the stress/slow/flaky subset - its coverage meant nothing
             $pytestArgs += @("--cov=tqdaemon", "--cov-report=term-missing")
         }
         if ($Mode -eq "full") {
@@ -116,12 +121,36 @@ print('ok', spec.task_id)
         Write-Host "==> dependency consistency" -ForegroundColor Cyan
         uv pip check
         if ($LASTEXITCODE -ne 0) { throw "uv pip check failed" }
-        # Advisory (needs network): known-vulnerable Python and JS dependencies.
-        Write-Host "==> pip-audit / npm audit (advisory)" -ForegroundColor Cyan
-        uvx pip-audit --skip-editable 2>&1 | Write-Host
-        if ($node) { npm audit --omit=dev 2>&1 | Write-Host }
+        # Known-vulnerable dependencies (needs network). Advisory in `full`; the nightly lane FAILS on a finding.
+        # (npm audit used --omit=dev, but every JS package here is dev tooling, so it used to check nothing.)
+        Write-Host "==> pip-audit / npm audit" -ForegroundColor Cyan
+        # Native stderr -> ErrorRecord under 2>&1; with $ErrorActionPreference=Stop that aborts
+        # the advisory full-lane scan (F-295). Soften only for these install/audit tools.
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            # Wave G: audit the project's locked dependencies (bare `uvx pip-audit` audited uvx's own throwaway env).
+            $reqFile = Join-Path ([IO.Path]::GetTempPath()) "tqdaemon-ci-requirements.txt"
+            & uv export --frozen --no-hashes --no-emit-project --all-groups -o $reqFile 2>&1 | Out-Null
+            $pipAudit = (& uvx pip-audit -r $reqFile --disable-pip 2>&1 | ForEach-Object { "$_" }) -join "`n"
+            Write-Host $pipAudit
+            if ($Mode -eq "nightly" -and $pipAudit -match "Found \d+ known vulnerabilit") { throw "pip-audit found known vulnerabilities" }
+            if ($node) {
+                & npm audit --audit-level=high 2>&1 | ForEach-Object { Write-Host "$_" }
+                if ($Mode -eq "nightly" -and $LASTEXITCODE -ne 0) { throw "npm audit found high-severity issues" }
+            }
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        # F-290: light secret scan (skip if gitleaks missing).
+        Write-Host "==> secret scan (advisory)" -ForegroundColor Cyan
+        if (Get-Command gitleaks -ErrorAction SilentlyContinue) {
+            gitleaks detect --no-git -v 2>&1 | Write-Host
+        } else {
+            Write-Host "gitleaks not installed; skipped" -ForegroundColor Yellow
+        }
         Write-Host "==> tq doctor" -ForegroundColor Cyan
-        $doctorHome = Join-Path $env:TEMP "tqdaemon-ci-doctor"
+        $doctorHome = Join-Path ([IO.Path]::GetTempPath()) "tqdaemon-ci-doctor"  # $env:TEMP is unset on Linux
         New-Item -ItemType Directory -Force -Path $doctorHome | Out-Null
         $env:TQDAEMON_HOME = $doctorHome
         uv run tq doctor --json

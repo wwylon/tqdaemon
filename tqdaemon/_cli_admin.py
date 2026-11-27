@@ -38,11 +38,9 @@ def cmd_start(home: Path) -> int:
     home.mkdir(parents=True, exist_ok=True)
     log_path = home / "daemon.log"
     # daemon.log is the daemon's stdout: rotate it at start so it cannot grow forever.
-    try:
-        if log_path.is_file() and log_path.stat().st_size > DAEMON_LOG_ROTATE_BYTES:
-            log_path.replace(log_path.with_name("daemon.log.1"))
-    except OSError:
-        pass
+    from tqdaemon.logio import rotate_by_rename
+
+    rotate_by_rename(log_path, DAEMON_LOG_ROTATE_BYTES)
     python = _ensure_python()
     cmd = [str(python), "-m", "tqdaemon.daemon", "--home", str(home)]
 
@@ -473,7 +471,7 @@ def cmd_migrate(home: Path, rest: list[str]) -> int:
 def cmd_priority(home: Path, key: str, priority: int, *, force: bool = False) -> int:
     from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
 
-    project, task_id = _split_key(key)
+    project, task_id = _split_key(key, home)
     resp, mode = master_mutation(home, f"/api/priority/{project}/{task_id}/{int(priority)}", force=force)
     if mode == "unreachable":
         return EXIT_UNREACHABLE
@@ -548,6 +546,17 @@ def cmd_config_set(home: Path, pairs: list[str]) -> int:
     home.mkdir(parents=True, exist_ok=True)
     conn = open_db(_db(home))
     try:
+        from tqdaemon.config import exposure_error
+        from tqdaemon.db import get_config
+
+        _new: dict[str, object] = {}
+        for p in clean_pairs:
+            _pk, _, _pv = p.partition("=")
+            _new[_pk.strip()] = VALID_CONFIG_KEYS[_pk.strip()][0](_pv.strip())
+        expo = exposure_error(get_config(conn), _new)
+        if expo:
+            print(f"Error: {expo}")
+            return 1
         for pair in clean_pairs:
             if "=" not in pair:
                 print(f"Error: Invalid configuration format: '{pair}'. Expected key=value")
@@ -954,16 +963,20 @@ def _doctor_version(
     if pid:
         # Probe HTTP even when PID looks alive (stale pid / dead port).
         http_ok = False
+        probe = None
         try:
             from tqdaemon.master_client import api_request
 
             probe = api_request(home, "GET", "/api/status", timeout=2.0)
-            http_ok = probe is not None
+            http_ok = probe is not None and not probe.get("foreign_port_holder")
+            if probe is not None and probe.get("foreign_port_holder"):
+                print(f"daemon:            CONFLICT (pid {pid} is alive, but the port answers as another program)")
+                print(f"                   {probe.get('error')}")
         except Exception:  # noqa: BLE001 - any probe failure means the HTTP API is not reachable
             http_ok = False
         if http_ok:
             print(f"daemon:            running (pid {pid}), http: ok")
-        else:
+        elif not (probe is not None and probe.get("foreign_port_holder")):
             print(f"daemon:            UNREACHABLE (pid {pid} live but http failed)")
         try:
             import psutil
@@ -985,6 +998,11 @@ def _doctor_version(
     print(f"web_port:          {port}")
     print(f"bind_host:         {bind_host}")
     print(f"auth_token:        {'set' if auth_on else 'off'}")
+    from tqdaemon.netutil import exposure_note
+
+    _expo = exposure_note(bind_host, auth_on)
+    if _expo:
+        print(f"WARNING:           {_expo}")
     print(f"ui:                http://{bind_host}:{port}")
     print(f"protocol:          {PROTOCOL_VERSION}")
     print(
@@ -1311,6 +1329,17 @@ def cmd_doctor(home: Path, *, check_torch: bool = False) -> None:
                 conn.close()
         except Exception as e:  # noqa: BLE001 - one doctor section failing must not hide the rest
             print(f"warning: could not read DB config: {e}", file=sys.stderr)
+
+    try:
+        from tqdaemon.netutil import foreign_listeners
+
+        for fpid, fcmd in foreign_listeners(port, exclude_pid=pid):
+            print(
+                f"WARNING: port {port} is also held by pid {fpid} ({fcmd}). Requests are split between it and the "
+                "daemon (random 404 / 'unreachable'). Stop it or change web_port."
+            )
+    except Exception as e:  # noqa: BLE001 - diagnostics only
+        print(f"warning: port check failed: {e}", file=sys.stderr)
 
     projects = {}
     try:

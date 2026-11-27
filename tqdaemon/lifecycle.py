@@ -13,7 +13,7 @@ from tqdaemon import errors as tqerr
 from tqdaemon._db_tasks import get_task, set_task_error, transition_task
 from tqdaemon._time import (
     _now,
-    _ts,  # noqa: E402 (after local imports)
+    _ts,
 )
 from tqdaemon.db import (
     DAEMON_EVENT_CLEAN_SHUTDOWN,
@@ -31,7 +31,7 @@ from tqdaemon.models import (
     STATUS_QUEUED,
     task_key,
 )
-from tqdaemon.pressure import (  # noqa: E402,F401 - re-exported for existing callers
+from tqdaemon.pressure import (  # noqa: F401 - re-exported for existing callers
     RAM_PRESSURE,
     VRAM_PRESSURE,
     PressureSpec,

@@ -5,7 +5,7 @@ args: ["scripts/dummy_suspend.py"]
 resume_args: ["scripts/dummy_suspend.py"]
 wall_clock_cap_sec: 300
 priority: 55
-enabled: true
+enabled: false
 resources:
   cpu_cores: 1
   ram_gib: 0.25

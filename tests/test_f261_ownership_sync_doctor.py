@@ -127,11 +127,11 @@ def test_sync_reconciles_enabled_on_cache_hit(tmp_path: Path) -> None:
 def test_version_flag(tmp_path: Path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("TQDAEMON_HOME", str(tmp_path))
     assert main(["--version"]) == 0
-    assert capsys.readouterr().out.strip() == "0.10.0"
+    assert capsys.readouterr().out.strip() == __import__("tqdaemon").__version__
     assert main(["-V"]) == 0
-    assert capsys.readouterr().out.strip() == "0.10.0"
+    assert capsys.readouterr().out.strip() == __import__("tqdaemon").__version__
     assert main(["version"]) == 0
-    assert capsys.readouterr().out.strip() == "0.10.0"
+    assert capsys.readouterr().out.strip() == __import__("tqdaemon").__version__
 
 
 def test_doctor_dirty_boot_lines(tmp_path: Path, capsys) -> None:

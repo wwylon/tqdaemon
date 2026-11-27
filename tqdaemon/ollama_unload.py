@@ -17,13 +17,23 @@ MIN_INTERVAL_SEC = 60.0
 _last_unload: dict[str, float] = {}
 
 
-def _loaded_models(base_url: str, *, allow_remote: bool, timeout: float) -> list[str]:
+def ollama_ps_models(base_url: str, *, allow_remote: bool = False, timeout: float = 3.0) -> list[dict[str, Any]]:
+    """F-280: shared Ollama ``/api/ps`` model list (scheduler + unload)."""
     from tqdaemon.netutil import probe_get
 
     status, body = probe_get(base_url.rstrip("/") + "/api/ps", allow_remote=allow_remote, timeout=timeout)
     if status >= 400:
         return []
-    return [str(m.get("name") or m.get("model")) for m in (json.loads(body).get("models") or []) if isinstance(m, dict)]
+    raw = json.loads(body).get("models") or []
+    return [m for m in raw if isinstance(m, dict)]
+
+
+def _loaded_models(base_url: str, *, allow_remote: bool, timeout: float) -> list[str]:
+    return [
+        str(m.get("name") or m.get("model"))
+        for m in ollama_ps_models(base_url, allow_remote=allow_remote, timeout=timeout)
+        if (m.get("name") or m.get("model"))
+    ]
 
 
 def maybe_unload(

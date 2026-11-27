@@ -22,7 +22,7 @@ def _compile(tmp_path, src):
     ), exe
 
 
-@pytest.mark.flaky
+@pytest.mark.flaky(since="2026-11-26", reason="fails only in a loaded full run")
 def test_progress_is_fixed_point_and_matches_daemon_regex(tmp_path):
     res, exe = _compile(
         tmp_path,
@@ -79,3 +79,31 @@ def test_save_and_load_checkpoint(tmp_path):
     assert out.returncode == 0, out.stderr
     assert '"step":7' in out.stdout or '"step": 7' in out.stdout
     assert ckpt.is_file()
+
+
+def test_parity_env_dry_run_operator_and_overwrite(tmp_path):
+    """Parity with clients/python: TQ_OPERATOR / TQ_DRY_RUN in env_info, dry_run(), checkpoint overwrite."""
+    import os
+
+    ckpt = tmp_path / "c.json"
+    src = (
+        '#include "tq_client.hpp"\n'
+        "#include <iostream>\n"
+        "int main(){\n"
+        "  tq::env_info(true);\n"
+        '  std::cout << "dry=" << tq::dry_run() << " op=" << tq::operator_name() << std::endl;\n'
+        f'  tq::save_checkpoint(R"({ckpt.as_posix()})", "{{\\"step\\":1}}");\n'
+        f'  tq::save_checkpoint(R"({ckpt.as_posix()})", "{{\\"step\\":2}}");\n'
+        "  void (*gpu)(int) = &tq::require_gpu; (void)gpu;\n"
+        "  return 0;\n"
+        "}\n"
+    )
+    res, exe = _compile(tmp_path, src)
+    assert res.returncode == 0, res.stderr
+    env = {**os.environ, "TQ_DRY_RUN": "1", "TQ_OPERATOR": "alice"}
+    out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, cwd=tmp_path, env=env)
+    assert out.returncode == 0, out.stderr
+    assert "TQ_OPERATOR=alice" in out.stdout and "TQ_DRY_RUN=1" in out.stdout
+    assert "dry=1 op=alice" in out.stdout
+    assert ckpt.read_text(encoding="utf-8") == '{"step":2}'
+    assert not (tmp_path / "c.json.tmp").exists()

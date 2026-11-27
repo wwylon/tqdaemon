@@ -9,12 +9,15 @@ from typing import Any
 from tqdaemon._db_tasks import get_task_status
 from tqdaemon.dt_utils import iso_utc
 from tqdaemon.fsutil import atomic_write_text
+from tqdaemon.operator_features import rotate_token
+from tqdaemon.yaml_history import save_previous
 
 # Broad shared namespace so method bodies keep working with minimal churn.
 from .deps import (
     _PROJECT_LIMIT_FIELDS,
     UTC,
     Path,
+    clear_config_cache,
     create_alert,
     create_token,
     datetime,
@@ -97,6 +100,13 @@ class WriteRoutes:
         from tqdaemon.db import get_config
 
         before = get_config(self._wconn()) if parsed_items else {}
+        if parsed_items:
+            from tqdaemon.config import exposure_error
+
+            expo = exposure_error(before, dict(parsed_items))
+            if expo:
+                self._json({"ok": False, "error": expo, "errors": [expo]}, status=400)
+                return
         for k, v in parsed_items:
             set_config(self._wconn(), k, v)
         if parsed_items:
@@ -149,6 +159,7 @@ class WriteRoutes:
                 if field in _PROJECT_LIMIT_FIELDS:
                     set_project_limit(wdb, proj_name, field, float(val), commit=False)
             wdb.commit()
+            clear_config_cache()
         except Exception:
             try:
                 wdb.rollback()
@@ -605,7 +616,11 @@ class WriteRoutes:
             def _job() -> dict:
                 return fn(project, new_root)
 
-            job_id = jobs.submit("relocate", _job)
+            try:
+                job_id = jobs.submit("relocate", _job)
+            except jobs.JobRegistryFull as exc:
+                self._json({"ok": False, "error": str(exc)}, status=503)
+                return
             self._audit("relocate", project, project, f"async job {job_id} → {new_root}")
             self._json({"ok": True, "job": job_id}, status=202)
             return
@@ -642,8 +657,12 @@ class WriteRoutes:
         self._audit("priority", proj, task_id, str(prio))
         self._json({"ok": True})
 
-    def _post_mark_processed(self, path: str) -> None:
+    def _post_mark_processed(self, path: str, qs: dict | None = None) -> None:
         proj, task_id = self._split2(path[len("/api/mark-processed/") :])
+        own_err = self._ownership_gate(proj, task_id, qs or {})  # F-305: like stop/hold/priority
+        if own_err:
+            self._json({"ok": False, "error": own_err}, status=403)
+            return
         now = iso_utc(datetime.now(UTC))
         cur = self._wconn().execute(
             "UPDATE tasks SET processed_at = ? WHERE project = ? AND task_id = ?",
@@ -728,12 +747,11 @@ class WriteRoutes:
         if own_err:
             self._json({"ok": False, "error": own_err}, status=403)
             return
-        try:
-            duration_sec = float((qs.get("duration_sec") or ["600"])[0] or 600)
-        except (TypeError, ValueError):
-            duration_sec = 600.0
-        if duration_sec <= 0:
-            self._json({"ok": False, "error": "duration_sec must be > 0"}, status=400)
+        from tqdaemon.mutations import parse_hold_seconds
+
+        duration_sec, dur_err = parse_hold_seconds((qs.get("duration_sec") or [None])[0])
+        if dur_err:
+            self._json({"ok": False, "error": f"duration_sec: {dur_err}"}, status=400)
             return
         reason = ((qs.get("reason") or [""])[0] or "").strip()[:200] or None
         home = Path(self._db_path).parent
@@ -900,10 +918,11 @@ class WriteRoutes:
                     self._audit("priority", proj, tid, str(prio))
                     item["ok"] = True
                 else:
+                    # F-264: mutations go through the write TLS conn (same as priority).
                     if action == "pause":
-                        ok, err = pause_task(self._rconn(), proj, tid)
+                        ok, err = pause_task(self._wconn(), proj, tid)
                     else:
-                        ok, err = enable_task(self._rconn(), proj, tid)
+                        ok, err = enable_task(self._wconn(), proj, tid)
                     if ok:
                         self._audit("enable", proj, tid, f"enabled={int(action == 'resume')}")
                     item["ok"] = bool(ok)
@@ -1180,6 +1199,8 @@ class WriteRoutes:
         """POST /api/tasks/<project>/<task_id>/hint-reset — clear peak samples feeding RAM hints."""
         from tqdaemon._cli_task import reset_task_peaks
 
+        if self._owner_refused(project, task_id):  # F-383
+            return
         data = self._read_json() or {}
         run_id = data.get("run_id")
         if run_id is not None:
@@ -1300,7 +1321,11 @@ class WriteRoutes:
                 finally:
                     conn.close()
 
-            job_id = jobs.submit("retry-batch", _job)
+            try:
+                job_id = jobs.submit("retry-batch", _job)
+            except jobs.JobRegistryFull as exc:
+                self._json({"ok": False, "error": str(exc)}, status=503)
+                return
             self._audit("retry-batch", detail=f"async job {job_id} n={len(key_list)}")
             self._json({"ok": True, "job": job_id}, status=202)
             return
@@ -1333,15 +1358,20 @@ class WriteRoutes:
             return
         prior_status = str(row["status"] or "")
         path = Path(row["yaml_source"])
+        # F-383: registration first - a 404 used to leave the YAML already rewritten.
+        proj = self._projects_ref().get(project)
+        if proj is None:
+            self._json({"ok": False, "error": f"project {project} not registered"}, status=404)
+            return
         try:
             applied = patch_task_yaml(path, updates, task_id=task_id)
         except ValueError as exc:
             self._json({"ok": False, "error": str(exc)}, status=400)
             return
-        proj = self._projects_ref().get(project)
-        if proj is None:
-            self._json({"ok": False, "error": f"project {project} not registered"}, status=404)
+        except OSError as exc:
+            self._json({"ok": False, "error": f"could not write {path.name}: {exc}"}, status=409)
             return
+        self._audit("patch", project, task_id, ",".join(sorted(str(k) for k in updates))[:200])
         from tqdaemon.db import parse_task_yaml, upsert_task
 
         upsert_task(
@@ -1373,6 +1403,11 @@ class WriteRoutes:
 
         data = self._read_json()
         if data is None:
+            return
+        unknown_keys = set(data) - {"projects", "force"}
+        if unknown_keys:
+            # F-377: MCP sent {"project": X}; the route ignored it and synced every project.
+            self._json({"ok": False, "error": f"unknown field(s): {sorted(unknown_keys)}; use 'projects'"}, status=400)
             return
         wanted = data.get("projects")
         if wanted is not None and (not isinstance(wanted, list) or not all(isinstance(x, str) for x in wanted)):
@@ -1504,7 +1539,11 @@ class WriteRoutes:
                 finally:
                     conn.close()
 
-            job_id = jobs.submit("archive", _job)
+            try:
+                job_id = jobs.submit("archive", _job)
+            except jobs.JobRegistryFull as exc:
+                self._json({"ok": False, "error": str(exc)}, status=503)
+                return
             progress_box["id"] = job_id
             self._audit("archive", detail=f"async job {job_id} started")
             self._json({"ok": True, "job": job_id}, status=202)
@@ -1525,9 +1564,15 @@ class WriteRoutes:
         self._json({"ok": True, **result})
 
     def _job_status(self, job_id: str) -> None:
-        """GET /api/jobs/<id> — state of a background job (running | done | error)."""
+        """GET /api/jobs/<id> — state of a background job (running | done | error).
+
+        Empty ``job_id`` lists recent jobs (Wave G jobs panel).
+        """
         from tqdaemon import jobs
 
+        if not job_id or job_id == "/":
+            self._json({"ok": True, "jobs": jobs.list_jobs()})
+            return
         job = jobs.get(job_id)
         if job is None:
             self._json({"ok": False, "error": "unknown job (jobs are forgotten on daemon restart)"}, status=404)
@@ -1632,10 +1677,10 @@ class WriteRoutes:
         try:
             priority = int(data.get("priority", -1))
         except (TypeError, ValueError):
-            self._json({"ok": False, "error": "priority must be an integer"}, status=409)
+            self._json({"ok": False, "error": "priority must be an integer"}, status=400)
             return
         if not (0 <= priority <= 100):
-            self._json({"ok": False, "error": "priority must be between 0 and 100"}, status=409)
+            self._json({"ok": False, "error": "priority must be between 0 and 100"}, status=400)
             return
         own_err = self._ownership_gate(project, task_id, self._query())
         if own_err:
@@ -1661,7 +1706,11 @@ class WriteRoutes:
         if length > _MAX_YAML:
             self._json({"ok": False, "error": "YAML body too large (max 1 MiB)"}, status=413)
             return
-        body_text = self.rfile.read(length).decode("utf-8")
+        try:
+            body_text = self.rfile.read(length).decode("utf-8")
+        except UnicodeDecodeError:
+            self._json({"ok": False, "error": "YAML body must be UTF-8"}, status=400)
+            return
         # F-014: validate YAML before writing — reject malformed or non-dict documents
         try:
             parsed = _yaml.safe_load(body_text)
@@ -1676,17 +1725,23 @@ class WriteRoutes:
             self._json({"ok": False, "error": "Task not found or no yaml_source"}, status=404)
             return
         yaml_path = Path(task["yaml_source"])
+        # F-304: this rewrites the command the task will run — same ownership gate as stop/hold/priority,
+        # and only for registered projects (an unregistered one cannot be validated).
+        own_err = self._ownership_gate(project, task_id, self._query())
+        if own_err:
+            self._json({"ok": False, "error": own_err}, status=403)
+            return
         # F-238: the full task parse (command, resources, deps, ...), not only "is it a mapping" — a
         # saved file the sync then rejects leaves the task stuck on invalid_yaml.
         proj = self._projects_ref().get(project)
-        if proj is not None:
-            tasks, error = self._parse_yaml_text(proj, body_text, yaml_path.name)
-            if tasks is None:
-                self._json({"ok": False, "error": f"Invalid task YAML: {error}"}, status=400)
-                return
-            task_ids = [t.task_id for t in tasks]
-        else:
-            task_ids = []
+        if proj is None:
+            self._json({"ok": False, "error": f"project {project!r} is not registered"}, status=409)
+            return
+        tasks, error = self._parse_yaml_text(proj, body_text, yaml_path.name)
+        if tasks is None:
+            self._json({"ok": False, "error": f"Invalid task YAML: {error}"}, status=400)
+            return
+        task_ids = [t.task_id for t in tasks]
         # W3.5: mtime check — refuse to clobber a file changed on disk since the GET
         if_mtime_raw = self.headers.get("X-If-Mtime-Ns")
         if if_mtime_raw and yaml_path.is_file():
@@ -1701,11 +1756,29 @@ class WriteRoutes:
                     return
             except (ValueError, OSError):
                 pass
+        import hashlib
+
+        try:
+            old_text = yaml_path.read_text(encoding="utf-8") if yaml_path.is_file() else ""
+        except OSError:
+            old_text = ""
         try:
             atomic_write_text(yaml_path, body_text)
         except OSError as exc:
             self._json({"ok": False, "error": str(exc)}, status=500)
             return
+        if old_text and old_text != body_text:
+            try:  # round-4: keep the replaced text so the save can be undone
+                save_previous(self._home, project, task_id, old_text)
+            except OSError:
+                _log.warning("could not keep the previous YAML of %s/%s", project, task_id, exc_info=True)
+        digest = lambda s: hashlib.sha256(s.encode("utf-8")).hexdigest()[:12]  # noqa: E731
+        self._audit(
+            "task_yaml_save",
+            project,
+            task_id,
+            f"{yaml_path.name} sha256 {digest(old_text)} -> {digest(body_text)} ({len(body_text)} bytes)",
+        )
         self._json({"ok": True, "task_ids": task_ids})
 
     def _requester(self) -> str:
@@ -1813,6 +1886,7 @@ class WriteRoutes:
                 str(data.get("name") or ""),
                 str(data.get("scope") or ""),
                 data.get("projects"),
+                data.get("expires_in_days"),
             )
         except ValueError as exc:
             self._json({"ok": False, "error": str(exc)}, status=400)
@@ -1826,6 +1900,20 @@ class WriteRoutes:
             ),
         )
         self._json({"ok": True, **created})
+
+    def _post_token_rotate(self, raw_id: str) -> None:
+        """POST /api/tokens/<id>/rotate - new secret, same name/scope/projects/lifetime; the old token is revoked."""
+        try:
+            token_id = int(raw_id)
+        except ValueError:
+            self.send_error(400)
+            return
+        fresh = rotate_token(self._wconn(), token_id)
+        if fresh is None:
+            self._json({"ok": False, "error": "not found or already revoked"}, status=404)
+            return
+        self._audit("token_rotate", target=str(token_id), detail=f"new id={fresh['id']} prefix={fresh['prefix']}")
+        self._json({"ok": True, **fresh})
 
     def _delete_token(self, raw_id: str) -> None:
         try:

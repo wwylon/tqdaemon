@@ -28,18 +28,25 @@ S.selectedProject = 'a b'; r.one = [g.tqHeaderProject(), g.tqProjectQuery()];
 
 
 def test_load_tab_dispatches_to_the_page_loader():
+    # Loaders are imported now (not page globals): check the dispatch table against the view modules.
     out = run_js(
         _js("""
-const calls = [];
-for (const [tab, fn] of [['deps', 'loadDeps'], ['tasks', 'loadTaskStats'], ['timeline', 'loadTimeline'], ['schedule', 'loadSchedules'],
-  ['alerts', 'loadAlerts'], ['messages', 'loadMessages'], ['audit', 'loadAudit'], ['api', 'loadApiTokens'], ['docs', 'loadDocsPage']]) {
-  g[fn] = () => { calls.push(fn); return fn; };
-  r[tab] = g.tqLoadTab(tab);
+const L = await import(new URL('./tqdaemon/static/js/core/loader.js', import.meta.url).href);
+const views = {
+  deps: ['views/deps.js', 'loadDeps'], tasks: ['views/taskstats.js', 'loadTaskStats'],
+  timeline: ['views/timeline.js', 'loadTimeline'], schedule: ['views/schedule.js', 'loadSchedules'],
+  alerts: ['views/alerts.js', 'loadAlerts'], messages: ['views/messages.js', 'loadMessages'],
+  audit: ['views/audit.js', 'loadAudit'], api: ['views/tokens.js', 'loadApiTokens'], docs: ['views/docs.js', 'loadDocsPage'],
+};
+r.same = {};
+for (const [tab, [mod, fn]] of Object.entries(views)) {
+  const m = await import(new URL('./tqdaemon/static/js/' + mod, import.meta.url).href);
+  r.same[tab] = L.TAB_LOADERS[tab] === m[fn];
 }
-r.unknown = g.tqLoadTab('nope') === undefined;
+r.unknown = g.tqLoadTab('nope') === undefined && g.tqLoadTab('toString') === undefined;
 """)
     )
-    assert out["deps"] == "loadDeps" and out["docs"] == "loadDocsPage" and out["tasks"] == "loadTaskStats"
+    assert all(out["same"].values()) and len(out["same"]) == 9, out["same"]
     assert out["unknown"] is True
 
 

@@ -28,7 +28,11 @@ export function syncStateAttrs(root) {
   // F-135: icon-only mobile nav needs accessible names from the label span.
   root.querySelectorAll('#side-nav button[data-tab]').forEach(btn => {
     const label = typeof btn.querySelector === 'function' ? btn.querySelector('.side-label') : null;
-    const text = label && (label.textContent || '').trim();
+    const base = label && (label.textContent || '').trim();
+    // F-407: keep badge counts in the accessible name (aria-label replaces the content screen readers hear).
+    const badge = typeof btn.querySelector === 'function' ? btn.querySelector('.badge, .nav-badge') : null;
+    const count = badge && !badge.hidden ? (badge.textContent || '').trim() : '';
+    const text = base && (count ? `${base} (${count})` : base);
     if (text && btn.getAttribute('aria-label') !== text) btn.setAttribute('aria-label', text);
   });
 }
@@ -39,6 +43,12 @@ export function installA11y(doc) {
   syncStateAttrs(doc);
   let queued = false;
   const run = () => { queued = false; annotateDialogs(doc); syncStateAttrs(doc); };
-  new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(run); } })
+  // F-407: log bodies change many times a second; mutations inside them never affect these attributes.
+  const inLog = n => !!(n && typeof n.closest === 'function' && n.closest('#tq-log-body, .log-body, .log-tail, pre'));
+  new MutationObserver(records => {
+    if (queued || records.every(r => inLog(r.target))) return;
+    queued = true;
+    requestAnimationFrame(run);
+  })
     .observe(doc.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
 }

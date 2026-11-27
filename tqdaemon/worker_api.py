@@ -262,7 +262,7 @@ def _insert_claimed_run(
     run_id = cur.lastrowid
 
     cur_claim = wdb.execute(
-        "UPDATE tasks SET status = 'running', force_run = 0, "
+        "UPDATE tasks SET status = 'running', force_run = 0, stop_requested = 0, "  # F-396
         "block_reason = NULL, last_error_code = NULL, last_run_id = ?, updated_at = ?, "
         "total_run_count = COALESCE(total_run_count, 0) + 1 "
         "WHERE project = ? AND task_id = ? AND status IN ('queued', 'stopped') AND enabled = 1",

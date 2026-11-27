@@ -1,10 +1,12 @@
 // @ts-check
 // Messages tab: what tqdaemon told projects (tqdaemon.messages), with acknowledge.
-// Uses app.js globals at call time: tqAct, i18n, showToast, _showPageEmpty.
+// Helpers are imported; i18n is the page's classic script.
 import { escHtml, fmt } from '../util/format.js';
 import { fetchJson, latest } from '../core/api.js';
 import { projStyle } from '../util/projcolor.js';
-import { tqHeaderProject } from '../core/loader.js';
+import { tqHeaderProject, _showPageEmpty } from '../core/loader.js';
+import { openConfirm, showToast } from '../components/modals.js';
+import { act as tqAct } from '../core/actions.js';
 
 const SEV_CLASS = { action: 'err', warn: 'warn', info: '' };
 
@@ -14,24 +16,20 @@ export async function loadMessages() {
   const proj = tqHeaderProject();
   const qs = 'newest=1&limit=200' + (box && box.checked ? '&all=1' : '') + (proj ? '&project=' + encodeURIComponent(proj) : '');
   const data = await fetchJson('/api/messages?' + qs, 8000, true);
-  if (!live() || !data) return false;
+  if (!live()) return undefined;  // superseded by a newer load: not a failure (no back-off)
+  if (!data) return false;
   const rows = (data.messages || []).slice().reverse();
   const tb = document.getElementById('messages-tbody');
   if (!tb) return;
   _showPageEmpty('messages-empty', 'messages-wrap', rows.length === 0);
   tb.innerHTML = rows.map(m => messageRowHtml(m)).join('');
   loadSubscriptions();
-  const badge = document.getElementById('nav-messages-badge');
-  if (badge) {
-    const open = rows.filter(m => !m.acked_at && m.severity !== 'info').length;
-    badge.textContent = String(open);
-    badge.hidden = open === 0;
-  }
+  // F-408: the nav badge has one writer - the live SSE count (refresh.js); this tab only shows <=200 filtered rows.
 }
 
 /** One table row; text fields are escaped, the ack button is a delegated action. */
 export function messageRowHtml(m) {
-  const pj = `<span class="proj-tag" style="${projStyle(m.project)}">${escHtml(m.project)}</span>`;
+  const pj = `<span class="proj-tag" data-style="${projStyle(m.project)}">${escHtml(m.project)}</span>`;
   const count = m.count > 1 ? ` <span class="muted">×${Number(m.count)}</span>` : '';
   const sent = (m.channels || []).map(c => escHtml(c)).join(', ');
   const ack = m.acked_at
@@ -47,6 +45,20 @@ export function messageRowHtml(m) {
     <td>${sent}</td>
     <td>${ack}</td>
   </tr>`;
+}
+
+/** Close every open message of the selected project, or of all projects (`tq messages ack --all [--project P]`).
+ * F-408: asks first, and respects the project picked in the header. */
+export function tqAckAllMessages() {
+  const proj = tqHeaderProject();
+  const msg = proj ? i18n.t('messages.ackAllProjectConfirm', { project: proj }) : i18n.t('messages.ackAllConfirm');
+  openConfirm(msg, async () => {
+    const url = '/api/messages/ack-all' + (proj ? '?project=' + encodeURIComponent(proj) : '');
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) { showToast(j.error || ('HTTP ' + r.status), 'err'); return; }
+    loadMessages();
+  });
 }
 
 export async function tqAckMessage(id) {

@@ -74,3 +74,12 @@ Details: [docs/security.md](docs/security.md#privacy--telemetry).
 ## License
 
 MIT — see [LICENSE](LICENSE) · [Changelog](CHANGELOG.md)
+
+## Verify
+
+```bash
+pwsh -File scripts/ci.ps1
+```
+
+Or: python -m manager verify tqdaemon --tier prereq. Contract: [project.manifest.yaml](project.manifest.yaml).
+

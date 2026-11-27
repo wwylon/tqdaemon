@@ -8,6 +8,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from tqdaemon import submit_keys
+from tqdaemon.yaml_sync import _SYNC_LOCK
+
 
 class SubmitError(Exception):
     """Validation / size / project errors with optional HTTP status."""
@@ -32,9 +35,10 @@ def submit_yaml_to_queue(
     """Validate YAML, write into ``proj.queue_dir``, upsert tasks.
 
     Returns ``{ok, task_ids, path, ...}``. Raises ``SubmitError`` on failure.
-    Caller owns the connection commit.
+    Commits its own transactions (the key claim, then tasks + key completion together).
     """
-    from tqdaemon.db import get_config, parse_task_yaml_many, stamp_provenance, upsert_task
+    from tqdaemon._db_tasks import _upsert_task_no_commit
+    from tqdaemon.db import get_config, parse_task_yaml_many, stamp_provenance
 
     if not isinstance(yaml_text, str) or not yaml_text.strip():
         raise SubmitError("project and yaml_text required")
@@ -56,8 +60,6 @@ def submit_yaml_to_queue(
     project_name = proj.name
 
     if client_key is not None:
-        from tqdaemon import submit_keys
-
         bad = submit_keys.key_error(client_key)
         if bad:
             raise SubmitError(bad)
@@ -82,28 +84,62 @@ def submit_yaml_to_queue(
     dest = proj.queue_dir / fname
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{fname}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp.write_text(yaml_text, encoding="utf-8")
-        parse_task_yaml_many(tmp, proj, allow_remote_notify=allow_remote)
-        os.replace(tmp, dest)
-        tasks = parse_task_yaml_many(dest, proj, allow_remote_notify=allow_remote)
-    except SubmitError:
-        raise
-    except Exception as exc:
+
+    def _give_up(exc: Exception) -> SubmitError:
         tmp.unlink(missing_ok=True)
         if client_key is not None:
-            from tqdaemon import submit_keys
-
             submit_keys.release(conn, project_name, client_key)
-        raise SubmitError(str(exc)) from exc
+        return exc if isinstance(exc, SubmitError) else SubmitError(str(exc))
 
-    ids = []
-    for task in tasks:
-        upsert_task(conn, task)
-        ids.append(task.task_id)
-    stamp_provenance(conn, project_name, ids, via, operator, client)
-    if client_key is not None:
-        from tqdaemon import submit_keys
+    try:
+        tmp.write_text(yaml_text, encoding="utf-8")
+        probe = parse_task_yaml_many(tmp, proj, allow_remote_notify=allow_remote)
+        _check_queue_cap(conn, cfg, project_name, [t.task_id for t in probe])
+    except Exception as exc:
+        raise _give_up(exc) from exc
 
-        submit_keys.complete(conn, project_name, client_key, ids, str(dest))
+    # F-321: write the file, then register every task in ONE transaction. If anything fails after the file was
+    # replaced, put the previous file back (or remove the new one) and release the key: before, a matrix YAML
+    # landed half-registered and a retry after the stale-key window wrote a second, auto-named file.
+
+    previous = dest.read_text(encoding="utf-8") if dest.is_file() else None
+    ids: list[str] = []
+    # F-393: hold the sync lock so the tick's YAML sync cannot parse and commit the new file before this
+    # transaction decides; a failed submit used to leave those rows behind until the next sync deleted them.
+    with _SYNC_LOCK:
+        try:
+            os.replace(tmp, dest)
+            tasks = parse_task_yaml_many(dest, proj, allow_remote_notify=allow_remote)
+            for task in tasks:
+                _upsert_task_no_commit(conn, task)
+                ids.append(task.task_id)
+            stamp_provenance(conn, project_name, ids, via, operator, client, commit=False)
+            if client_key is not None:
+                # F-393: the key completes in the same transaction - a failure after the commit used to leave it
+                # pending, and a retry after the stale window wrote a second, auto-named file.
+                submit_keys.complete(conn, project_name, client_key, ids, str(dest), commit=False)
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            if previous is None:
+                dest.unlink(missing_ok=True)
+            else:
+                dest.write_text(previous, encoding="utf-8")
+            raise _give_up(exc) from exc
     return {"ok": True, "task_ids": ids, "path": str(dest)}
+
+
+def _check_queue_cap(conn: Any, cfg: dict, project: str, new_ids: list[str]) -> None:
+    """F-321: submit honours ``max_queued_tasks_per_project`` like the YAML sync (it used to bypass it)."""
+    cap = int(cfg.get("max_queued_tasks_per_project", 500) or 0)
+    if cap <= 0:
+        return
+    rows = conn.execute("SELECT task_id, status FROM tasks WHERE project = ?", (project,)).fetchall()
+    known = {r["task_id"] for r in rows}
+    admitted = sum(1 for r in rows if r["status"] not in ("disabled", "completed"))
+    fresh = sum(1 for tid in new_ids if tid not in known)
+    if admitted + fresh > cap:
+        raise SubmitError(
+            f"{project}: max_queued_tasks_per_project={cap} would be exceeded ({admitted} admitted, {fresh} new)",
+            status=409,
+        )

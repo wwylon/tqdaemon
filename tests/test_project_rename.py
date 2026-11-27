@@ -172,6 +172,41 @@ def test_running_task_unknown_project_and_existing_rows_are_refused(tmp_path: Pa
         rename_project(home, conn, "old", "new")
 
 
+def test_message_history_moves_with_the_project(tmp_path: Path) -> None:
+    """F-319: messages (and their acks/dedupe keys) must not stay behind under the old name."""
+    home, conn, _ = _home(tmp_path)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
+    assert "project" in cols
+    conn.execute(
+        "INSERT INTO messages (ts, last_ts, kind, severity, project, title, dedupe_key) VALUES (?,?,?,?,?,?,?)",
+        (NOW, NOW, "task.failed", "warn", "old", "t", "k1"),
+    )
+    conn.commit()
+    rename_project(home, conn, "old", "new")
+    assert conn.execute("SELECT COUNT(*) FROM messages WHERE project='old'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM messages WHERE project='new' AND kind='task.failed'").fetchone()[0] == 1
+
+
+def test_task_admitted_between_check_and_lock_is_refused(tmp_path: Path, monkeypatch) -> None:
+    """F-318: the running check is repeated under the write lock; a task that started since must stop the rename."""
+    home, conn, _ = _home(tmp_path)
+    before = _snapshot(home, conn)
+    real_plan = project_rename.plan_rename
+
+    def plan_then_start(h, c, old, new):
+        out = real_plan(h, c, old, new)  # passes: nothing running yet
+        c.execute("UPDATE tasks SET status='running' WHERE project='old' AND task_id='a'")  # tick admits a task
+        c.commit()
+        return out
+
+    monkeypatch.setattr(project_rename, "plan_rename", plan_then_start)
+    with pytest.raises(RenameError, match="started running"):
+        rename_project(home, conn, "old", "new")
+    conn.execute("UPDATE tasks SET status='completed' WHERE project='old' AND task_id='a'")
+    conn.commit()
+    assert _snapshot(home, conn) == before  # registry restored, DB unchanged
+
+
 def test_db_failure_rolls_back_and_restores_the_registry(tmp_path: Path, monkeypatch) -> None:
     home, conn, _ = _home(tmp_path)
     before = _snapshot(home, conn)
@@ -246,6 +281,14 @@ def test_old_name_still_resolves_in_task_urls_and_cli_keys(tmp_path: Path, monke
     code_new, _ = http_request(H, "GET", "/api/tasks/new/a")
     code_old, _ = http_request(H, "GET", "/api/tasks/old/a")
     assert code_new == code_old and code_new != 404
+    # F-340: the other task routes resolve the old id too (why used the raw segment, so the old name was a 404)
+    why_new, body_new = http_request(H, "GET", "/api/tasks/new/a/why")
+    why_old, body_old = http_request(H, "GET", "/api/tasks/old/a/why")
+    assert (
+        why_new == why_old == 200
+        and body_old["ok"]
+        and body_old.get("project", "new") == body_new.get("project", "new")
+    )
 
 
 def test_yaml_depending_on_the_old_name_syncs_to_the_new_one(tmp_path: Path) -> None:

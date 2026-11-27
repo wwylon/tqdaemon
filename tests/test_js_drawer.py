@@ -376,3 +376,83 @@ console.log('RESULT:' + JSON.stringify(r));
     )
     assert "drawer.eta" in out["stopped"] and "eta.atStop" in out["stopped"] and "eta.basis.rate" in out["stopped"]
     assert "drawer.eta" not in out["completed"]
+
+
+def test_audit_tab_lists_this_tasks_operator_actions():
+    events = [
+        {
+            "id": 2,
+            "ts": "2026-01-01T10:05:00Z",
+            "actor": "alice",
+            "action": "priority",
+            "project": "p",
+            "target": "t1",
+            "detail": "70",
+        },
+        {
+            "id": 1,
+            "ts": "2026-01-01T10:00:00Z",
+            "actor": "web",
+            "action": "stop",
+            "project": "p",
+            "target": "t1",
+            "detail": None,
+        },
+    ]
+    out = run_js(
+        EV
+        + f"""
+const {{ g, doc, S }} = await setup({{ app: true, routes: {{ '/api/audit?project=p&target=t1': {{ events: {json.dumps(events)} }}, '/api/audit?project=p&target=t2': {{ events: [] }} }} }});
+await g.flush();
+S.queue = [{TASK!r}, {{ ...{TASK!r}, task_id: 't2' }}];
+const r = {{}};
+g.tqOpenDrawer('p', 't1');
+g.tqDrawerTab('audit'); await g.flush(); await g.flush();
+const body = doc.getElementById('tq-drawer-body');
+r.rows = body.querySelectorAll('.tq-audit-row').length;
+r.html = body.innerHTML;
+r.url = g.fetches.filter(f => f.url.startsWith('/api/audit')).pop().url;
+g.tqOpenDrawer('p', 't2'); g.tqDrawerTab('audit'); await g.flush(); await g.flush();
+r.empty = body.innerHTML;
+console.log('RESULT:' + JSON.stringify(r));
+"""
+    )
+    assert out["rows"] == 2
+    assert "priority" in out["html"] and "alice" in out["html"] and "70" in out["html"]
+    assert out["url"].startswith("/api/audit?project=p&target=t1")
+    assert "drawer.noAudit" in out["empty"]
+
+
+def test_metadata_card_links_trusted_urls_and_history_shows_them():
+    detail = {
+        "task": {
+            **TASK,
+            "metadata": {"dashboard": "http://127.0.0.1:6006/", "note": "v3", "ext": "https://example.com"},
+        },
+        "link_hosts": [],
+    }
+    out = run_js(
+        EV
+        + f"""
+const {{ g, doc, S }} = await setup({{ app: true, routes: {{ '/api/tasks/p/t1/runs': {{ runs: [] }}, '/api/tasks/p/t1': {json.dumps(detail)} }} }});
+await g.flush();
+S.queue = [{json.dumps(TASK)}];
+const r = {{}};
+g.tqOpenDrawer('p', 't1'); await g.flush(); await g.flush();
+const body = doc.getElementById('tq-drawer-body');
+r.info = body.innerHTML;
+// a live refresh swaps in the slim queue row (no metadata): the card must survive it
+g.tqSyncDrawerLive();
+r.afterSync = body.innerHTML.includes('tq-meta-row');
+g.tqDrawerTab('history'); await g.flush(); await g.flush();
+r.hist = body.innerHTML;
+console.log('RESULT:' + JSON.stringify(r));
+"""
+    )
+    info = out["info"]
+    assert info.count("<a ") == 1
+    assert 'href="http://127.0.0.1:6006/"' in info and 'rel="noopener noreferrer"' in info and 'target="_blank"' in info
+    assert "https://example.com" in info and 'href="https://example.com' not in info
+    assert "v3" in info and "drawer.metadata" in info
+    assert out["afterSync"] is True
+    assert 'href="http://127.0.0.1:6006/"' in out["hist"] and "v3" not in out["hist"]

@@ -1,9 +1,21 @@
 // @ts-check
 // Page loading plumbing: header project filter, per-tab loader dispatch, the single-flight back-off loop (tqLoop),
 // the operator-started busy indicator (tqBusy) and small data-<event> delegation targets.
-// Tab loaders (loadDeps, loadAudit, ...) and refresh/i18n are app.js / other-module globals resolved at call time.
+// Tab loaders and refresh are imported explicitly (were page globals); i18n is still the page global.
 import { S } from '../core/state.js';
 import { escHtml } from '../util/format.js';
+import { renderMobTaskList } from '../components/mobpicker.js';
+import { tqToggleSelectVisible } from '../components/queuefilters.js';
+import { refresh } from './refresh.js';
+import { loadAlerts } from '../views/alerts.js';
+import { loadAudit } from '../views/audit.js';
+import { loadDeps } from '../views/deps.js';
+import { loadDocsPage } from '../views/docs.js';
+import { loadMessages } from '../views/messages.js';
+import { loadSchedules } from '../views/schedule.js';
+import { loadTaskStats } from '../views/taskstats.js';
+import { loadTimeline } from '../views/timeline.js';
+import { loadApiTokens } from '../views/tokens.js';
 
 export function tqHeaderProject() {
   return (S.selectedProject && S.selectedProject !== 'all') ? S.selectedProject : '';
@@ -12,16 +24,15 @@ export function tqProjectQuery() {
   const p = tqHeaderProject();
   return p ? ('?project=' + encodeURIComponent(p)) : '';
 }
+/** Tab name -> its page loader (imported; tests check the table instead of stubbing globals). */
+export const TAB_LOADERS = Object.freeze({
+  deps: loadDeps, tasks: loadTaskStats, timeline: loadTimeline, schedule: loadSchedules, alerts: loadAlerts,
+  messages: loadMessages, audit: loadAudit, api: loadApiTokens, docs: loadDocsPage,
+});
+
 export function tqLoadTab(name) {
-  if (name === 'deps') return loadDeps();
-  else if (name === 'tasks') return loadTaskStats();
-  else if (name === 'timeline') return loadTimeline();
-  else if (name === 'schedule') return loadSchedules();
-  else if (name === 'alerts') return loadAlerts();
-  else if (name === 'messages') return loadMessages();
-  else if (name === 'audit') return loadAudit();
-  else if (name === 'api') return loadApiTokens();
-  else if (name === 'docs') return loadDocsPage();
+  const fn = Object.prototype.hasOwnProperty.call(TAB_LOADERS, name) ? TAB_LOADERS[name] : null;
+  return fn ? fn() : undefined;
 }
 
 // Single-flight loader: never two requests in flight, and the next request is

@@ -159,17 +159,13 @@ def prune_audit(conn, config: dict[str, Any], *, dry_run: bool = True) -> dict[s
 
 def rotate_logs(home: Path, *, max_bytes: int = ROTATE_BYTES, dry_run: bool = True) -> list[str]:
     """Rotate oversized append-only logs to ``<name>.1`` (readers reset their byte cursor)."""
-    rotated: list[str] = []
-    for name in ("notify.jsonl", "notify_failed.jsonl", "prune_log.jsonl"):
-        p = home / name
-        try:
-            if p.is_file() and p.stat().st_size > max_bytes:
-                if not dry_run:
-                    p.replace(p.with_name(name + ".1"))
-                rotated.append(name)
-        except OSError:
-            continue
-    return rotated
+    from tqdaemon.logio import rotate_by_rename
+
+    return [
+        name
+        for name in ("notify.jsonl", "notify_failed.jsonl", "prune_log.jsonl")
+        if rotate_by_rename(home / name, max_bytes, dry_run=dry_run)
+    ]
 
 
 def _protected_logs(conn) -> set[str]:

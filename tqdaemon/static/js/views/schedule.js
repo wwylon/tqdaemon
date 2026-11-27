@@ -1,16 +1,22 @@
 // @ts-check
-// Schedule tab. Uses app.js globals at call time: tqAct, TQ_THIS, i18n, badge, showToast, openYamlModal,
-// tqProjectQuery, _postJson, _showPageEmpty.
+// Schedule tab. Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { escHtml, fmt } from '../util/format.js';
 import { fetchJson, latest } from '../core/api.js';
 import { projStyle } from '../util/projcolor.js';
+import { _postJson, toastResult } from '../components/cfgmodal.js';
+import { openYamlModal } from '../components/modals.js';
+import { postWithOwnership } from '../components/taskactions.js';
+import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
+import { _showPageEmpty, tqProjectQuery } from '../core/loader.js';
+import { badge } from '../util/labels.js';
 
 
 export async function loadSchedules() {
   const live = latest('schedules');
   const data = await fetchJson('/api/schedules' + tqProjectQuery(), 8000, true);
-  if (!live() || !data) return false;
+  if (!live()) return undefined;  // superseded by a newer load: not a failure (no back-off)
+  if (!data) return false;
   const rows = data.schedules || [];
   const tb = document.getElementById('sched-tbody');
   if (!tb) return;
@@ -19,7 +25,7 @@ export async function loadSchedules() {
     // JSON key: a NUL separator does not survive an HTML attribute (parsers turn it into U+FFFD).
     const key = JSON.stringify([String(r.project), String(r.task_id)]);
     const sel = key === S.schedKey ? ' class="qrow-kbd"' : '';
-    const pj = `<span class="proj-tag" style="${projStyle(r.project)}">${escHtml(r.project)}</span>`;
+    const pj = `<span class="proj-tag" data-style="${projStyle(r.project)}">${escHtml(r.project)}</span>`;
     const tid = escHtml(r.task_id);
     return `<tr${sel} data-sched="${escHtml(key)}" data-click="${tqAct([['tqSelectSchedule', TQ_THIS]])}">
       <td>${pj}</td>
@@ -54,7 +60,7 @@ export function tqNewSchedule() {
 }
 
 export function tqSchedRun(project, taskId) {
-  const post = (typeof postWithOwnership === 'function') ? postWithOwnership : _postJson;
+  const post = postWithOwnership;
   return toastResult(post('/api/retry/' + encodeURIComponent(project) + '/' + encodeURIComponent(taskId)),
     i18n.t('toast.retried'), loadSchedules);
 }

@@ -7,7 +7,13 @@ import sqlite3
 from typing import Any
 
 _SECRET_KEYS = frozenset({"auth_token"})
+# F-303: webhook URLs carry their secret in userinfo/path/query; the audit (readable with a read token) keeps host only.
+_URL_KEYS = frozenset({"notify_url", "ollama_unload_url"})
 _REDACTED = "[redacted]"
+
+
+def _secret_state(value: Any) -> str:
+    return "[set]" if str(value or "").strip() else "[empty]"
 
 
 def build_config_detail(before: dict[str, Any], changes: list[tuple[str, Any]]) -> str:
@@ -16,7 +22,15 @@ def build_config_detail(before: dict[str, Any], changes: list[tuple[str, Any]]) 
     for key, new in changes:
         old = before.get(key)
         if key in _SECRET_KEYS:
-            out[key] = {"old": _REDACTED, "new": _REDACTED}
+            # F-300: not the value, but whether a secret is set - clearing the token must be visible.
+            out[key] = {"old": _secret_state(old), "new": _secret_state(new)}
+        elif key in _URL_KEYS:
+            from tqdaemon.web.responses import _redact_url
+
+            out[key] = {
+                "old": _redact_url(str(old)) if old else old,
+                "new": _redact_url(str(new)) if new else new,
+            }
         else:
             out[key] = {"old": old, "new": new}
     return json.dumps({"changes": out}, separators=(",", ":"), default=str)
@@ -43,6 +57,8 @@ def rollback_config_audit(conn: sqlite3.Connection, audit_id: int) -> tuple[int,
         old = ch.get("old") if isinstance(ch, dict) else None
         if key in _SECRET_KEYS or old == _REDACTED:
             skipped[key] = "secret"
+        elif key in _URL_KEYS:
+            skipped[key] = "url is redacted in the audit; set it again"
         elif key not in VALID_CONFIG_KEYS:
             skipped[key] = "unknown key"
         elif old is None:

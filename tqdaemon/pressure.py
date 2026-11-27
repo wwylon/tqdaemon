@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from tqdaemon import errors as tqerr
 from tqdaemon._db_tasks import set_task_error
 from tqdaemon._time import (
-    _ts,  # noqa: E402 (after local imports)
+    _ts,
 )
 from tqdaemon.lease import (  # noqa: F401  (re-exported for callers/tests)
     MasterLease,

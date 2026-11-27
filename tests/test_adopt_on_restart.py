@@ -47,9 +47,15 @@ def test_live_wrapper_checks_create_time_and_command_line(tmp_path: Path) -> Non
         assert not adopt.live_wrapper(None, None)
     finally:
         for p in (w, plain):
-            for c in psutil.Process(p.pid).children(recursive=True):
-                c.kill()
-            p.kill()
+            try:
+                for c in psutil.Process(p.pid).children(recursive=True):
+                    c.kill()
+            except psutil.NoSuchProcess:
+                pass  # already gone (a loaded machine ends it first); nothing left to clean up
+            try:
+                p.kill()
+            except (OSError, psutil.NoSuchProcess):
+                pass
             p.wait(10)
 
 
@@ -90,7 +96,7 @@ def _status(db) -> tuple[str, str, int | None]:
     return t, r[0], r[1]
 
 
-@pytest.mark.flaky
+@pytest.mark.flaky(since="2026-11-26", reason="fails only in a loaded full run")
 def test_restart_adopts_a_live_run_which_then_completes(tmp_path: Path) -> None:
     gate = tmp_path / "gate"
     db, home, proj = _env(

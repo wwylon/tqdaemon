@@ -22,6 +22,7 @@ from tqdaemon.capacity import build_capacity
 from tqdaemon.db import get_config, open_db
 from tqdaemon.errors import block_kind as _block_kind
 from tqdaemon.jsonutil import json_list
+from tqdaemon.project_rename import resolve_project_in_home
 from tqdaemon.queries import build_task_health, list_attention, list_operator_tasks
 from tqdaemon.rows import has_col
 
@@ -281,7 +282,11 @@ TOOLS = [
                 "suite": {"type": "string"},
                 "group": {"type": "string"},
                 "downstream_of": {"type": "string", "description": "project/root key"},
-                "dry_run": {"type": "boolean", "default": True},
+                "dry_run": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "F-292: false by default (matches tq retry). Set true to preview only.",
+                },
             },
         },
     },
@@ -494,6 +499,78 @@ TOOLS = [
             "required": ["project"],
         },
     },
+    {
+        "name": "hint_show",
+        "description": (
+            "Wave G: Explain where a task's RAM hint comes from (own history / sibling / group / "
+            "declared / default), same as `tq hint show`."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "task_id": {"type": "string"},
+            },
+            "required": ["project", "task_id"],
+        },
+    },
+    {
+        "name": "hint_reset",
+        "description": (
+            "Wave G: Clear a task's learned RAM hint outliers (`tq hint reset`). Optional run_id clears one run's peak."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "task_id": {"type": "string"},
+                "run_id": {"type": "integer"},
+            },
+            "required": ["project", "task_id"],
+        },
+    },
+    {
+        "name": "sync_project",
+        "description": (
+            "Wave G: Sync one project's operator_queue YAMLs into the DB (`tq sync --project`). "
+            "Requires a reachable daemon."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+            },
+            "required": ["project"],
+        },
+    },
+    {
+        "name": "validate_task_yaml",
+        "description": ("Wave G: Validate a task YAML string without enqueueing (`tq validate` semantics)."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "yaml_text": {"type": "string"},
+            },
+            "required": ["project", "yaml_text"],
+        },
+    },
+    {
+        "name": "validate_queue",
+        "description": (
+            "Lint the task YAMLs already in the queue folders (all projects, or one): parse errors, warnings, "
+            "and with deep=true whether each enabled task could run (command exists, depends_on targets exist, "
+            "ram_gib/cpu_cores fit this host, requires_paths exist). Same as `tq validate [--deep]`. Read-only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "limit to one registered project"},
+                "deep": {"type": "boolean", "description": "also check that tasks could run (default false)"},
+                "max_items": {"type": "integer", "description": "cap errors/warnings returned (default 200)"},
+            },
+        },
+    },
 ]
 
 
@@ -508,9 +585,11 @@ _MCP_SECRET_FIELDS = ("env", "args_override", "yaml_source", "finalize_token", "
 
 
 def _redact_task_row(row: Any) -> dict[str, Any]:
-    """F-203: strip secrets from MCP task projections (parity with web _task_dict)."""
+    """F-203 / F-280: strip secrets from MCP task projections (parity with web _task_dict)."""
+    from tqdaemon.web.responses import _TASK_SECRET_FIELDS
+
     d = dict(row)
-    for f in _MCP_SECRET_FIELDS:
+    for f in (*_MCP_SECRET_FIELDS, *_TASK_SECRET_FIELDS):
         d.pop(f, None)
     return d
 
@@ -524,7 +603,14 @@ def _my_tasks(home: Path, args: dict[str, Any]) -> Any:
         rows = [_redact_task_row(r) for r in list_operator_tasks(conn, operator=operator, project=args.get("project"))]
     finally:
         conn.close()
-    return {"tasks": rows, "items": rows, "count": len(rows)}
+    # F-343: bounded like the HTTP routes (it returned every row the operator ever started, twice over).
+    try:
+        limit = max(1, min(int(args.get("limit") or 200), 1000))
+    except (TypeError, ValueError):
+        limit = 200
+    total = len(rows)
+    rows = rows[:limit]
+    return {"tasks": rows, "items": rows, "count": len(rows), "total": total, "truncated": total > len(rows)}
 
 
 def _attention(home: Path, args: dict[str, Any]) -> Any:
@@ -572,7 +658,7 @@ def _diagnose(home: Path, args: dict[str, Any]) -> Any:
 def _report(home: Path, args: dict[str, Any]) -> Any:
     conn = _conn(home)
     try:
-        days = int(args.get("days") or 7)
+        days = max(1, min(int(args.get("days") or 7), 366))  # F-343: same clamp as GET /api/report
         kind = str(args.get("kind") or "summary").strip().lower()
         if kind == "hygiene":
             from tqdaemon.hygiene import build_hygiene_report
@@ -649,17 +735,28 @@ def _drain_messages(home: Path, args: dict[str, Any]) -> Any:
 def _ack_message(home: Path, args: dict[str, Any]) -> Any:
     from tqdaemon import config
     from tqdaemon.db import open_db
+    from tqdaemon.master_client import via_master
     from tqdaemon.messages import ack_message
 
-    conn = open_db(config.db_path(home))
+    mid = int(args["id"])
+    # F-343: the daemon is the only ordinary writer (and audits the ack); write SQLite directly only when it is offline.
+    api = via_master(home, "POST", f"/api/messages/{mid}/ack")
+    if api is not None:
+        return {"ok": bool(api.get("ok")), "id": mid, **({"error": api["error"]} if api.get("error") else {})}
+    from tqdaemon._cli_helpers import offline_sqlite_write_blocked
+
+    block = offline_sqlite_write_blocked(home)  # F-387: never behind a live daemon / TQ_MASTER
+    if block:
+        return {"ok": False, "id": mid, "error": block}
+    conn = open_db(config.db_path(home), migrate=False)
     try:
-        return {"ok": ack_message(conn, int(args["id"])), "id": int(args["id"])}
+        return {"ok": ack_message(conn, mid), "id": mid}
     finally:
         conn.close()
 
 
 # shared definition
-from tqdaemon.waiting import SETTLED_STATUSES as _TERMINAL_STATUSES  # noqa: E402
+from tqdaemon.waiting import SETTLED_STATUSES as _TERMINAL_STATUSES
 
 
 def _explain_error(home: Path, args: dict[str, Any]) -> Any:
@@ -758,7 +855,8 @@ def _retry_tasks(home: Path, args: dict[str, Any]) -> Any:
     finally:
         conn.close()
 
-    dry_run = bool(args.get("dry_run", True))
+    # F-292: default False so omitting dry_run actually retries (matches CLI).
+    dry_run = bool(args.get("dry_run", False))
     result: dict[str, Any] = {
         "ok": True,
         "dry_run": dry_run,
@@ -849,7 +947,7 @@ def _log_tail(home: Path, args: dict[str, Any]) -> Any:
             "size_bytes": 0,
             "offset": 0,
             "next_offset": 0,
-            "log_path": str(log_path),
+            "log_path": log_path.name,
             "task_status": task_status,
             "run_finished": run_finished,
             "message": "log file missing",
@@ -882,7 +980,7 @@ def _log_tail(home: Path, args: dict[str, Any]) -> Any:
         "size_bytes": size,
         "offset": offset,
         "next_offset": next_offset,
-        "log_path": str(log_path),
+        "log_path": log_path.name,  # F-343: file name only - HTTP never exposes the host path (F-116)
         "task_status": task_status,
         "run_finished": run_finished,
         "stream_done": stream_done,
@@ -986,10 +1084,11 @@ def _hold_task(home: Path, args: dict[str, Any]) -> Any:
     task_id = args.get("task_id") or ""
     if not project or not task_id:
         raise ValueError("project and task_id are required")
-    try:
-        duration_sec = float(args.get("duration_sec") if args.get("duration_sec") is not None else 600)
-    except (TypeError, ValueError):
-        duration_sec = 600.0
+    from tqdaemon.mutations import parse_hold_seconds
+
+    duration_sec, dur_err = parse_hold_seconds(args.get("duration_sec"))
+    if dur_err:
+        raise ValueError(f"duration_sec: {dur_err}")
     reason = (args.get("reason") or "").strip()[:200] or None
     return hold_op(
         home,
@@ -1418,6 +1517,113 @@ def _task_result(home: Path, args: dict[str, Any]) -> Any:
     return out
 
 
+def _hint_show(home: Path, args: dict[str, Any]) -> Any:
+    from tqdaemon.estimate import explain_ram_hint
+    from tqdaemon.rows import row_resources
+
+    project, task_id = str(args["project"]), str(args["task_id"])
+    conn = _conn(home)
+    try:
+        from tqdaemon._db_tasks import get_task
+
+        row = get_task(conn, project, task_id)
+        if row is None:
+            return {"ok": False, "error": "task not found"}
+        return {"ok": True, **explain_ram_hint(conn, project, task_id, row_resources(row))}
+    finally:
+        conn.close()
+
+
+def _hint_reset(home: Path, args: dict[str, Any]) -> Any:
+    from tqdaemon._cli_task import cmd_hint_reset
+
+    key = f"{args['project']}/{args['task_id']}"
+    run_id = args.get("run_id")
+    # cmd_hint_reset prints; capture via via_master/mutations path when possible.
+    from tqdaemon.master_client import via_master
+
+    body: dict[str, Any] = {}
+    if run_id is not None:
+        body["run_id"] = int(run_id)
+    api = via_master(home, "POST", f"/api/tasks/{args['project']}/{args['task_id']}/hint-reset", body=body or None)
+    if api is not None:
+        return api if isinstance(api, dict) else {"ok": True, "result": api}
+    # Offline fallback: run CLI helper against local DB.
+    code = cmd_hint_reset(home, key, run_id=int(run_id) if run_id is not None else None)
+    return {"ok": code == 0}
+
+
+def _sync_project(home: Path, args: dict[str, Any]) -> Any:
+    from tqdaemon.master_client import CLI_SYNC_TIMEOUT_SEC, via_master
+    from tqdaemon.project_rename import resolve_project_in_home
+
+    project = resolve_project_in_home(home, str(args["project"]))
+    # F-377: the route reads "projects" (a list); "project" was ignored and every project synced.
+    api = via_master(home, "POST", "/api/cli/sync", body={"projects": [project]}, timeout=CLI_SYNC_TIMEOUT_SEC)
+    if api is None:
+        return {"ok": False, "error": "daemon unreachable; start tqdaemon then retry sync_project"}
+    return api if isinstance(api, dict) else {"ok": True, "result": api}
+
+
+def _validate_queue(home: Path, args: dict[str, Any]) -> Any:
+    from tqdaemon.config import load_projects
+    from tqdaemon.project_rename import resolve_project_in_home
+    from tqdaemon.validate import validate_home
+
+    project = resolve_project_in_home(home, str(args["project"])) if args.get("project") else None
+    if project and project not in load_projects(home):
+        return {"ok": False, "error": f"unknown project: {project}"}
+    report = validate_home(home, deep=bool(args.get("deep")), project=project)
+    cap = max(1, min(int(args.get("max_items") or 200), 2000))
+    errors, warnings = report["errors"], report["warnings"]
+    return {
+        "ok": True,
+        "valid": report["valid"],
+        "projects": report["projects"],
+        "ok_yaml": report["ok"],
+        "error_count": len(errors),
+        "warning_count": len(warnings),
+        "errors": errors[:cap],
+        "warnings": warnings[:cap],
+        "truncated": len(errors) > cap or len(warnings) > cap,
+    }
+
+
+def _validate_task_yaml(home: Path, args: dict[str, Any]) -> Any:
+    import tempfile
+
+    from tqdaemon.config import load_projects
+    from tqdaemon.taskspec import parse_task_yaml_many
+
+    project = str(args["project"])
+    yaml_text = str(args["yaml_text"])
+    projects = load_projects(home)
+    proj = projects.get(project)
+    if proj is None:
+        return {"ok": False, "error": f"unknown project: {project}"}
+    # Write under the project's queue_dir so path-relative checks stay coherent.
+    qdir = Path(proj.queue_dir)
+    qdir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".yaml", dir=qdir, delete=False) as fh:
+        fh.write(yaml_text)
+        path = Path(fh.name)
+    try:
+        tasks = parse_task_yaml_many(path, proj)
+        return {
+            "ok": True,
+            "valid": True,
+            "task_ids": [t.task_id for t in tasks],
+            "count": len(tasks),
+        }
+    except Exception as exc:  # noqa: BLE001 - validation errors are the payload
+        return {"ok": False, "valid": False, "error": str(exc)}
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 _PIGGY: dict[str, Any] = {"ts": None, "size": -1}
 
 
@@ -1508,6 +1714,11 @@ _HANDLERS: dict[str, Any] = {
     "wait_for_task": _wait_for_task,
     "task_result": _task_result,
     "agent_usage_summary": _agent_usage_summary,
+    "hint_show": _hint_show,
+    "hint_reset": _hint_reset,
+    "sync_project": _sync_project,
+    "validate_task_yaml": _validate_task_yaml,
+    "validate_queue": _validate_queue,
 }
 
 
@@ -1516,8 +1727,6 @@ def _call_tool(home: Path, name: str, args: dict[str, Any]) -> Any:
     if fn is None:
         raise ValueError(f"unknown tool: {name}")
     if isinstance(args.get("project"), str):
-        from tqdaemon.project_rename import resolve_project_in_home
-
         args = {**args, "project": resolve_project_in_home(home, args["project"])}
     return fn(home, args)
 

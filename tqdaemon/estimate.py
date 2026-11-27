@@ -297,7 +297,10 @@ def estimate_task_resources(
         "unknown": dec_ram <= 0 and dec_vram <= 0 and pred["source"] == SOURCE_DEFAULT,
     }
     if cache is not None:
+        # F-273: drop oldest ~10% instead of a global clear (avoids thundering herd).
         if len(cache) >= ESTIMATE_CACHE_MAX:
-            cache.clear()  # bounded: a long-lived cross-tick cache must not grow forever
+            drop = max(1, ESTIMATE_CACHE_MAX // 10)
+            for old_key in list(cache.keys())[:drop]:
+                del cache[old_key]
         cache[key] = result
     return result

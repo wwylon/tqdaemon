@@ -98,7 +98,25 @@ def test_sync_single_project_and_unknown(tmp_path: Path, monkeypatch) -> None:
 
     code, data = http_request(HandlerClass, "POST", "/api/cli/sync", {"projects": ["nope"]})
     assert code == 404 and data["ok"] is False
+    # F-377: the old MCP body {"project": X} was ignored and synced everything; now refused.
+    code, data = http_request(HandlerClass, "POST", "/api/cli/sync", {"project": "a"})
+    assert code == 400 and "projects" in data["error"]
     db.close()
+
+
+def test_f377_mcp_sync_project_sends_projects_list(tmp_path: Path, monkeypatch) -> None:
+    import tqdaemon.master_client as mc
+    from tqdaemon import mcp_server
+
+    seen: dict = {}
+
+    def fake(home, method, path, body=None, timeout=None, **k):
+        seen.update(path=path, body=body, timeout=timeout)
+        return {"ok": True}
+
+    monkeypatch.setattr(mc, "via_master", fake)
+    mcp_server._sync_project(tmp_path, {"project": "demo"})
+    assert seen["body"] == {"projects": ["demo"]} and seen["timeout"] == mc.CLI_SYNC_TIMEOUT_SEC
 
 
 def test_sync_reloads_projects_yaml_for_new_name(tmp_path: Path) -> None:

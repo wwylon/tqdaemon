@@ -90,7 +90,9 @@ console.log('RESULT:' + JSON.stringify(r));
 """
     )
     assert out["pd"] is True
-    assert out["running"][:2] == ["dagctx.goQueue", "dagctx.openYaml"] and "dagctx.stop" in out["running"]
+    assert (
+        out["running"][:3] == ["dagctx.goQueue", "dagctx.focus", "dagctx.openYaml"] and "dagctx.stop" in out["running"]
+    )
     assert "dagctx.enable" in out["disabled"] and "dagctx.stop" not in out["disabled"]
     assert any("(40)" in label for label in out["timeline"])
     assert ["forceTask", "p", "t"] in out["calls"] and ["markProcessed", "p", "t"] in out["calls"]

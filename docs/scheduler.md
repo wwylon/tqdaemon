@@ -404,6 +404,8 @@ good decision from a lucky one.
 
 ## 5. Config keys
 
+Every key with its type and one-line meaning: [operators/config-reference.md](operators/config-reference.md) (generated from the schema).
+
 | Key | Default | Meaning |
 |---|---|---|
 | `scheduler_interval_sec` | `5` | Full tick period and max sleep between ticks. Handoff after local exit is usually much faster via the fast path (§1). |

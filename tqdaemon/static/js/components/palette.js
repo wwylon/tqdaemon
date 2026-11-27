@@ -1,9 +1,16 @@
 // @ts-check
 // Command palette (Ctrl+K / Cmd+K): type to jump to a page, open a task's drawer, or run a
 // common action. Items are built on open from the sidebar's data-tab buttons and the loaded queue.
-// Uses app.js globals at call time: i18n, tab, tqOpenDrawer, refresh, tqToggleShortcuts.
+// Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { escHtml } from '../util/format.js';
+import { tqOpenDrawer } from './drawer.js';
+import { tqRetryAllFailed } from './queuefilters.js';
+import { tqToggleShortcuts } from './shortcuts.js';
+import { toggleProjectFreeze, toggleProjectPause } from './taskactions.js';
+import { tab } from '../core/nav.js';
+import { refresh } from '../core/refresh.js';
+import { setQueueFilter } from '../views/queue.js';
 
 let _items = [];
 let _sel = 0;
@@ -70,9 +77,9 @@ export function tqPaletteItems() {
     label: i18n.t('palette.retryFailed'),
     hint: i18n.t('palette.action'),
     run: () => {
-      if (typeof setQueueFilter === 'function' && S.queueStatusFilter !== 'failed') setQueueFilter('failed');
+      if (S.queueStatusFilter !== 'failed') setQueueFilter('failed');
       // Defer so refresh from setQueueFilter can populate S.queueTotal before retry-all.
-      setTimeout(() => { if (typeof tqRetryAllFailed === 'function') tqRetryAllFailed(); }, 0);
+      setTimeout(() => { tqRetryAllFailed(); }, 0);
     },
   });
   return items;

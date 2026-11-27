@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
 
-FIX = Path(__file__).resolve().parent / "fixtures" / "client_protocol" / "progress_lines.json"
+# The runner's own patterns, so a regex change there cannot drift from the golden lines.
+from tqdaemon.runner import _PCT_RE as _PROGRESS_RE
+from tqdaemon.runner import _TQ_METRIC_RE
 
-# Mirror runner.py / log_issues progress + metric patterns (keep in sync).
-_PROGRESS_RE = re.compile(r"\((\d+(?:\.\d+)?)%\)")
-_TQ_METRIC_RE = re.compile(r"^TQ_METRIC\s+(\{.+\})\s*$")
+FIX = Path(__file__).resolve().parent / "fixtures" / "client_protocol" / "progress_lines.json"
 
 
 def test_golden_fixture_loads() -> None:

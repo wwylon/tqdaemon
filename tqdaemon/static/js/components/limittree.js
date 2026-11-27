@@ -89,7 +89,7 @@ function _bar(C, id) {
   const pct = Math.min(100, Math.round((run / cap.value) * 100));
   const full = run >= cap.value ? ' lim-full' : '';
   return `<span class="lim-use${full}" title="${escHtml(t('limits.runningOfCap'))}">${run}/${cap.value}</span>`
-    + `<span class="lim-bar${full}"><i style="width:${pct}%"></i></span>`;
+    + `<span class="lim-bar${full}"><i data-style="width:${pct}%"></i></span>`;
 }
 
 /** Left pane: the tree. */
@@ -101,7 +101,7 @@ export function treeHtml(C) {
     const sel = C.sel === id ? ' sel' : '';
     const dirty = C.draftNodes[id] || (n.kind === 'project' && id in C.moves) ? ' dirty' : '';
     const icon = n.kind === 'root' ? '◎' : n.kind === 'set' ? '▸' : '•';
-    rows.push(`<li class="lim-node lim-${n.kind}${sel}${dirty}" style="--depth:${depth}" data-click="${act([['tqLimSelect', id]])}">`
+    rows.push(`<li class="lim-node lim-${n.kind}${sel}${dirty}" data-style="--depth:${depth}" data-click="${act([['tqLimSelect', id]])}">`
       + `<span class="lim-ico">${icon}</span><span class="lim-name">${escHtml(n.kind === 'root' ? t('limits.all') : n.label)}</span>${_bar(C, id)}</li>`);
     for (const c of kids[id] || []) walk(c, depth + 1);
   };

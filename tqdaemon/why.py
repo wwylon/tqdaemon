@@ -101,8 +101,13 @@ def explain_task(conn: sqlite3.Connection, project: str, task_id: str, *, system
             out["plan"] = {"verdict": "outside window", "reason": "more than 200 tasks ahead in the queue"}
         else:
             out["plan"] = {k: entry[k] for k in ("verdict", "reason", "start_order", "need", "free") if k in entry}
+            # Wave G: dry-run charges declared resources only — mark approximate.
+            out["plan"]["approximate"] = True
             if entry["verdict"] == "start" and not reasons:
-                reasons.append("nothing blocks it: it should start on the next scheduler tick")
+                reasons.append(
+                    "nothing blocks it in the approximate dry-run "
+                    "(declared resources only; estimate/antiflap/services may still hold it)"
+                )
             elif entry["verdict"] == "blocked" and entry.get("reason") and not out["block_reason"]:
                 reasons.append(f"dry run: {entry['reason']}")
     if not reasons:
@@ -116,11 +121,15 @@ def format_explanation(info: dict[str, Any]) -> str:
     lines = [f"{info['project']}/{info['task_id']}: {info['status']}"]
     lines += [f"  - {r}" for r in info["reasons"]]
     plan = info.get("plan")
-    if plan and not any(str(r).startswith("dry run") for r in info["reasons"]):
+    if plan and plan.get("verdict") is not None and not any(str(r).startswith("dry run") for r in info["reasons"]):
         extra = f" #{plan['start_order']}" if plan.get("start_order") else ""
         lines.append(f"  dry run: {plan['verdict']}{extra}" + (f" ({plan['reason']})" if plan.get("reason") else ""))
     if plan and plan.get("need") and plan.get("free"):
         lines.append("  " + format_need_free(plan["need"], plan["free"]))
+    elif plan and plan.get("need") and info.get("measured_cpu_cores") is not None:
+        need_cpu = float(plan["need"].get("cpu_cores") or 0)
+        if need_cpu > 0:
+            lines.append(f"  measured CPU {info['measured_cpu_cores']:g} cores (declared {need_cpu:g})")
     hint = info.get("ram_hint")
     if hint:
         lines.append(

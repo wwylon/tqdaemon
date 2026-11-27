@@ -5,7 +5,9 @@ Serves static/index.html and a JSON API. Runs in a daemon thread.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +25,8 @@ from .api_docs import (
 )
 from .context import HandlerContext
 from .handler import Handler, make_handler
+
+_log = logging.getLogger(__name__)
 from .hardware import _get_hardware_data, _hw_cache, _hw_lock
 from .responses import (
     _STATIC,
@@ -47,6 +51,29 @@ from .responses import (
     stream_request_body_to_file,
 )
 from .standby import StandbyHandler
+
+
+def bind_exclusive(server_cls: Any, bind_host: str, port: int, handler: Any, *, wait_sec: float = 15.0) -> Any:
+    """F-354: bind ``port`` exclusively; fail loudly (naming the holder) instead of co-binding.
+
+    A restart can find the old daemon's socket for a few seconds, so retry briefly before giving up.
+    """
+    import time
+
+    deadline = time.monotonic() + wait_sec
+    while True:
+        try:
+            return server_cls((bind_host, port), handler)
+        except OSError as exc:
+            if time.monotonic() >= deadline:
+                from tqdaemon.netutil import foreign_listeners
+
+                holders = ", ".join(f"pid {p} ({c})" for p, c in foreign_listeners(port)) or "unknown process"
+                raise RuntimeError(
+                    f"port {port} is already in use by {holders}: {exc}. "
+                    "Stop it, or change web_port (tq config set web_port N; `ports.py free` picks an unused one)."
+                ) from exc
+            time.sleep(0.5)
 
 
 def start_web_server(
@@ -79,6 +106,14 @@ def start_web_server(
                 "Set auth_token in tq config before exposing the daemon on the network."
             )
 
+    from tqdaemon.db import get_config as _gcfg2
+    from tqdaemon.netutil import exposure_note
+
+    _note = exposure_note(bind_host, bool(str(_gcfg2(conn).get("auth_token") or "").strip()))
+    if _note:
+        _log.warning(_note)
+        print(f"[queue] WARNING: {_note}", file=sys.stderr, flush=True)
+
     handler = make_handler(
         conn,
         active_runs,
@@ -97,7 +132,7 @@ def start_web_server(
         _psutil.cpu_percent(interval=0.1)
     except (ImportError, OSError):
         pass
-    server = BoundedThreadingHTTPServer((bind_host, port), handler)
+    server = bind_exclusive(BoundedThreadingHTTPServer, bind_host, port, handler)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     return t
@@ -128,15 +163,21 @@ def start_standby_server(
                 "Set auth_token in tq config before exposing standby on the network."
             )
 
-    _conn_box: list[sqlite3.Connection] = [conn]
+    conn_box: list[sqlite3.Connection] = [conn]
+    standby_home = home
+    standby_promote = promote_event
 
+    # Class bodies cannot read same-named enclosing locals (`_x = _x` raised NameError, so
+    # `tq daemon --standby` crashed at startup); bind distinct names instead.
     class BoundStandby(StandbyHandler):
-        _conn_box = _conn_box
-        _home = home
-        _promote_event = promote_event
+        _conn_box = conn_box
+        _home = standby_home
+        _promote_event = standby_promote
 
-    server = BoundedThreadingHTTPServer((bind_host, port), BoundStandby)
+    server = bind_exclusive(BoundedThreadingHTTPServer, bind_host, port, BoundStandby)
     t = threading.Thread(target=server.serve_forever, daemon=True, name="tq-standby-http")
+    # The caller must stop this server before promoting: the master binds the same port.
+    t.server = server  # type: ignore[attr-defined]
     t.start()
     return t
 

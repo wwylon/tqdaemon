@@ -124,3 +124,18 @@ def test_uninstall_service_reports_schtasks_failure(tmp_path, monkeypatch, capsy
     )
     assert worker.uninstall_worker_service(tmp_path, "w1") == 1
     assert "Access is denied" in capsys.readouterr().err
+
+
+def test_flags_added_this_round_pass_the_cli_unknown_flag_check(tmp_path, monkeypatch, capsys):
+    """`tq messages ack --all` was rejected as an unknown option: unit tests called cmd_messages directly and never
+    went through main()'s flag check. Run the new flags through the real entry point."""
+    monkeypatch.setenv("TQDAEMON_HOME", str(tmp_path))
+    known = cli._known_flags()
+    for flag in ("--all", "--project", "--deep", "--json", "--free", "--fix", "--min-severity", "--severity",
+                 "--title", "--summary", "--body", "--channel", "--limit"):  # fmt: skip
+        assert flag in known, flag
+    assert cli.main(["messages", "ack", "--all"]) == 0  # offline path: no daemon in this home
+    assert "acknowledged 0 message(s)" in capsys.readouterr().out
+    assert cli.main(["messages", "ack", "--all", "--project", "p"]) == 0
+    assert cli.main(["port"]) == 0 and capsys.readouterr().out.strip().splitlines()[-1] == "8765"
+    assert cli.main(["port", "--free"]) == 0

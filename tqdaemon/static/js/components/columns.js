@@ -1,8 +1,12 @@
 // @ts-check
 // Queue column chooser: hide optional columns of the Queue table. The choice is per browser
-// (localStorage) and applied as one generated <style>, so re-renders need no extra work.
-// Uses app.js globals at call time: i18n, tqAct, TQ_THIS.
+// (localStorage) and applied as qhide-<key> classes on #queue (rules in app.css), so re-renders need no extra work.
+// Helpers are imported; i18n is the page's classic script.
 import { escHtml } from '../util/format.js';
+import { dismissOnOutsideClick } from '../util/popover.js';
+import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
+import { S } from '../core/state.js';
+import { _syncUrl } from '../core/url.js';
 
 // nth-child positions in the Queue table (1 = select box, 3 = Project/Task, 9 = Actions stay visible).
 export const QUEUE_OPTIONAL_COLS = [
@@ -22,28 +26,30 @@ export function tqHiddenQueueCols() {
   } catch (_) { return []; }
 }
 
-/** CSS hiding the given columns in the header and in task rows (log/history sub-rows keep their colspan cell). */
-export function tqQueueColumnsCss(hidden) {
-  return QUEUE_OPTIONAL_COLS.filter(c => hidden.includes(c.key))
-    .map(c => `#queue thead th:nth-child(${c.n}), #queue-tbody tr[id^="qrow-"] > td:nth-child(${c.n}) { display: none; }`)
-    .join('\n');
+/** Classes on #queue that hide the given columns (app.css: header and task rows; log/history sub-rows keep their colspan cell). */
+export function tqQueueColumnClasses(hidden) {
+  return QUEUE_OPTIONAL_COLS.filter(c => hidden.includes(c.key)).map(c => `qhide-${c.key}`);
 }
 
 export function tqApplyQueueColumns() {
-  let el = document.getElementById('tq-colhide');
-  if (!el) {
-    el = document.createElement('style');
-    el.id = 'tq-colhide';
-    document.head.appendChild(el);
-  }
-  el.textContent = tqQueueColumnsCss(tqHiddenQueueCols());
+  const q = document.getElementById('queue');
+  if (!q) return;
+  const on = new Set(tqQueueColumnClasses(tqHiddenQueueCols()));
+  for (const c of QUEUE_OPTIONAL_COLS) q.classList.toggle(`qhide-${c.key}`, on.has(`qhide-${c.key}`));
+}
+
+/** Replace the hidden-column set (unknown keys dropped), persist it and apply it. */
+export function tqSetHiddenQueueCols(keys) {
+  const hidden = QUEUE_OPTIONAL_COLS.map(c => c.key).filter(k => (keys || []).includes(k));
+  try { localStorage.setItem(_KEY, JSON.stringify(hidden)); } catch (_) {}
+  tqApplyQueueColumns();
 }
 
 export function tqSetQueueColumn(key, visible) {
   const hidden = new Set(tqHiddenQueueCols());
   if (visible) hidden.delete(key); else hidden.add(key);
-  try { localStorage.setItem(_KEY, JSON.stringify([...hidden])); } catch (_) {}
-  tqApplyQueueColumns();
+  tqSetHiddenQueueCols([...hidden]);
+  if (!S.applyingUrl) _syncUrl({ replace: true });
 }
 
 export function tqToggleColumnsMenu() {
@@ -60,12 +66,4 @@ export function tqSetQueueColumnFromBox(key, box) {
   tqSetQueueColumn(key, !!(box && box.checked));
 }
 
-if (typeof document !== 'undefined' && document.addEventListener) {
-  document.addEventListener('click', e => {
-    const pop = document.getElementById('queue-cols-pop');
-    const btn = document.getElementById('queue-cols-btn');
-    if (!pop || pop.hidden) return;
-    if (pop.contains(/** @type {Node} */ (e.target)) || (btn && btn.contains(/** @type {Node} */ (e.target)))) return;
-    pop.hidden = true;
-  });
-}
+dismissOnOutsideClick('queue-cols-pop', 'queue-cols-btn');

@@ -17,7 +17,23 @@ from typing import Any
 
 from tqdaemon.jsonutil import json_list
 
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 40
+
+# Queue status ordering (running first ... disabled last); shared by the web queue sort and the
+# matching expression index so SQLite can use the index (the expression must match exactly).
+STATUS_RANK_SQL = (
+    "CASE t.status"
+    " WHEN 'running' THEN 0"
+    " WHEN 'interrupted' THEN 1"
+    " WHEN 'failed' THEN 2"
+    " WHEN 'unknown' THEN 2"
+    " WHEN 'cancelled' THEN 2"
+    " WHEN 'queued' THEN 3"
+    " WHEN 'stopped' THEN 4"
+    " WHEN 'completed' THEN 5"
+    " WHEN 'disabled' THEN 6"
+    " ELSE 7 END"
+)
 
 # Wave D6: keep-set for prune is _CORE_CONFIG_KEYS ∪ VALID_CONFIG_KEYS.
 # New tunables MUST be registered in tqdaemon.config.VALID_CONFIG_KEYS (and
@@ -165,6 +181,7 @@ CREATE TABLE IF NOT EXISTS runs (
     progress_pct    REAL,
     last_log_line   TEXT,
     peak_ram_gib    REAL,
+    peak_private_gib REAL,
     peak_vram_gib   REAL,
     peak_cpu_pct    REAL,
     worker_id       TEXT,
@@ -324,7 +341,8 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     created_at   TEXT NOT NULL,
     last_used_at TEXT,
     revoked_at   TEXT,
-    projects     TEXT
+    projects     TEXT,
+    expires_at   TEXT
 );
 
 -- C-002 (schema 34): idempotent submits; a retry with the same client_key returns these task_ids.
@@ -359,6 +377,9 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_dedupe ON messages(project, dedupe_key, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_kind_ts ON messages(project, kind, ts);  -- per-kind/day rate limit (F-333)
+-- F-403: hot-path indexes (/api/status open-message count, cron scan, MCP my_tasks).
+CREATE INDEX IF NOT EXISTS idx_messages_open ON messages(project, severity) WHERE acked_at IS NULL;
 
 -- T-208: ad-hoc GPU leases (interactive GPU work admitted by the scheduler).
 CREATE TABLE IF NOT EXISTS gpu_leases (
@@ -408,6 +429,10 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "ollama_unload_url": "",
     # S3: 1 = loopback clients need the token as well.
     "require_token_local": 0,
+    # F-298: extra Host names accepted while no auth_token is set (comma-separated).
+    "allowed_hosts": "",
+    # T-210: extra hosts whose URLs in task metadata the web UI renders as links (loopback always is).
+    "link_hosts": "",
     # Opt-in: charge running tasks their measured cores when above declared cpu_cores.
     "cpu_charge_measured": 0,
     # Wall-clock window between the cooperative-suspend control-file write
@@ -465,6 +490,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     # PC-1: remote placement — binpack skips claim if a fresher peer scores better;
     # aging lets any feasible worker take a long-waiting task (anti-starvation).
     "placement_mode": "binpack",
+    "task_cpu_priority": "below_normal",
     "placement_age_sec": 120,
     "placement_shadow_mode": 0,
     "placement_prefer_last_worker": 1,
@@ -595,7 +621,7 @@ def _open_if_current(db_path: Path) -> sqlite3.Connection | None:
     try:
         row = conn.execute("SELECT value FROM config WHERE key='schema_version'").fetchone()
         if row and json.loads(row["value"]) == SCHEMA_VERSION:
-            conn.execute("PRAGMA journal_mode=WAL")
+            ensure_wal(conn)
             conn.execute("PRAGMA foreign_keys=ON")
             return conn
     except (sqlite3.Error, ValueError):
@@ -604,10 +630,21 @@ def _open_if_current(db_path: Path) -> sqlite3.Connection | None:
     return None
 
 
+def ensure_wal(conn: sqlite3.Connection) -> None:
+    """Switch to WAL only when the file is not in WAL yet. The mode is stored in the database, and
+    ``PRAGMA journal_mode=WAL`` on every new connection contends for locks with connections opening or
+    closing at the same time (the daemon stalled in exactly that statement under load)."""
+    mode = conn.execute("PRAGMA journal_mode").fetchone()
+    if not mode or str(mode[0]).lower() != "wal":
+        conn.execute("PRAGMA journal_mode=WAL")
+    # F-350: after a checkpoint, truncate the WAL file back to 64 MiB instead of leaving it at its high-water mark.
+    conn.execute("PRAGMA journal_size_limit = 67108864")
+
+
 def _ensure_col(conn: sqlite3.Connection, existing: Any, table: str, name: str, definition: str) -> None:
     """``ALTER TABLE ... ADD COLUMN`` when ``name`` is not in ``existing`` (the table's column names)."""
     if name not in existing:
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")  # noqa: S608 - fixed identifiers
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
 
 def _migrate_workers_columns(conn: sqlite3.Connection) -> None:
@@ -630,7 +667,7 @@ def _migrate_workers_columns(conn: sqlite3.Connection) -> None:
         ("instance_id", "TEXT"),  # C3
     ):
         if name not in worker_columns:
-            conn.execute(f"ALTER TABLE workers ADD COLUMN {name} {definition}")  # noqa: S608 - fixed identifiers
+            conn.execute(f"ALTER TABLE workers ADD COLUMN {name} {definition}")
 
 
 def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
@@ -648,7 +685,7 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
             row = conn.execute("SELECT value FROM config WHERE key='schema_version'").fetchone()
             stored = json.loads(row["value"]) if row else None
             if stored == SCHEMA_VERSION:
-                conn.execute("PRAGMA journal_mode=WAL")
+                ensure_wal(conn)
                 conn.execute("PRAGMA foreign_keys=ON")
                 return conn
         except sqlite3.Error:
@@ -659,6 +696,7 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         cursor = conn.execute("PRAGMA table_info(runs)")
         columns = [row["name"] for row in cursor.fetchall()]
         _ensure_col(conn, columns, "runs", "peak_ram_gib", "REAL")
+        _ensure_col(conn, columns, "runs", "peak_private_gib", "REAL")  # F-275: commit/private bytes
         _ensure_col(conn, columns, "runs", "peak_vram_gib", "REAL")
         _ensure_col(conn, columns, "runs", "peak_cpu_pct", "REAL")
         _ensure_col(conn, columns, "runs", "worker_id", "TEXT")
@@ -796,9 +834,21 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_grp ON tasks(grp)")
+        # F-403: cron scan and MCP my_tasks (columns added by the migrations above).
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_schedule ON tasks(schedule) WHERE schedule IS NOT NULL")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_started_by ON tasks(started_by)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_submitted_by ON tasks(submitted_by)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project, status)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tasks_admission ON tasks(status, enabled, priority DESC, enqueued_at ASC)"
+        )
+
+        # v40: the queue view's default sort (status rank, then newest update) as an expression
+        # index, so /api/queue pages without a temp B-tree sort over every task.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tasks_status_rank ON tasks("
+            + STATUS_RANK_SQL.replace("t.status", "status")
+            + ", updated_at DESC)"
         )
 
         # resource_history already created in _SCHEMA above (W5.6: removed duplicate block)
@@ -828,6 +878,8 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         _tok_cols = [row["name"] for row in conn.execute("PRAGMA table_info(api_tokens)").fetchall()]
         if _tok_cols and "projects" not in _tok_cols:
             conn.execute("ALTER TABLE api_tokens ADD COLUMN projects TEXT")
+        if _tok_cols and "expires_at" not in _tok_cols:  # optional token lifetime (NULL = never expires)
+            conn.execute("ALTER TABLE api_tokens ADD COLUMN expires_at TEXT")
 
         cursor = conn.execute("PRAGMA table_info(runs)")
         run_columns = [row["name"] for row in cursor.fetchall()]

@@ -44,7 +44,8 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 | `args` | `[]` | Argv after the command. |
 | `description` | `""` | Human-readable summary. |
 | `env` | `{}` | Extra environment variables merged into the subprocess environment: `env: {MY_VAR: "value"}`. Merged on top of the inherited shell env; existing vars are not removed. |
-| `metadata` | `{}` | Arbitrary key-value map stored with the task. Not interpreted by the scheduler; useful for experiment tracking metadata (e.g. `metadata: {config: "v3", seed: 42}`). |
+| `metadata` | `{}` | Arbitrary key-value map stored with the task. Not interpreted by the scheduler; useful for experiment tracking metadata (e.g. `metadata: {config: "v3", seed: 42}`). The web UI drawer lists it; a value that is an http(s) URL on a trusted host (loopback, the UI's own host, or config `link_hosts`) becomes a link, so a task can point at its own dashboard, e.g. `metadata: {dashboard: "http://127.0.0.1:6006/"}`. Other URLs stay plain text. |
+| `data` | unset | Free-form mapping stored as JSON with the task (must be a mapping). Not interpreted by the scheduler. |
 | `tags` | `[]` | Free-form string labels for filtering: `tags: ["gpu", "overnight"]`. Filter with `tq list --tag gpu --tag overnight` (AND logic). |
 | `enabled` | `true` | When `false`, task status becomes `disabled` (for non-terminal rows) until re-enabled. **`enabled: true` does not re-run a terminal task** (`completed` / `failed` / …) — use `tq retry` (or `tq reverify`). `tq list --json` exposes DB `enabled` after the last sync/patch. |
 | `priority` | `50` | Higher number = sooner. Live change: `tq priority project/id N`. |
@@ -90,6 +91,7 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 | `max_attempts` | `0` | Max failed runs before the scheduler stops admitting; `0` = unlimited. Once exhausted, the task is marked **`failed`** with `block_reason` / message like `max_attempts=N reached` (F-030). **`tq retry` alone will not unstick it** while the failed-run counter still meets the ceiling — raise or clear the budget first: `tq patch <project/task_id> max_attempts=0` (or a higher number), then `tq retry`. Surfaced via `tq diagnose` / MCP `attention_list`. |
 | `hung_task_k` | unset | Per-task override for the global `hung_task_k` config. Set to a larger value (e.g. `60`) for tasks with long silent phases (LLM inference, single-key translation). `0` disables hung detection for this task. When unset, the global config value (default 5) is used. |
 | `overridable_args` | `[]` | List of flag names (e.g. `[--locales, --dry-run]`) that callers may override for a single run via `tq retry project/task --set --locales=pl`. Overrides apply to that run only and never mutate the YAML. Any flag not on this list is refused with a clear error. |
+| `teardown` | unset | Post-exit shell hook `{command, args, best_effort, timeout_sec}` the master runs asynchronously after finalize (e.g. flush the OS page cache) — see below. |
 
 ### 0.5 Dispatch & remote
 
@@ -97,6 +99,7 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 |-------|---------|-------|
 | `dispatch` | `local` | `local` \| `remote` \| `any` — see §4. |
 | `requires` | `{}` | Worker constraints: `os`, `arch`, `min_ram_gib`, … — see §4. |
+| `min_trust` | unset | Minimum worker trust tier: `trusted` > `lab` > `spot` > `untrusted`. A worker whose `trust` ranks lower never claims the task (filter `trust`); unset accepts any worker. Workers default to `trusted`. |
 | `bundle` / `bundle_hash` | unset | Pin a worker artifact: `bundle: { hash: "<sha256>" }` or top-level `bundle_hash`. Built with `tq bundle <project>`. Remote workers **do not unpack onto `project.root`** — they copy into a per-attempt workspace under `{home}/runs/<run_id>/work`. |
 | `code.provider` | auto | Remote code packaging (P5 / R-009). `git_patch` (default when the project is a git repo): master captures `HEAD` + a content-addressed overlay of dirty/untracked files; worker materializes `{home}/cache/code/<package_hash>/` then a writable per-attempt copy. `bundle` keeps the existing tarball provider. `project_root` runs from the worker checkout (legacy). Explicit `code: {provider: …}` wins. |
 | `transfer` | `[]` | File-transfer specs for remote dispatch. Each entry: `{src: "relative/path", dst: "relative/path", direction: "push\|pull"}`. `push` copies a file from the master to the worker **before** the run starts (into the attempt `work_root`); failure aborts the claim. `pull` copies from the worker back to the master after the run — prefers files under `work_root` (git_patch/bundle), then `project.root`. Paths are relative to those roots. Ignored for local dispatch. **F-065:** master transfer HTTP requires the active `run_id` + `finalize_token` and only serves/accepts paths declared here. |

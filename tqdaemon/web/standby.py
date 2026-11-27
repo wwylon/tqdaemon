@@ -33,6 +33,40 @@ class StandbyHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def end_headers(self) -> None:
+        self.send_header("X-TQ-Service", f"tqdaemon; pid={os.getpid()}; mode=standby")  # F-355
+        super().end_headers()
+
+    def _browser_guard(self) -> str | None:
+        """F-301: the standby has no UI, so a browser request is never legitimate. Returns a refusal reason.
+
+        Same checks as the main handler: cross-site fetches, a foreign Origin, and (with no token set) a Host that
+        is not this machine (DNS rebinding). `/api/import` replaces the whole home and `/api/promote` takes over,
+        so a web page must not be able to trigger them.
+        """
+        from .handler import host_gate_ok, origin_matches_host
+
+        if (self.headers.get("Sec-Fetch-Site") or "").lower() in ("cross-site", "same-site"):
+            # F-375: "same-site" covers another port on localhost (a page on :3000).
+            return "cross-site request rejected"
+        host_hdr = self.headers.get("Host") or ""
+        origin = self.headers.get("Origin") or ""
+        if origin and (self.command != "GET" or not origin_matches_host(origin, host_hdr)):
+            # F-375: the standby has no UI and the CLI never sends Origin, so any browser write is refused
+            # (the old check compared host names only, letting localhost:3000 promote or import).
+            return "cross-origin request rejected"
+        try:
+            c = type(self)._conn_box[0]
+            cfg = {}
+            for key in ("auth_token", "allowed_hosts"):
+                row = c.execute("SELECT value FROM config WHERE key=?", (key,)).fetchone()
+                cfg[key] = json.loads(row[0]) if row else ""
+        except (sqlite3.Error, TypeError, ValueError, IndexError):
+            cfg = {}
+        if not host_gate_ok(cfg, host_hdr):
+            return "Host not allowed (DNS-rebinding guard)"
+        return None
+
     def _check_standby_auth(self) -> bool:
         """F-053: enforce the same auth_token as the main daemon (timing-safe)."""
         from tqdaemon.auth import extract_request_token, secure_equals
@@ -61,6 +95,10 @@ class StandbyHandler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self) -> None:
+        refusal = self._browser_guard()
+        if refusal:
+            self._send_json(403, {"error": refusal})
+            return
         if not self._check_standby_auth():
             self._send_json(401, {"error": "Unauthorized"})
             return
@@ -88,6 +126,10 @@ class StandbyHandler(BaseHTTPRequestHandler):
             )
 
     def do_POST(self) -> None:
+        refusal = self._browser_guard()
+        if refusal:
+            self._send_json(403, {"error": refusal})
+            return
         if not self._check_standby_auth():
             self._send_json(401, {"error": "Unauthorized"})
             return

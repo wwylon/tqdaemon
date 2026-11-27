@@ -23,6 +23,7 @@ Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`h
 | `task` | `task.stopped` | warn | tqdaemon stopped or interrupted a run (RAM/VRAM limit, evicted, cap …) |
 | `task` | `task.frozen` | warn | A run produced no output/CPU for too long |
 | `task` | `task.blocked_long` | info | A queued task has been blocked for over 6 hours (checked every 10 minutes) |
+| `task` | `task.hung` | warn | A remote run made no progress for `hung_task_k` ticks and is not idempotent (once per run) |
 | `task` | `task.started` | info | A run started (stored; not in the default mask) |
 | `advice` | `hint.ram_outlier` | warn | The scheduler ignored one wild RAM peak when hinting the next run |
 | `advice` | `hint.ram_declared_off` | warn | Declared `ram_gib` is far from the typical peak (3+ runs) |
@@ -40,6 +41,7 @@ Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`h
 | `platform` | `platform.contract_change` | action | Sent by the operator with `tq messages broadcast` |
 | `platform` | `platform.drain` | info | `tq drain on` (broadcast to all projects; not in the default mask) |
 | `platform` | `platform.shutdown` | info | `tq stop-daemon` / `tq restart` (broadcast; not in the default mask) |
+| `platform` | `platform.port_conflict` | action | Another program holds the tq daemon's port; API calls may fail or hit the wrong server (sent to all projects, once per conflict) |
 | `platform` | `platform.test` | info | Sent by `tq messages test` |
 | `run` | `run.anomaly` | warn | A finished run was far above the task's own history |
 | `run` | `run.progress_stalled` | warn | A running task's % has not moved for 3x its usual interval |
@@ -116,12 +118,14 @@ The operator's `messaging.yaml` and the `projects.yaml` entry are trusted.
 
 ## Delivery
 
-Every message is stored in the `messages` table (kept to the last 5000) and then pushed to the channels whose mask matches.
+Every message is stored in the `messages` table (hourly cleanup keeps each project's newest 500, plus every unacknowledged `action` message) and then pushed to the channels whose mask matches.
 
-- **Dedupe:** the same `dedupe_key` inside `limits.dedupe_window` (default 24 h) increments `count` instead of sending again. Task events use the run id, so each run reports once; YAML warnings use the file and text.
+- **Dedupe:** the same `dedupe_key` inside `limits.dedupe_window` (default 24 h; 7 days for advice kinds) increments `count` instead of sending again. Task events use the run id, so each run reports once; YAML warnings use the file and text.
 - **Rate limit:** more than `limits.per_kind_per_day` (default 20) messages of one kind per project per day are stored but not pushed (`rate-limited` in the delivery record).
 - **Failures:** a failing channel never affects the scheduler or the other channels; webhook failures retry and then land in the dead-letter list (`notify_dead`).
-- **Acknowledge:** `tq messages ack <id>`, MCP `ack_message`, `POST /api/messages/<id>/ack`. Acknowledged messages are not returned by `drain_messages`.
+- **Acknowledge:** `tq messages ack <id>` (or `ack --all [--project P]`), MCP `ack_message`, `POST /api/messages/<id>/ack`, `POST /api/messages/ack-all[?project=P]`. Acknowledged messages are not returned by `drain_messages`.
+
+**Closing a mailbox message acknowledges it.** Every 10 minutes the daemon checks open messages it wrote to a `dir` channel: when every file it wrote is gone from the mailbox (the project moved it to `inbox/_done/<project>/` or deleted it), the message is acknowledged. A file still in the mailbox keeps the message open.
 
 ## Commands
 
@@ -130,11 +134,11 @@ Every message is stored in the `messages` table (kept to the last 5000) and then
 | `tq messages check <project>` | Effective channels, who defined them, the mask, whether a mailbox exists, warnings |
 | `tq messages test <project> [--channel C]` | Send a `platform.test` message (to one channel regardless of its mask) and print the delivery results |
 | `tq messages list [--project P] [--channel C] [--all]` | Recent messages |
-| `tq messages ack <id>` | Acknowledge |
+| `tq messages ack <id>` / `ack --all [--project P]` | Acknowledge one message, or every open one (of a project) |
 | `tq messages subscribe <project> <channel> [mask ...] [--min-severity S]` | Set a project's subscription in `messaging.yaml` (no mask = unsubscribe) |
 | `tq messages broadcast <kind> --title T [--summary S] [--body B] [--project P ...]` | Operator news to all (or the named) projects, e.g. `platform.deprecation` |
 
-Web: the **Messages** tab lists messages (acknowledge) and has a **Subscriptions** panel per selected project (admin); `GET /api/messages.atom?project=P` is an Atom feed. HTTP: `GET /api/messages`, `GET /api/messages/config`, `POST /api/messages/<id>/ack`, `POST /api/message-subscriptions` (admin). MCP: `drain_messages`, `ack_message` (see [mcp.md](mcp.md)).
+Web: the **Messages** tab lists messages (acknowledge) and has a **Subscriptions** panel per selected project (admin); `GET /api/messages.atom?project=P` is an Atom feed; a feed reader cannot send a header, so give it a token with scope `feed` (it can read only this feed; optionally limited to a project) and the URL `.../api/messages.atom?project=P&tq_token=<token>` (add `expires_in_days` when you create it). HTTP: `GET /api/messages`, `GET /api/messages/config`, `POST /api/messages/<id>/ack`, `POST /api/message-subscriptions` (admin). MCP: `drain_messages`, `ack_message` (see [mcp.md](mcp.md)).
 
 ## Troubleshooting
 

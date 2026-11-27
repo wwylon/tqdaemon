@@ -1,0 +1,124 @@
+"""Registry of process-level caches (Wave 6 / F-audit4).
+
+Many modules keep a module-level dict as a cache or de-duplication memory (parsed YAML, resolved paths, probe results,
+status snapshots ...). Left alone they leak between tests (order-dependent failures) and nobody can see how big they
+are. This table names them all: ``clear_all()`` resets them (tests, tools), ``sizes()`` reports entry counts.
+
+Only modules that are already imported are touched, so listing a heavy module here costs nothing.
+``tests/test_caches_registry.py`` fails when a new module-level ``*cache*`` dict is added without being listed.
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import Any
+
+# (module, attribute). Containers are cleared in place; see _SCALARS for plain values.
+CACHES: tuple[tuple[str, str], ...] = (
+    ("tqdaemon.yaml_sync", "_yaml_mtime_cache"),
+    ("tqdaemon.yaml_sync", "_FAILED_YAML"),
+    ("tqdaemon.yaml_sync", "_SYNC_ERRORS_SEEN"),
+    ("tqdaemon.yaml_sync", "_RESOLVE_CACHE"),
+    ("tqdaemon.messages", "_YAML_CACHE"),
+    ("tqdaemon.queries", "_BROKEN_CACHE"),
+    ("tqdaemon.scheduler", "_ollama_ps_cache"),
+    ("tqdaemon.scheduler", "_svc_probe_cache"),
+    ("tqdaemon.operator_features", "_CRON_FIRE_CACHE"),
+    ("tqdaemon.timeline_forecast", "_cache"),
+    ("tqdaemon.migrations", "_seed_config_cache"),
+    ("tqdaemon.docs_loader", "_MANIFEST_CACHE"),
+    ("tqdaemon.worker_api", "_QUEUED_SVC_CACHE"),
+    ("tqdaemon.worker_api", "_CONFIG_CACHE"),
+    ("tqdaemon.worker_api", "_OCC_CACHE"),
+    ("tqdaemon.notify", "_toast_recent_cache"),
+    ("tqdaemon.web.sse", "_status_snap_by_db"),
+    ("tqdaemon.web.routes_read", "_LOCK_CONTENTION_CACHE"),
+    ("tqdaemon.web.routes_read", "_dash_cache"),
+    ("tqdaemon.web.routes_read", "_workers_cache_by_db"),
+    ("tqdaemon.web.responses", "_projects_cache_by_db"),
+    # Wave E: stores the old name-based test did not find.
+    ("tqdaemon.jobs", "_jobs"),
+    ("tqdaemon.ollama_unload", "_last_unload"),
+    ("tqdaemon.placement", "_remote_reservation_by_db"),
+    ("tqdaemon.resources", "_shared_probe"),
+    ("tqdaemon.scheduler", "_estimate_cross_tick"),
+    ("tqdaemon.sse_ticket", "_tickets"),
+    ("tqdaemon.web.routes_worker", "_LOG_SEQ"),
+    ("tqdaemon.web.handler", "_GZIP_CACHE"),
+    ("tqdaemon.worker", "_gpu_free_cache"),
+)
+
+# Caches that need more than .clear(): (module, function to call).
+CLEAR_FUNCS: tuple[tuple[str, str], ...] = (("tqdaemon.web.change_tracker", "clear_trackers"),)
+
+# Caches kept as plain values: (module, attribute, value after a reset).
+_SCALARS: tuple[tuple[str, str, Any], ...] = (
+    ("tqdaemon.message_signals", "_last_run", 0.0),
+    ("tqdaemon.web.responses", "_projects_cache_ts", 0.0),
+)
+
+# Module-level names that look like caches but are intentionally not reset (documented here, checked by the test).
+NOT_RESET: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("tqdaemon.rows", "_admit_cols_cache"),  # schema-derived column list: constant for a process
+        ("tqdaemon.resources", "_SYS_CACHE"),  # host measurements: a tuple, replaced wholesale
+        ("tqdaemon.web.api_docs", "_api_docs_html_cache"),  # rendered once from static route tables
+        ("tqdaemon.web.hardware", "_hw_cache"),
+        ("tqdaemon.web.hardware", "_win_counter_cache"),
+        ("tqdaemon.web.responses", "_projects_cache"),
+        ("tqdaemon.web.responses", "_wheel_sha_cache"),
+        ("tqdaemon.web.routes_read", "_SW_VERSION_CACHE"),
+        # in-flight coordination (leader/waiter events, per-db locks): reset mid-flight would strand waiters
+        ("tqdaemon.resources", "_SYS_INFLIGHT"),
+        ("tqdaemon.scheduler", "_ollama_ps_inflight"),
+        ("tqdaemon.scheduler", "_svc_inflight"),
+        ("tqdaemon.web.routes_read", "_dash_inflight"),
+        ("tqdaemon.web.sse", "_status_compute_locks"),
+        ("tqdaemon.web.api_docs", "_API_REGISTRY"),  # static route table, built at import
+        ("tqdaemon.web.change_tracker", "_TRACKERS"),  # reset via CLEAR_FUNCS (closes connections)
+    }
+)
+
+
+def _module_attr(module: str, attr: str) -> tuple[Any, bool]:
+    mod = sys.modules.get(module)
+    if mod is None or not hasattr(mod, attr):
+        return None, False
+    return getattr(mod, attr), True
+
+
+def clear_all() -> int:
+    """Reset every registered cache that exists in an already-imported module. Returns how many were reset."""
+    n = 0
+    for module, attr in CACHES:
+        obj, found = _module_attr(module, attr)
+        if found and hasattr(obj, "clear"):
+            obj.clear()
+            n += 1
+    for module, attr, value in _SCALARS:
+        mod = sys.modules.get(module)
+        if mod is not None and hasattr(mod, attr):
+            setattr(mod, attr, value)
+            n += 1
+    for module, fn in CLEAR_FUNCS:
+        mod = sys.modules.get(module)
+        if mod is not None and hasattr(mod, fn):
+            getattr(mod, fn)()
+            n += 1
+    db = sys.modules.get("tqdaemon.db")
+    if db is not None and hasattr(db, "clear_config_cache"):
+        db.clear_config_cache()
+    return n
+
+
+def sizes() -> dict[str, int]:
+    """Entry count of every registered container cache (for diagnostics)."""
+    out: dict[str, int] = {}
+    for module, attr in CACHES:
+        obj, found = _module_attr(module, attr)
+        if found:
+            try:
+                out[f"{module.removeprefix('tqdaemon.')}.{attr}"] = len(obj)
+            except TypeError:
+                continue
+    return out

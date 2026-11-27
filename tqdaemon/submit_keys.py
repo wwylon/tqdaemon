@@ -74,18 +74,29 @@ def claim(
     if row[1] is None:
         if now - float(row[3]) < PENDING_STALE_SEC:
             raise SubmitKeyConflict("a submission with this client_key is still in progress; retry shortly")
-        conn.execute("UPDATE submit_keys SET created_at = ? WHERE project = ? AND client_key = ?", (now, project, key))
+        # F-322: compare-and-swap on the old timestamp, so two retries that both see the stale reservation cannot
+        # both take it (the unconditional UPDATE let both submit).
+        cur = conn.execute(
+            "UPDATE submit_keys SET created_at = ? WHERE project = ? AND client_key = ? "
+            "AND created_at = ? AND task_ids IS NULL",
+            (now, project, key, row[3]),
+        )
         conn.commit()
+        if not (cur.rowcount or 0):
+            raise SubmitKeyConflict("a submission with this client_key is still in progress; retry shortly")
         return None
     return {"task_ids": json.loads(row[1]), "path": row[2]}
 
 
-def complete(conn: sqlite3.Connection, project: str, key: str, task_ids: list[str], path: str) -> None:
+def complete(
+    conn: sqlite3.Connection, project: str, key: str, task_ids: list[str], path: str, *, commit: bool = True
+) -> None:
     conn.execute(
         "UPDATE submit_keys SET task_ids = ?, path = ? WHERE project = ? AND client_key = ?",
         (json.dumps(list(task_ids)), path, project, key),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def release(conn: sqlite3.Connection, project: str, key: str) -> None:

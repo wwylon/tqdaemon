@@ -257,9 +257,14 @@ def _parse_command(raw: dict, path: Path, project: Project) -> Path:
     # A2: Validate command uses forward slashes (only for relative/bare paths, not absolute)
     if raw_cmd and "\\" in raw_cmd and not Path(raw_cmd).is_absolute():
         raise ValueError(f"{path.name}: 'command' must use forward slashes (/), not backslashes: {raw_cmd!r}")
-    # A2: Warn about Windows absolute paths in args
+    # A2: Warn about Windows absolute paths that point *inside* the project (a relative path would do).
+    # Paths outside the project root (shared tools, other repos) cannot be relative: no warning for those.
+    _root = str(project.root).replace("\\", "/").rstrip("/").lower()
     for _i, _arg in enumerate(raw.get("args") or []):
         if len(str(_arg)) > 2 and str(_arg)[1] == ":" and str(_arg)[0].isalpha():
+            _norm = str(_arg).replace("\\", "/").lower()
+            if not (_norm == _root or _norm.startswith(_root + "/")):
+                continue
             warnings.warn(
                 f"{path.name}: arg[{_i}] looks like a Windows absolute path: {_arg!r}. "
                 "Use project-relative paths for cross-platform compatibility.",
@@ -543,7 +548,7 @@ def _load_yaml_docs(text: str) -> list:
     import yaml
 
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-    return list(yaml.load_all(text, Loader=loader))  # noqa: S506 - SafeLoader variant
+    return list(yaml.load_all(text, Loader=loader))
 
 
 def parse_task_yaml_many(

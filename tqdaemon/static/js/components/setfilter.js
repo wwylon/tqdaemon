@@ -1,9 +1,15 @@
 // @ts-check
 // Project-set tree filter (multilevel slash paths) — distinct from task YAML group:.
-// Uses app.js globals at call time (tqAct, i18n, refresh, openConfirm, showToast, _syncUrl, ...).
+// Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { escHtml } from '../util/format.js';
 import { _postJson } from './cfgmodal.js';
+import { _populateProjectChips, _populateProjectSelect } from './filterbars.js';
+import { openConfirm, showToast } from './modals.js';
+import { act as tqAct } from '../core/actions.js';
+import { refresh } from '../core/refresh.js';
+import { _syncProjSelect, _syncUrl } from '../core/url.js';
+import { _resetQueueSearchForFilter } from '../views/queue.js';
 
 const UNSET = '__unset__';
 
@@ -36,10 +42,10 @@ function _treeNodeHtml(node, depth) {
   const kids = node.children || [];
   const expanded = !S._setCollapsed || !S._setCollapsed[path];
   const toggle = kids.length
-    ? `<button type="button" class="cfg-btn" style="padding:0 4px;font-size:10px" data-click="${tqAct([['tqToggleSetNode', path]])}">${expanded ? '▾' : '▸'}</button>`
-    : `<span style="display:inline-block;width:14px"></span>`;
+    ? `<button type="button" class="cfg-btn" data-style="padding:0 4px;font-size:10px" data-click="${tqAct([['tqToggleSetNode', path]])}">${expanded ? '▾' : '▸'}</button>`
+    : `<span data-style="display:inline-block;width:14px"></span>`;
   const pad = depth * 12;
-  let html = `<span style="display:inline-flex;align-items:center;gap:2px;margin-left:${pad}px">`
+  let html = `<span data-style="display:inline-flex;align-items:center;gap:2px;margin-left:${pad}px">`
     + toggle
     + `<button class="filter-chip${active ? ' active' : ''}" data-set="${escHtml(path)}" data-click="${tqAct([['setProjectSet', path]])}"${_capTitle(path)}>${escHtml(node.name || path)} (${node.subtree_count || 0})${_capBadge(path)}</button>`
     + `</span>`;
@@ -113,7 +119,7 @@ export function _populateSetBar() {
   bar.style.display = '';
   _updateSetBulkBar();
   // Header picker lists the same tree.
-  if (S.projects && S.projects.length && typeof _populateProjectSelect === 'function') _populateProjectSelect(S.projects);
+  if (S.projects && S.projects.length) _populateProjectSelect(S.projects);
 }
 
 export function tqToggleSetNode(path) {
@@ -135,15 +141,15 @@ export function setProjectSet(path) {
     S.selectedProject = cur.length === 1 ? cur[0] : 'all';
     S.queueProjectFilter = S.selectedProject;
     try { localStorage.setItem('tq_project', S.selectedProject); } catch (e) {}
-    if (typeof _syncProjSelect === 'function') _syncProjSelect();
+    _syncProjSelect();
   }
-  if (typeof _resetQueueSearchForFilter === 'function') _resetQueueSearchForFilter();
-  if (S.projects && S.projects.length && typeof _populateProjectChips === 'function') {
+  _resetQueueSearchForFilter();
+  if (S.projects && S.projects.length) {
     _populateProjectChips(S.projects);
   }
   _populateSetBar();
-  if (typeof refresh === 'function') refresh();
-  if (!S.applyingUrl && typeof _syncUrl === 'function') _syncUrl({ replace: false });
+  refresh();
+  if (!S.applyingUrl) _syncUrl({ replace: false });
 }
 
 function _bulkTargetProjects() {
@@ -176,7 +182,7 @@ export function _updateSetBulkBar() {
     + `<button type="button" class="cfg-btn" data-click="${tqAct([['tqSetBulk', 'unfreeze']])}">${i18n.t('setfilter.unfreeze')}</button>`
     + `<button type="button" class="cfg-btn" data-click="${tqAct([['tqSetBulk', 'pause']])}">${i18n.t('setfilter.pause')}</button>`
     + `<button type="button" class="cfg-btn" data-click="${tqAct([['tqSetBulk', 'resume']])}">${i18n.t('setfilter.resume')}</button>`
-    + `<button type="button" class="cfg-btn" style="color:var(--fail)" data-click="${tqAct([['tqSetBulk', 'stop-all']])}">${i18n.t('setfilter.stopAll')}</button>`;
+    + `<button type="button" class="cfg-btn" data-style="color:var(--fail)" data-click="${tqAct([['tqSetBulk', 'stop-all']])}">${i18n.t('setfilter.stopAll')}</button>`;
 }
 
 const _BULK_LABEL = { 'stop-all': 'setfilter.stopAll' };
@@ -194,7 +200,7 @@ export function tqSetBulk(action) {
         ? await _postJson('/api/projects/bulk', { projects: targets, action })
         : await _postJson(`/api/project-set/${action}`, { set: S.setFilter });
       showToast(i18n.t('setfilter.bulkDone', { action: label, n: (data.projects || targets).length }), 'ok');
-      if (typeof refresh === 'function') refresh();
+      refresh();
     } catch (e) {
       showToast(String(e && e.message || e), 'err');
     }
@@ -209,9 +215,9 @@ export function _renderCfgProjectSets() {
   const map = (S.status && S.status.project_set_map) || S.projectSetMap || {};
   const flat = (S.projectSets && S.projectSets.flat) || {};
   const paths = Object.keys(flat).sort();
-  let html = '<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr>'
-    + '<th style="padding:4px 6px;text-align:left">' + i18n.t('setfilter.project') + '</th>'
-    + '<th style="padding:4px 6px;text-align:left">' + i18n.t('setfilter.setPath') + '</th>'
+  let html = '<table data-style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr>'
+    + '<th data-style="padding:4px 6px;text-align:left">' + i18n.t('setfilter.project') + '</th>'
+    + '<th data-style="padding:4px 6px;text-align:left">' + i18n.t('setfilter.setPath') + '</th>'
     + '</tr></thead><tbody>';
   for (const proj of projects) {
     const cur = map[proj] || '';
@@ -220,19 +226,19 @@ export function _renderCfgProjectSets() {
     if (cur && !paths.includes(cur)) {
       opts.push(`<option value="${escHtml(cur)}" selected>${escHtml(cur)}</option>`);
     }
-    html += `<tr><td style="padding:4px 6px;font-weight:500">${escHtml(proj)}</td>`
-      + `<td style="padding:4px 6px"><select data-proj-set="${escHtml(proj)}" style="min-width:160px;background:var(--bg3);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:2px 6px">`
+    html += `<tr><td data-style="padding:4px 6px;font-weight:500">${escHtml(proj)}</td>`
+      + `<td data-style="padding:4px 6px"><select data-proj-set="${escHtml(proj)}" data-style="min-width:160px;background:var(--bg3);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:2px 6px">`
       + opts.join('')
       + `</select>`
-      + ` <input type="text" placeholder="${i18n.t('setfilter.typePath')}" data-proj-set-custom="${escHtml(proj)}" style="width:120px;background:var(--bg3);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:2px 6px">`
+      + ` <input type="text" placeholder="${i18n.t('setfilter.typePath')}" data-proj-set-custom="${escHtml(proj)}" data-style="width:120px;background:var(--bg3);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:2px 6px">`
       + ` <button type="button" class="cfg-btn" data-click="${tqAct([['tqAssignProjectSet', proj]])}">${i18n.t('setfilter.apply')}</button>`
       + `</td></tr>`;
   }
   html += '</tbody></table>';
-  html += '<div style="margin-top:10px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">'
+  html += '<div data-style="margin-top:10px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">'
     + `<span class="filter-label">${escHtml(i18n.t('setfilter.renameSet'))}</span>`
-    + `<input id="cfg-set-rename-from" type="text" class="cfg-input" style="width:120px" placeholder="${escHtml(i18n.t('setfilter.from'))}">`
-    + `<input id="cfg-set-rename-to" type="text" class="cfg-input" style="width:120px" placeholder="${escHtml(i18n.t('setfilter.to'))}">`
+    + `<input id="cfg-set-rename-from" type="text" class="cfg-input" data-style="width:120px" placeholder="${escHtml(i18n.t('setfilter.from'))}">`
+    + `<input id="cfg-set-rename-to" type="text" class="cfg-input" data-style="width:120px" placeholder="${escHtml(i18n.t('setfilter.to'))}">`
     + `<button type="button" class="cfg-btn" data-click="${tqAct([['tqRenameProjectSet']])}">${i18n.t('setfilter.rename')}</button>`
     + '</div>';
   html += _cfgNodesHtml(flat, paths);
@@ -252,7 +258,7 @@ function _cfgNodesHtml(flat, paths) {
     const rm = (node.subtree_count || 0) === 0
       ? ` <button type="button" class="cfg-btn" data-click="${tqAct([['tqRemoveSetNode', p]])}">${escHtml(i18n.t('setfilter.removeNode'))}</button>`
       : '';
-    html += `<li style="--depth:${depth}"><b>${escHtml(p.split('/').pop())}</b> <span class="set-node-path">${escHtml(p)}</span>`
+    html += `<li data-style="--depth:${depth}"><b>${escHtml(p.split('/').pop())}</b> <span class="set-node-path">${escHtml(p)}</span>`
       + ` (${node.subtree_count || 0})${usage}${rm}</li>`;
   }
   html += '</ul><div class="set-node-add">'
@@ -265,7 +271,7 @@ function _cfgNodesHtml(flat, paths) {
 async function _postSetNode(action, path) {
   try {
     await _postJson('/api/project-sets/node', { action, path });
-    if (typeof refresh === 'function') await refresh();
+    await refresh();
     _renderCfgProjectSets();
     _populateSetBar();
     return true;
@@ -293,7 +299,7 @@ export async function tqAssignProjectSet(proj) {
   try {
     await _postJson(`/api/project/${encodeURIComponent(proj)}/set`, { set: path ? path : null });
     showToast(`${proj} → ${path || i18n.t('setfilter.unset')}`, 'ok');
-    if (typeof refresh === 'function') await refresh();
+    await refresh();
     _renderCfgProjectSets();
     _populateSetBar();
   } catch (e) {
@@ -313,7 +319,7 @@ export async function tqRenameProjectSet() {
   try {
     const data = await _postJson('/api/project-sets/rename', { from, to });
     showToast(i18n.t('setfilter.renamed', {from, to, n: (data.projects || []).length}), 'ok');
-    if (typeof refresh === 'function') await refresh();
+    await refresh();
     _renderCfgProjectSets();
     _populateSetBar();
   } catch (e) {
