@@ -166,6 +166,12 @@ See [scheduler.md](scheduler.md).
 
 ---
 
+## Windows task spawn (site hooks)
+
+On Windows the master runner and worker slot prepend `_win_sitecustomize` on the task `PYTHONPATH` so nested `subprocess.Popen` calls get `CREATE_NO_WINDOW` (no console flash). The hook strips itself from `PYTHONPATH` after import so grandchild interpreters do not re-import or bundle it. YAML `site_hooks: false` (→ `TQ_SITE_HOOKS=0`) skips the inject entirely — needed for PyInstaller and similar path introspectors. Field reference: [task_standards.md](task_standards.md) §0.1.
+
+---
+
 ## Known limitations
 
 - Master migration / `leader_epoch` (I3) not fully closed — `tq master-migrate` exists; worker `master_url` redirect still later.

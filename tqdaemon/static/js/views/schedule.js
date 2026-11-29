@@ -4,7 +4,7 @@ import { S } from '../core/state.js';
 import { escHtml, fmt } from '../util/format.js';
 import { fetchJson, latest } from '../core/api.js';
 import { projStyle } from '../util/projcolor.js';
-import { _postJson, toastResult } from '../components/cfgmodal.js';
+import { toastResult } from '../components/cfgmodal.js';
 import { openYamlModal } from '../components/modals.js';
 import { postWithOwnership } from '../components/taskactions.js';
 import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
@@ -60,17 +60,16 @@ export function tqNewSchedule() {
 }
 
 export function tqSchedRun(project, taskId) {
-  const post = postWithOwnership;
-  return toastResult(post('/api/retry/' + encodeURIComponent(project) + '/' + encodeURIComponent(taskId)),
+  return toastResult(postWithOwnership('/api/retry/' + encodeURIComponent(project) + '/' + encodeURIComponent(taskId)),
     i18n.t('toast.retried'), loadSchedules);
 }
 
 export function tqSchedResume(project, taskId) {
-  return toastResult(_postJson('/api/enable/' + encodeURIComponent(project) + '/' + encodeURIComponent(taskId) + '?enabled=1'),
+  return toastResult(postWithOwnership('/api/enable/' + encodeURIComponent(project) + '/' + encodeURIComponent(taskId) + '?enabled=1'),
     i18n.t('sched.resumed'), loadSchedules);
 }
 
 export function tqSchedPause(project, taskId) {
-  return toastResult(_postJson('/api/enable/' + encodeURIComponent(project) + '/' + encodeURIComponent(taskId) + '?enabled=0'),
+  return toastResult(postWithOwnership('/api/enable/' + encodeURIComponent(project) + '/' + encodeURIComponent(taskId) + '?enabled=0'),
     i18n.t('sched.paused'), loadSchedules);
 }

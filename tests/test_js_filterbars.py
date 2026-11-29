@@ -44,6 +44,34 @@ r.noWorkers = !$('worker-select').innerHTML.includes('w1');
     assert out["workers"] == [True, True, True] and out["noWorkers"] is True
 
 
+def test_project_select_nests_projects_under_sets_like_config_tree():
+    out = run_js(
+        _js("""
+$('project-select');
+g._syncProjSelect = () => {};
+S.projectSets = {
+  flat: {
+    games: { direct_projects: [], subtree_projects: ['cardgame'], subtree_count: 1 },
+    'games/card': { direct_projects: ['cardgame'], subtree_projects: ['cardgame'], subtree_count: 1 },
+  },
+  unset: { path: '__unset__', projects: ['solo'], subtree_count: 1 },
+};
+S.projectSetMap = { cardgame: 'games/card' };
+g._populateProjectSelect(['cardgame', 'solo', 'a<b']);
+const html = $('project-select').innerHTML;
+r.hasSets = html.includes('filter.setsGroup') && html.includes('value="set:games"') && html.includes('value="set:games/card"');
+r.nested = html.includes('value="cardgame"') && html.indexOf('set:games/card') < html.indexOf('value="cardgame"');
+r.noFlatDup = (html.match(/value="cardgame"/g) || []).length === 1;
+r.unset = html.includes('limits.noSet') && html.includes('value="set:__unset__"') && html.includes('value="solo"') && html.includes('a&lt;b');
+S.projectSets = null; S.projectSetMap = {};
+g._populateProjectSelect(['solo']);
+r.flatFallback = $('project-select').innerHTML.includes('filter.projectsGroup') && $('project-select').innerHTML.includes('value="solo"');
+""")
+    )
+    assert out["hasSets"] is True and out["nested"] is True and out["noFlatDup"] is True
+    assert out["unset"] is True and out["flatFallback"] is True
+
+
 def test_project_and_worker_change_handlers_dispatch():
     out = run_js(
         _js("""
@@ -64,20 +92,24 @@ r.calls = calls; r.worker = S.globalWorkerFilter;
 def test_project_chips_filter_by_tag_mark_active_and_frozen():
     out = run_js(
         _js("""
-$('queue-proj-bar'); $('history-proj-bar');
+$('queue-proj-bar'); $('history-proj-bar'); $('groups-proj-bar');
 S.selectedProject = 'b'; S.queueActiveOnly = false; S.cfg = { project_frozen_b: true };
 S.tagFilter = 'gpu'; S.allTagProjects = { gpu: ['b'] };
 g._populateProjectChips(['a', 'b']);
-const q = $('queue-proj-bar').innerHTML, h = $('history-proj-bar').innerHTML;
+const q = $('queue-proj-bar').innerHTML, h = $('history-proj-bar').innerHTML, gr = $('groups-proj-bar').innerHTML;
 r.queue = [q.includes('data-project="a"'), q.includes('chip-frozen'), q.includes('❄ b'), q.includes('filter-chip active chip-frozen" data-project="b"')];
 r.history = [h.includes('data-project="a"'), h.includes('chip-frozen'), h.includes('data-project="b"')];
+r.groups = [gr.includes('data-project="a"'), gr.includes('chip-frozen'), gr.includes('data-project="b"'), gr.includes('data-groups-view="active"')];
 S.tagFilter = null; S.queueActiveOnly = true; g._populateProjectChips(['a', 'b']);
 r.activeOnly = [$('queue-proj-bar').innerHTML.includes('active" data-queue-view="active"'), $('queue-proj-bar').innerHTML.includes('data-project="a"')];
+r.groupsActive = $('groups-proj-bar').innerHTML.includes('active" data-groups-view="active"');
 """)
     )
     assert out["queue"] == [False, True, True, True]
     assert out["history"] == [True, False, True]
+    assert out["groups"] == [True, False, True, True]
     assert out["activeOnly"] == [True, True]
+    assert out["groupsActive"] is True
 
 
 def test_tag_chips_toggle_and_filter_persist():

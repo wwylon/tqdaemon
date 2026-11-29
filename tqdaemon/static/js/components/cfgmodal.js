@@ -410,7 +410,12 @@ export function toastResult(request, okMsg, after) {
   const toast = (m, k) => showToast(m, k);
   return Promise.resolve(request)
     .then(data => { if (okMsg) toast(okMsg, 'ok'); if (after) after(data); return data; })
-    .catch(err => { toast(String((err && err.message) || err), 'err'); return false; });
+    .catch(err => {
+      // Declining the ownership Override confirm is not a failure.
+      if (err && err.name === 'OwnershipCancelled') return false;
+      toast(String((err && err.message) || err), 'err');
+      return false;
+    });
 }
 
 /** Apply every staged change, in dependency order. Stops at the first error and keeps the dialog open. */

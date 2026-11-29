@@ -606,10 +606,10 @@ class WorkerSlot:
                 pass
             from tqdaemon.win_console import (
                 apply_hide_console_popen_kwargs,
-                inject_python_hide_console,
+                maybe_inject_python_hide_console,
             )
 
-            env = inject_python_hide_console(env)
+            env = maybe_inject_python_hide_console(env)
             try:
                 popen_kwargs = {
                     "args": argv,

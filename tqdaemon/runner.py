@@ -455,7 +455,7 @@ class ActiveRun:
         from tqdaemon.platform_proc import spawn_with_guard
         from tqdaemon.win_console import (
             apply_hide_console_popen_kwargs,
-            inject_python_hide_console,
+            maybe_inject_python_hide_console,
         )
 
         prio = self._task_cpu_priority()
@@ -464,7 +464,7 @@ class ActiveRun:
             "args": argv,
             "cwd": str(self.cwd),
             "stdin": subprocess.DEVNULL,
-            "env": inject_python_hide_console(env),
+            "env": maybe_inject_python_hide_console(env),
         }
         if self.adoptable:
             # adopt_on_restart: the wrapper writes the log and the exit code, and nothing kills the

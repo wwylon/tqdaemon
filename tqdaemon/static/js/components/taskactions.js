@@ -464,12 +464,11 @@ export async function markProcessed(btn, project, taskId) {
 export async function enableTask(project, taskId, btn) {
   if (!_btnPending(btn, '…')) return;
   try {
-    const r = await fetch(`/api/enable/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}`, {method:'POST'});
-    const data = await r.json().catch(() => ({}));
-    if (r.ok && data.ok) {
-      setTimeout(refresh, 500);
-    } else {
-      openAlert(data.error || i18n.t('alert.enableFailed'), i18n.t('modal.enableFailedTitle'));
+    await postWithOwnership(`/api/enable/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}`);
+    setTimeout(refresh, 500);
+  } catch (e) {
+    if (!(e && e.name === 'OwnershipCancelled')) {
+      openAlert(String((e && e.message) || e || i18n.t('alert.enableFailed')), i18n.t('modal.enableFailedTitle'));
     }
   } finally { _btnDone(btn); }
 }
@@ -643,7 +642,10 @@ export function tqPromptPriority(project, taskId, cur) {
   });
 }
 export function tqSetEnabled(project, taskId, on) {
-  return _postJson(`/api/enable/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}?enabled=${on ? 1 : 0}`)
+  return postWithOwnership(`/api/enable/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}?enabled=${on ? 1 : 0}`)
     .then(() => { refresh(); _dagRefreshAfterAction(); })
-    .catch(err => showToast(String(err.message || err), 'err'));
+    .catch(err => {
+      if (err && err.name === 'OwnershipCancelled') return;
+      showToast(String(err.message || err), 'err');
+    });
 }

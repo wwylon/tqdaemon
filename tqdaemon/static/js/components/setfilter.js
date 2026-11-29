@@ -9,6 +9,7 @@ import { openConfirm, showToast } from './modals.js';
 import { act as tqAct } from '../core/actions.js';
 import { refresh } from '../core/refresh.js';
 import { _syncProjSelect, _syncUrl } from '../core/url.js';
+import { loadGroups } from '../views/groups.js';
 import { _resetQueueSearchForFilter } from '../views/queue.js';
 
 const UNSET = '__unset__';
@@ -96,14 +97,18 @@ export function _gpuBudget(node) {
 }
 
 export function _populateSetBar() {
-  const bar = document.getElementById('queue-set-bar');
-  if (!bar) return;
+  const bars = ['queue-set-bar', 'groups-set-bar']
+    .map(id => document.getElementById(id))
+    .filter(Boolean);
+  if (!bars.length) return;
   const data = S.projectSets;
   const roots = (data && data.tree && data.tree.children) || [];
   const unset = (data && data.unset) || { projects: [], subtree_count: 0 };
   if (!roots.length && !(unset.subtree_count > 0)) {
-    bar.style.display = 'none';
-    bar.innerHTML = '';
+    for (const bar of bars) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+    }
     _updateSetBulkBar();
     return;
   }
@@ -115,8 +120,10 @@ export function _populateSetBar() {
   if (unset.subtree_count > 0) {
     html += `<button class="filter-chip${unsetActive ? ' active' : ''}" data-set="${UNSET}" data-click="${tqAct([['setProjectSet', UNSET]])}">${i18n.t('setfilter.unsetCount', {n: unset.subtree_count})}</button>`;
   }
-  bar.innerHTML = html;
-  bar.style.display = '';
+  for (const bar of bars) {
+    bar.innerHTML = html;
+    bar.style.display = '';
+  }
   _updateSetBulkBar();
   // Header picker lists the same tree.
   if (S.projects && S.projects.length) _populateProjectSelect(S.projects);
@@ -148,6 +155,8 @@ export function setProjectSet(path) {
     _populateProjectChips(S.projects);
   }
   _populateSetBar();
+  // Groups is not in TAB_LOADERS; reload it with the new set scope (same as setProject).
+  loadGroups();
   refresh();
   if (!S.applyingUrl) _syncUrl({ replace: false });
 }

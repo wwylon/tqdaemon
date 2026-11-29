@@ -58,6 +58,19 @@ export function _projectsFingerprint(projects) {
   return projects.length + ':' + projects.join('\0');
 }
 
+/** Membership-only fingerprint for project sets (ignores live running/queued counts). */
+export function _projectSetsMembershipKey(ps) {
+  if (!ps || typeof ps !== 'object') return '';
+  const flat = ps.flat || {};
+  const parts = Object.keys(flat).sort().map(p => {
+    const n = flat[p] || {};
+    const direct = (n.direct_projects || []).slice().sort().join(',');
+    return p + '=' + direct;
+  });
+  const unset = ((ps.unset && ps.unset.projects) || []).slice().sort().join(',');
+  return parts.join('|') + '#unset:' + unset;
+}
+
 export function _queueStructuralKey(q, tasks) {
   const parts = (tasks || []).map(t =>
     [t.project, t.task_id, t.status, t.priority, t.run_id || '', t.enabled === false ? 0 : 1,
@@ -484,10 +497,22 @@ export async function refresh() {
     _setLifecycle({ ...(s.lifecycle || {}), sse_full: sseFull }, Array.isArray(s.running) ? s.running.length : 0);
     const dotEarly = document.getElementById('live-dot');
     if (dotEarly) dotEarly.classList.add('live');
+    if (tg && tg.tags) { S.allTags = tg.tags || []; S.allTagProjects = tg.tag_projects || {}; }
+    if (pr && typeof pr === 'object') S.projectRoots = pr;
+    // Apply set membership before rebuilding the header select (projects nest under sets).
+    let setsMembershipChanged = false;
+    if (resp.project_sets && typeof resp.project_sets === 'object') {
+      setsMembershipChanged = _projectSetsMembershipKey(resp.project_sets) !== _projectSetsMembershipKey(S.projectSets);
+      S.projectSets = resp.project_sets;
+      _populateSetBar();
+    }
+    if (s.project_set_map && typeof s.project_set_map === 'object') {
+      S.projectSetMap = s.project_set_map;
+    }
+
     let projectsChanged = false;
     if (s.projects && _projectsFingerprint(s.projects) !== _projectsFingerprint(S.projects)) {
       S.projects = s.projects;
-      _populateProjectSelect(S.projects);
       projectsChanged = true;
     }
     if (Array.isArray(resp.my_projects)) {
@@ -498,18 +523,9 @@ export async function refresh() {
     } else if (!S.mineOnly) {
       S.myProjects = [];
     }
+    if ((projectsChanged || setsMembershipChanged) && S.projects) _populateProjectSelect(S.projects);
     if (projectsChanged && S.projects) _populateProjectChips(S.projects);
     else _updateProjectChipStates();
-
-    if (tg && tg.tags) { S.allTags = tg.tags || []; S.allTagProjects = tg.tag_projects || {}; }
-    if (pr && typeof pr === 'object') S.projectRoots = pr;
-    if (resp.project_sets && typeof resp.project_sets === 'object') {
-      S.projectSets = resp.project_sets;
-      _populateSetBar();
-    }
-    if (s.project_set_map && typeof s.project_set_map === 'object') {
-      S.projectSetMap = s.project_set_map;
-    }
 
     const tasks = Array.isArray(q) ? q : (q.tasks || []);
     // Only the active tab's section is bundled; keep the other sections' last state.

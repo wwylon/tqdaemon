@@ -390,6 +390,12 @@
 
 <!-- Groups -->
 <div id="groups" class="page">
+  <div class="filter-bar" id="groups-set-bar" data-style="display:none;flex-wrap:wrap;gap:4px;align-items:center"></div>
+  <div class="filter-bar" id="groups-proj-bar">
+    <span class="filter-label" data-i18n="filter.labelProject">project:</span>
+    <button class="filter-chip active" data-project="all" data-click='[["setProject","all"]]'>all</button>
+    <button class="filter-chip" data-groups-view="active" data-click='[["setQueueActive"]]' title="All projects, without blocked tasks" data-i18n="filter.active" data-i18n-title="filter.activeTitle">active</button>
+  </div>
   <div class="card">
     <div class="card-header">
       <h2 data-i18n="groups.title">Task Groups</h2>

@@ -6,6 +6,13 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-11-29
+
+### Added
+
+- YAML **`site_hooks: false`** (Windows) skips the `PYTHONPATH` sitecustomize inject that forces `CREATE_NO_WINDOW` on nested `subprocess.Popen` — needed for PyInstaller and similar bundlers. Default hook now also removes itself from `PYTHONPATH` after import so grandchild interpreters do not re-import or bundle it.
+- Marketing site at **https://tqdaemon.dev/** (`site/`): brand `tqdaemon`, full-bleed hero, Related links, `CNAME` + canonicals for the custom domain (GitHub Pages).
+
 ## [0.11.0] - 2026-11-27
 
 ### Audit round 5 (2026-11-26)

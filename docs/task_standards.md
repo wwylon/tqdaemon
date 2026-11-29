@@ -26,7 +26,7 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 
 | Theme | Fields |
 |-------|--------|
-| [Identity](#01-identity) | `task_id`, `command`, `args`, `description`, `env`, `metadata`, `tags`, `enabled`, `priority`, `dry_run`, `ledger_subdir` |
+| [Identity](#01-identity) | `task_id`, `command`, `args`, `description`, `env`, `metadata`, `tags`, `enabled`, `priority`, `dry_run`, `site_hooks`, `ledger_subdir` |
 | [Resources & exclusivity](#02-resources--exclusivity) | `resources.*`, `exclusive`, `exclusive_project`, `class`, `requires_services`, `requires_paths` |
 | [Dependencies](#03-dependencies) | `depends_on`, `depends_on_any`, `on_dependency_failure`, `on_dependency_negative`, `negative_exit_codes` |
 | [Execution & resume](#04-execution--resume) | `resume_args`, `wall_clock_cap_sec`, `execution_semantics`, `idempotent`, `auto_retry_on_cap`, `max_auto_retries`, `retry_backoff_sec`, `max_attempts`, `hung_task_k`, `overridable_args` |
@@ -50,6 +50,7 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 | `enabled` | `true` | When `false`, task status becomes `disabled` (for non-terminal rows) until re-enabled. **`enabled: true` does not re-run a terminal task** (`completed` / `failed` / …) — use `tq retry` (or `tq reverify`). `tq list --json` exposes DB `enabled` after the last sync/patch. |
 | `priority` | `50` | Higher number = sooner. Live change: `tq priority project/id N`. |
 | `dry_run` | `false` | When `true`, sync/validate still accept the YAML and the scheduler **will dispatch** it; the subprocess gets `TQ_DRY_RUN=1` so scripts can no-op or skip side effects. Prefer `enabled: false` (or omit from overnight suites) if you need a rehearsal YAML that must never run. |
+| `site_hooks` | `true` | **Windows only.** When `true` (default), the runner prepends `_win_sitecustomize` on `PYTHONPATH` so nested `subprocess.Popen` calls get `CREATE_NO_WINDOW` (no console flash for go/cmake grandchildren). The hook removes itself from `PYTHONPATH` after import so grandchild interpreters (e.g. PyInstaller analysis) do not re-import or bundle it. Set `false` to skip the inject entirely (writes `TQ_SITE_HOOKS=0`); use for bundlers / path introspectors that still break under the in-process `Popen` patch. Non-Windows: ignored. |
 | `ledger_subdir` | unset | Opaque passthrough for project experiment ledgers; ignored by the scheduler. |
 
 ### 0.2 Resources & exclusivity
@@ -292,6 +293,7 @@ By default, Python buffers stdout when redirected to a pipe or file, which delay
     p.wait()
     ```
   * **Native buffering.** A C/C++/Go/Rust program writing to a file or pipe (not a console) usually block-buffers stdout, so `(XX.X%)` lines appear in large batches or only at exit. `PYTHONUNBUFFERED=1`, which tq sets, affects Python processes only. Flush after each progress line in the native program (`std::cout << std::endl` / `fflush(stdout)` / `setvbuf(stdout, NULL, _IOLBF, 0)` at start; the C++ client's `tq::progress` already flushes), or relay as above.
+  * **Windows sitecustomize.** By default the runner injects a small `sitecustomize` that patches `subprocess.Popen` with `CREATE_NO_WINDOW` for nested Python→native spawns. That hook strips itself from `PYTHONPATH` after load so grandchildren do not inherit it; set `site_hooks: false` when a task must not patch `Popen` at all (PyInstaller / other bundlers). See the `site_hooks` field above.
 
 ### Estimated / Non-Deterministic Progress
 If a task's exact iteration count is unknown, the script must calculate a best-effort estimate:

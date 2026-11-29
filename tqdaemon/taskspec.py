@@ -44,6 +44,7 @@ _KNOWN_YAML_KEYS = frozenset(
         "execution_semantics",
         "metadata",
         "dry_run",
+        "site_hooks",
         "group",
         "artifacts",
         "artifacts_required",
@@ -455,6 +456,9 @@ def _parse_raw_task_dict(
     env = {str(k): str(v) for k, v in (raw.get("env") or {}).items()}
     if bool(raw.get("dry_run", False)):
         env.setdefault("TQ_DRY_RUN", "1")
+    # Windows: skip PYTHONPATH sitecustomize (nested CREATE_NO_WINDOW) when false.
+    if "site_hooks" in raw and not bool(raw.get("site_hooks")):
+        env["TQ_SITE_HOOKS"] = "0"
 
     execution_semantics, idempotent_flag = _parse_semantics(raw, path)
 

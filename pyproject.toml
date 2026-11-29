@@ -1,6 +1,6 @@
 [project]
 name = "tqdaemon"
-version = "0.11.0"
+version = "0.11.1"
 description = "Local resource-aware task queue daemon (CLI, web UI, MCP, remote workers)"
 license = "MIT"
 readme = "README.md"
@@ -35,7 +35,7 @@ dependencies = [
 toast = ["winotify>=1.1.0"]
 
 [project.urls]
-Homepage = "https://github.com/wwylon/tqdaemon"
+Homepage = "https://tqdaemon.dev/"
 Repository = "https://github.com/wwylon/tqdaemon"
 Issues = "https://github.com/wwylon/tqdaemon/issues"
 Documentation = "https://github.com/wwylon/tqdaemon/tree/main/docs"

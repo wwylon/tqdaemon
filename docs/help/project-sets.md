@@ -44,7 +44,7 @@ Membership changes apply immediately — there is no copy of set defaults onto p
 
 ## Web UI
 
-- **Set tree** (above project chips): scopes Queue/History to a subtree (`?set=`).
+- **Set tree** (above project chips): scopes Queue/History/Groups to a subtree (`?set=`).
 - **Project chips**: multi-check within the scope (`?projects=a,b` or `?project=` when one). Empty checks = all members of the set.
 - **Bulk toolbar**: Freeze / Pause / Stop all for the checked projects, or the whole set when none are checked.
 - **Config → Projects & sets**: edit set-level defaults and per-project overrides (with inheritance labels). **Set membership** assigns/renames paths.

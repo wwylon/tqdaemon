@@ -31,13 +31,12 @@ r.fetchUrl = g.fetches.filter(f => f.url.startsWith('/api/groups')).pop().url;
 console.log('RESULT:' + JSON.stringify(r));
 """
     )
-    # empty name sorts first; project names are colored .proj-tag spans (stub textContent is direct text only)
+    # empty name sorts first; client scope keeps only rows that touch p2 (and trims project tags)
     assert out["rows"] == [
         {"label": "filter.ungrouped", "tags": ["p2"]},
-        {"label": "alpha", "tags": ["p1", "p2"]},
-        {"label": "zeta", "tags": ["p1"]},
+        {"label": "alpha", "tags": ["p2"]},
     ]
-    assert out["html"].count('class="proj-tag"') >= 3
+    assert out["html"].count('class="proj-tag"') >= 2
     assert out["fetchUrl"] == "/api/groups?project=p2"
     # per row: view, stop, retry failed, restart all
     assert out["calls"][0] == ["viewGroupInQueue", "", "p2"]
@@ -61,6 +60,48 @@ console.log('RESULT:' + JSON.stringify(r));
 """
     )
     assert out == {"empty": True, "err": True}
+
+
+def test_load_groups_filters_by_set_and_multi_project():
+    out = run_js(
+        EV
+        + f"""
+const {{ g, doc, S }} = await setup({{ app: true, routes: {{ '/api/groups': {{ groups: {GROUPS!r} }} }} }});
+await g.flush();
+S.selectedProject = 'all';
+S.selectedProjects = [];
+S.setFilter = 'lab';
+S.projects = ['p1', 'p2', 'p3'];
+S.projectSets = {{ flat: {{ lab: {{ subtree_projects: ['p2'] }} }} }};
+await g.loadGroups(); await g.flush();
+const el = doc.getElementById('groups-content');
+const labels = el.querySelectorAll('strong').map(s => (s.textContent || '').trim());
+const r = {{
+  setLabels: labels,
+  setFetch: g.fetches.filter(f => f.url.startsWith('/api/groups')).pop().url,
+}};
+S.setFilter = null;
+S.selectedProjects = ['p1'];
+S.selectedProject = 'p1';
+g.fetches.length = 0;
+await g.loadGroups(); await g.flush();
+r.singleFetch = g.fetches.filter(f => f.url.startsWith('/api/groups')).pop().url;
+S.selectedProjects = ['p1', 'p2'];
+S.selectedProject = 'all';
+g.fetches.length = 0;
+await g.loadGroups(); await g.flush();
+r.multiFetch = g.fetches.filter(f => f.url.startsWith('/api/groups')).pop().url;
+r.multiLabels = doc.getElementById('groups-content').querySelectorAll('strong').map(s => (s.textContent || '').trim());
+console.log('RESULT:' + JSON.stringify(r));
+"""
+    )
+    # set lab → only p2: ungrouped(p2) + alpha (has p2); zeta is p1-only
+    assert out["setFetch"] == "/api/groups"
+    assert "filter.ungrouped" in out["setLabels"] and "alpha" in out["setLabels"]
+    assert "zeta" not in out["setLabels"]
+    assert out["singleFetch"] == "/api/groups?project=p1"
+    assert out["multiFetch"] == "/api/groups"
+    assert set(out["multiLabels"]) >= {"alpha", "zeta", "filter.ungrouped"}
 
 
 def test_group_stop_confirms_then_posts_scoped_request():

@@ -13,8 +13,9 @@ import { _resetQueueSearchForFilter } from '../views/queue.js';
 
 export function _populateProjectSelect(projects) {
   const sel = document.getElementById('project-select');
+  const list = Array.isArray(projects) ? projects : [];
   // D1: validate stored project still exists; reset silently if not.
-  if (S.selectedProject !== 'all' && !projects.includes(S.selectedProject)) {
+  if (S.selectedProject !== 'all' && !list.includes(S.selectedProject)) {
     S.selectedProject = 'all';
     S.queueProjectFilter = 'all';
     try { localStorage.setItem('tq_project', 'all'); } catch(e) {}
@@ -22,25 +23,62 @@ export function _populateProjectSelect(projects) {
   }
   sel.innerHTML = '<option value="">all</option>' +
     '<option value="active" data-i18n="filter.active">active</option>' +
-    _setOptionsHtml() +
-    `<optgroup label="${escHtml(i18n.t('filter.projectsGroup'))}">` +
-    projects.map(p => `<option value="${escHtml(p)}">${escHtml(p)}</option>`).join('') +
-    '</optgroup>';
+    _groupedProjectOptionsHtml(list);
   _syncProjSelect();
 }
 
-/** Header picker: project-set tree as indented `set:<path>` options (all > bots > bot-b …). */
-function _setOptionsHtml() {
+/** Header picker: same set → project nesting as Settings → Limits (not a flat projects list). */
+function _groupedProjectOptionsHtml(projects) {
   const flat = (S.projectSets && S.projectSets.flat) || {};
   const paths = Object.keys(flat).sort();
-  if (!paths.length) return '';
-  const opts = paths.map(p => {
+  const known = new Set(projects);
+  const seen = new Set();
+
+  if (!paths.length) {
+    if (!projects.length) return '';
+    return `<optgroup label="${escHtml(i18n.t('filter.projectsGroup'))}">` +
+      projects.map(p => `<option value="${escHtml(p)}">${escHtml(p)}</option>`).join('') +
+      '</optgroup>';
+  }
+
+  const opts = [];
+  for (const p of paths) {
     const depth = p.split('/').length - 1;
     const name = p.split('/').pop();
     const n = (flat[p] && flat[p].subtree_count) || 0;
-    return `<option value="set:${escHtml(p)}">${'  '.repeat(depth)}▸ ${escHtml(name)} (${n})</option>`;
-  });
-  return `<optgroup label="${escHtml(i18n.t('filter.setsGroup'))}">${opts.join('')}</optgroup>`;
+    opts.push(`<option value="set:${escHtml(p)}">${'  '.repeat(depth)}▸ ${escHtml(name)} (${n})</option>`);
+    const direct = ((flat[p] && flat[p].direct_projects) || []).slice().sort();
+    for (const proj of direct) {
+      if (!known.has(proj)) continue;
+      seen.add(proj);
+      opts.push(`<option value="${escHtml(proj)}">${'  '.repeat(depth + 1)}• ${escHtml(proj)}</option>`);
+    }
+  }
+
+  // Projects whose set path is known but missing from flat.direct_projects.
+  const map = (S.status && S.status.project_set_map) || S.projectSetMap || {};
+  for (const proj of projects) {
+    if (seen.has(proj)) continue;
+    const sp = map[proj];
+    if (!sp) continue;
+    seen.add(proj);
+    const depth = String(sp).split('/').length;
+    opts.push(`<option value="${escHtml(proj)}">${'  '.repeat(depth)}• ${escHtml(proj)}</option>`);
+  }
+
+  let html = `<optgroup label="${escHtml(i18n.t('filter.setsGroup'))}">${opts.join('')}</optgroup>`;
+
+  const unsetApi = ((S.projectSets && S.projectSets.unset) || {}).projects;
+  const unset = (Array.isArray(unsetApi) ? unsetApi.filter(p => known.has(p)) : [])
+    .concat(projects.filter(p => !seen.has(p)));
+  const unsetFinal = [...new Set(unset)].sort();
+  if (unsetFinal.length) {
+    html += `<optgroup label="${escHtml(i18n.t('limits.noSet'))}">`
+      + `<option value="set:__unset__">${escHtml(i18n.t('setfilter.unsetCount', { n: unsetFinal.length }))}</option>`
+      + unsetFinal.map(p => `<option value="${escHtml(p)}">${escHtml(p)}</option>`).join('')
+      + '</optgroup>';
+  }
+  return html;
 }
 
 export function _populateWorkerSelect(workers) {
@@ -116,6 +154,20 @@ export function _populateProjectChips(projects) {
       `<button class="filter-chip${allActive ? ' active' : ''}" data-project="all" data-click="${tqAct([['setProject', 'all']])}">${i18n.t('filter.all')}</button>` +
       `<button class="filter-chip${S.queueActiveOnly?' active':''}" data-history-view="active" data-click="${tqAct([['setQueueActive']])}" title="${escHtml(i18n.t('filter.activeTitle'))}" data-i18n="filter.active" data-i18n-title="filter.activeTitle">${i18n.t('filter.active')}</button>` +
       histProjects.map(p => {
+        const on = selected.has(p);
+        return `<button class="filter-chip${on?' active':''}" data-project="${escHtml(p)}" data-click="${tqAct([['toggleProjectChip', String(p)]])}">${on?'☑ ':'☐ '}${escHtml(p)}</button>`;
+      }).join('');
+  }
+  const gbar = document.getElementById('groups-proj-bar');
+  if (gbar) {
+    let groupProjects = projectsInSetFilter(projects);
+    if (S.mineOnly && S.operator && Array.isArray(S.myProjects)) {
+      groupProjects = groupProjects.filter(p => S.myProjects.includes(p));
+    }
+    gbar.innerHTML = `<span class="filter-label">${i18n.t('filter.labelProject')}</span>` + mineChip +
+      `<button class="filter-chip${allActive ? ' active' : ''}" data-project="all" data-click="${tqAct([['setProject', 'all']])}">${i18n.t('filter.all')}</button>` +
+      `<button class="filter-chip${S.queueActiveOnly?' active':''}" data-groups-view="active" data-click="${tqAct([['setQueueActive']])}" title="${escHtml(i18n.t('filter.activeTitle'))}" data-i18n="filter.active" data-i18n-title="filter.activeTitle">${i18n.t('filter.active')}</button>` +
+      groupProjects.map(p => {
         const on = selected.has(p);
         return `<button class="filter-chip${on?' active':''}" data-project="${escHtml(p)}" data-click="${tqAct([['toggleProjectChip', String(p)]])}">${on?'☑ ':'☐ '}${escHtml(p)}</button>`;
       }).join('');

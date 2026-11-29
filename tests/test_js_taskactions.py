@@ -193,6 +193,51 @@ r.badge = [badge.className, badge.textContent];
     assert out["badge"] == ["badge badge-failed", "failed"]
 
 
+def test_set_enabled_ownership_force_and_cancel_silent():
+    out = run_js(
+        _js(
+            "{}",
+            """
+const seen = [];
+let n = 0;
+g.fetch = async (url, opts) => {
+  seen.push(url);
+  n += 1;
+  if (n === 1) {
+    return { ok: false, status: 403, json: async () => ({
+      error: "owned by operator 'cursor-agent' (you are '(unset TQ_OPERATOR)') -- pass --force to override"
+    }) };
+  }
+  return { ok: true, status: 200, json: async () => ({ ok: true }) };
+};
+let confirm = null;
+g.openConfirm = (msg, cb, opts) => { confirm = { msg, cb, opts }; };
+g._dagRefreshAfterAction = () => { r.dag = (r.dag || 0) + 1; };
+const p = g.tqSetEnabled('p', 't', false);
+for (let i = 0; i < 30 && !confirm; i++) await g.flush();
+r.asked = !!confirm;
+if (confirm) await confirm.cb();
+await p;
+r.urls = seen.slice();
+r.toastsAfterForce = toasts.slice();
+// cancel path: no err toast
+n = 0; seen.length = 0; toasts.length = 0; confirm = null;
+const p2 = g.tqSetEnabled('p', 't', true);
+for (let i = 0; i < 30 && !confirm; i++) await g.flush();
+confirm.opts.onCancel();
+await p2;
+r.cancelUrls = seen.slice();
+r.cancelToasts = toasts.slice();
+""",
+        )
+    )
+    assert out["asked"] is True
+    assert out["urls"][0] == "/api/enable/p/t?enabled=0"
+    assert "force=1" in out["urls"][1]
+    assert out["cancelUrls"] == ["/api/enable/p/t?enabled=1"]
+    assert out["cancelToasts"] == []
+
+
 def test_force_asks_for_confirmation_posts_on_confirm_and_releases_on_cancel():
     out = run_js(
         _js(

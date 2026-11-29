@@ -11,7 +11,8 @@ import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
 import { _showPageEmpty } from '../core/loader.js';
 import { refresh } from '../core/refresh.js';
 
-export const SYSTEM_ALERT_ORDER = ['any_failure', 'all_done', 'task_frozen', 'tq_stopped', 'run_anomaly'];
+// Keep in sync with SYSTEM_ALERT_KEYS in system_alerts.py (test_system_alerts enforces).
+export const SYSTEM_ALERT_ORDER = ['any_failure', 'all_done', 'task_frozen', 'tq_stopped', 'run_anomaly', 'gpu_idle'];
 
 export function tqPatchSystemAlert(key, field, checked) {
   const on = checked && typeof checked === 'object' ? checked.checked : checked;
@@ -50,7 +51,15 @@ export async function loadAlerts() {
   if (!tb) return;
   const byKey = {};
   S.systemAlerts.forEach(a => { byKey[a.key] = a; });
-  const rows = SYSTEM_ALERT_ORDER.map(k => byKey[k]).filter(Boolean);
+  // Prefer known order; append any new API keys so a missing SYSTEM_ALERT_ORDER entry cannot hide a toggle.
+  const seen = new Set();
+  const rows = [];
+  for (const k of SYSTEM_ALERT_ORDER) {
+    if (byKey[k]) { rows.push(byKey[k]); seen.add(k); }
+  }
+  for (const a of S.systemAlerts) {
+    if (a && a.key && !seen.has(a.key)) rows.push(a);
+  }
 
   // Desktop notifications fire from the global notification poll (components/notifications.js),
   // once per new alert event, whichever tab is open.

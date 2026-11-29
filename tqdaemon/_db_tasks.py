@@ -589,7 +589,7 @@ def get_task_status(conn: sqlite3.Connection, project: str, task_id: str) -> sql
 
 
 # Commands that accept ownership ``--force`` (shown in the refusal text).
-OWNERSHIP_FORCE_CMDS = "stop, remove, priority, retry, patch, hold, unhold; or tq claim"
+OWNERSHIP_FORCE_CMDS = "stop, remove, priority, retry, patch, enable, hold, unhold; or tq claim"
 
 
 def check_ownership(started_by: str | None, operator: str | None, *, force: bool = False) -> str | None:

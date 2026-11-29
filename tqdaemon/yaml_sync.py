@@ -30,7 +30,7 @@ from tqdaemon.project_rename import alias_map, canonical_dep_refs
 # DB ``enabled`` drift (e.g. after a buggy retry flipped it) without re-parse.
 # Bump YAML_PARSER_GEN when parse_task_yaml_many's field set changes so a
 # deploy is not invisible until every file's mtime changes (F-077).
-YAML_PARSER_GEN = 2
+YAML_PARSER_GEN = 3
 _yaml_mtime_cache: dict[str, tuple[int, int, tuple[str, ...] | None, int, tuple[int, ...] | None]] = {}
 # O1: cap to prevent unbounded memory growth on large repos.
 _YAML_CACHE_MAX = 5000

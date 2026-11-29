@@ -317,8 +317,8 @@ export function _syncProjBarChips() {
       ? S.selectedProjects
       : (S.selectedProject && S.selectedProject !== 'all' ? [S.selectedProject] : [])
   );
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#queue-proj-bar .filter-chip, #history-proj-bar .filter-chip')).forEach(b => {
-    const on = b.dataset.queueView === 'active' || b.dataset.historyView === 'active'
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#queue-proj-bar .filter-chip, #history-proj-bar .filter-chip, #groups-proj-bar .filter-chip')).forEach(b => {
+    const on = b.dataset.queueView === 'active' || b.dataset.historyView === 'active' || b.dataset.groupsView === 'active'
       ? S.queueActiveOnly
       : (!S.queueActiveOnly && (
           (b.dataset.project === 'all' && selected.size === 0)
@@ -335,7 +335,7 @@ export function _syncProjSelect() {
     sel.value = '';
     return;
   }
-  if (!S.queueActiveOnly && S.selectedProject === 'all' && S.setFilter && S.setFilter !== '__unset__') {
+  if (!S.queueActiveOnly && S.selectedProject === 'all' && S.setFilter) {
     sel.value = 'set:' + S.setFilter;
     if (sel.value) return;
   }

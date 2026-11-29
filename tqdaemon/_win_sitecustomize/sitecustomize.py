@@ -4,6 +4,11 @@ Console-subsystem grandchildren (e.g. go.exe spawned from a Python task script)
 allocate a visible console unless CreateProcess gets CREATE_NO_WINDOW. The runner
 already sets that flag on the root process; this patches subprocess so nested
 spawns inherit the same behavior.
+
+After patching, this directory is removed from ``os.environ["PYTHONPATH"]`` so
+grandchild interpreters (PyInstaller analysis, etc.) do not re-import the hook
+or bundle ``sitecustomize``. The in-process ``Popen`` patch still covers children
+of this interpreter. Tasks that must not patch at all set YAML ``site_hooks: false``.
 """
 
 from __future__ import annotations
@@ -33,3 +38,15 @@ if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
             super().__init__(*args, **kwargs)
 
     subprocess.Popen = _PopenNoWindow  # type: ignore[assignment]
+
+    # Drop ourselves from PYTHONPATH so nested Python processes do not inherit the hook.
+    _here = os.path.dirname(os.path.abspath(__file__))
+    _pp = os.environ.get("PYTHONPATH", "")
+    if _pp:
+        _kept = [
+            p for p in _pp.split(os.pathsep) if p and os.path.normcase(os.path.abspath(p)) != os.path.normcase(_here)
+        ]
+        if _kept:
+            os.environ["PYTHONPATH"] = os.pathsep.join(_kept)
+        else:
+            os.environ.pop("PYTHONPATH", None)

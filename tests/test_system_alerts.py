@@ -34,6 +34,17 @@ def test_seed_system_alerts(tmp_path: Path):
     assert [r["key"] for r in rows] == sorted(SYSTEM_ALERT_KEYS)
 
 
+def test_ui_system_alert_order_covers_all_keys():
+    """Alerts tab SYSTEM_ALERT_ORDER must list every backend key (else the toggle is hidden)."""
+    import re
+
+    js = (Path(__file__).resolve().parents[1] / "tqdaemon/static/js/views/alerts.js").read_text(encoding="utf-8")
+    m = re.search(r"SYSTEM_ALERT_ORDER\s*=\s*\[([^\]]+)\]", js)
+    assert m, "SYSTEM_ALERT_ORDER not found in alerts.js"
+    order = re.findall(r"['\"]([^'\"]+)['\"]", m.group(1))
+    assert set(order) == set(SYSTEM_ALERT_KEYS), (order, SYSTEM_ALERT_KEYS)
+
+
 def test_toast_title_format():
     assert toast_title_from_counts(2, 1, 5) == "tq 2/1/5"
 

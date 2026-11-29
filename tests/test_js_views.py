@@ -109,7 +109,8 @@ def test_schedule_view_selection_state_and_pause_url():
     globalThis.fetch = async u => ({{ ok: true, json: async () => ({{ schedules: rows }}) }});
     els['sched-tbody'] = {{ innerHTML: '' }};
     const posts = [];
-    globalThis._postJson = u => {{ posts.push(u); return Promise.resolve({{}}); }};
+    // Pause/Resume/Run go through postWithOwnership (F-260 / Schedules ownership parity).
+    globalThis.postWithOwnership = u => {{ posts.push(u); return Promise.resolve({{}}); }};
     const opened = [];
     globalThis.openYamlModal = (p, t) => opened.push([p, t]);
     const m = await import({_imp("views/schedule.js")});
@@ -117,11 +118,15 @@ def test_schedule_view_selection_state_and_pause_url():
     m.tqSelectSchedule({{ getAttribute: () => JSON.stringify(['p', 't1']) }});
     m.tqNewSchedule();
     m.tqSchedPause('p', 't 1');
+    m.tqSchedResume('p', 't 1');
     await m.loadSchedules();
     console.log(JSON.stringify({{ key: S.schedKey, opened, posts, html: els['sched-tbody'].innerHTML }}));""")
     assert out["key"] == '["p","t1"]'
     assert out["opened"] == [["p", "t1"]]
-    assert out["posts"] == ["/api/enable/p/t%201?enabled=0"]
+    assert out["posts"] == [
+        "/api/enable/p/t%201?enabled=0",
+        "/api/enable/p/t%201?enabled=1",
+    ]
     assert 'class="qrow-kbd"' in out["html"] and "paused" in out["html"]
     assert "tqSchedResume" in out["html"] and "tqSchedPause" not in out["html"]  # paused row offers Resume
     assert 'class="proj-tag"' in out["html"] and ">p</span>" in out["html"]
@@ -130,7 +135,7 @@ def test_schedule_view_selection_state_and_pause_url():
 def test_alerts_view_orders_rows_and_patch_sends_flag():
     out = _run(rf"""
     globalThis.fetch = async u => ({{ ok: true, json: async () => u.includes('/system')
-      ? {{ alerts: [{{ key: 'all_done', enabled: 1, firing: true, fire_count: 2 }}, {{ key: 'any_failure', enabled: 0 }}, {{ key: 'bogus' }}] }}
+      ? {{ alerts: [{{ key: 'all_done', enabled: 1, firing: true, fire_count: 2 }}, {{ key: 'any_failure', enabled: 0 }}, {{ key: 'gpu_idle', enabled: 1 }}, {{ key: 'bogus' }}] }}
       : {{ events: [{{ ts: '', status: 'alert:any_failure', description: 'l1\nl2', detail: {{}} }}] }} }});
     globalThis.tqAlertDetailHtml = () => 'DETAIL';
     els['alerts-tbody'] = {{ innerHTML: '' }};
@@ -143,10 +148,13 @@ def test_alerts_view_orders_rows_and_patch_sends_flag():
     await m.loadAlerts();
     m.tqPatchSystemAlert('all_done', 'enabled', {{ checked: true }});
     m.tqPatchSystemAlert('all_done', 'windows_toast', false);
-    console.log(JSON.stringify({{ rows: els['alerts-tbody'].innerHTML, hist: els['alerts-hist-tbody'].innerHTML, sent, n: S.systemAlerts.length }}));""")
+    console.log(JSON.stringify({{ rows: els['alerts-tbody'].innerHTML, hist: els['alerts-hist-tbody'].innerHTML, sent, n: S.systemAlerts.length, order: m.SYSTEM_ALERT_ORDER }}));""")
     r = out["rows"]
-    assert r.index("alerts.sys.any_failure") < r.index("alerts.sys.all_done") and "bogus" not in r
-    assert "DETAIL" in out["hist"] and out["n"] == 3
+    assert r.index("alerts.sys.any_failure") < r.index("alerts.sys.all_done")
+    assert r.index("alerts.sys.all_done") < r.index("alerts.sys.gpu_idle")
+    assert "bogus" in r  # unknown API keys still get a row so toggles cannot vanish
+    assert "DETAIL" in out["hist"] and out["n"] == 4
+    assert "gpu_idle" in out["order"]
     assert out["sent"] == [
         ["PATCH", "/api/alerts/system/all_done", {"enabled": 1}],
         ["PATCH", "/api/alerts/system/all_done", {"windows_toast": 0}],

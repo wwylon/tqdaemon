@@ -2,6 +2,7 @@
 // Groups tab and the queue's group filter chips. Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { isAllProjectsScope } from '../components/filterbars.js';
+import { projectsInSetFilter } from '../components/setfilter.js';
 import { escHtml } from '../util/format.js';
 import { projStyle } from '../util/projcolor.js';
 import { latest } from '../core/api.js';
@@ -13,16 +14,47 @@ import { refresh } from '../core/refresh.js';
 import { _syncUrl, setProject } from '../core/url.js';
 import { _resetQueueSearchForFilter } from './queue.js';
 
+/** Projects in the current set / multi-select scope (null = no client-side project filter). */
+function _groupsProjectScope() {
+  if (Array.isArray(S.selectedProjects) && S.selectedProjects.length) {
+    return new Set(S.selectedProjects);
+  }
+  if (S.selectedProject && S.selectedProject !== 'all') {
+    return new Set([S.selectedProject]);
+  }
+  if (S.setFilter) {
+    return new Set(projectsInSetFilter(S.projects));
+  }
+  return null;
+}
+
+/** Keep rows that touch the scope; when scoped, also trim project tags to that set. */
+function _filterGroupsByScope(groups, scope) {
+  if (!scope) return groups;
+  return groups.filter(g => {
+    const projs = g.project ? [g.project] : (g.projects || []);
+    return projs.some(p => scope.has(p));
+  }).map(g => {
+    const projs = (g.projects || []).filter(p => scope.has(p));
+    const next = { ...g, projects: projs };
+    if (g.project && !scope.has(g.project)) next.project = null;
+    return next;
+  });
+}
+
 export async function loadGroups() {
   const live = latest('groups');
-  const proj = S.selectedProject && S.selectedProject !== 'all' ? S.selectedProject : '';
+  const multi = Array.isArray(S.selectedProjects) && S.selectedProjects.length > 1;
+  const proj = (!multi && S.selectedProject && S.selectedProject !== 'all') ? S.selectedProject : '';
   const qs = proj ? `?project=${encodeURIComponent(proj)}` : '';
   const el = document.getElementById('groups-content');
   if (!el) return;
   try {
     const data = await fetch('/api/groups' + qs).then(r => r.ok ? r.json() : Promise.resolve({}));
     if (!live()) return;
-    const groups = (data.groups || []).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    const scope = _groupsProjectScope();
+    const groups = _filterGroupsByScope(data.groups || [], scope)
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     if (!groups.length) { el.innerHTML = `<p class="tq-muted">${i18n.t('groups.noGroups')}</p>`; return; }
     const STATUS_ORDER = ['running','queued','failed','unknown','interrupted','suspended','stopped','cancelled','completed','disabled'];
     el.innerHTML = groups.map(g => {

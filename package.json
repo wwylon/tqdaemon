@@ -1,0 +1,16 @@
+{
+  "name": "tqdaemon-web-dev",
+  "private": true,
+  "description": "Dev-only tooling for the no-build web UI (tqdaemon/static): lint and type-check. Not shipped.",
+  "type": "module",
+  "scripts": {
+    "lint": "eslint tqdaemon/static",
+    "typecheck": "node scripts/gen_page_globals.mjs && tsc -p jsconfig.json"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.14.0",
+    "globals": "^17.14.0",
+    "typescript": "^5.9.0"
+  }
+}
