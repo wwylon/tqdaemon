@@ -145,19 +145,26 @@ def test_alerts_view_orders_rows_and_patch_sends_flag():
     globalThis.refresh = () => {{}};
     const m = await import({_imp("views/alerts.js")});
     const {{ S }} = await import({_imp("core/state.js")});
+    els['alerts-task-toast'] = {{ checked: false }};
+    S.cfg = {{ toast_notifications: 1 }};
     await m.loadAlerts();
+    const toastChecked = els['alerts-task-toast'].checked;
     m.tqPatchSystemAlert('all_done', 'enabled', {{ checked: true }});
     m.tqPatchSystemAlert('all_done', 'windows_toast', false);
-    console.log(JSON.stringify({{ rows: els['alerts-tbody'].innerHTML, hist: els['alerts-hist-tbody'].innerHTML, sent, n: S.systemAlerts.length, order: m.SYSTEM_ALERT_ORDER }}));""")
+    await m.tqPatchTaskToasts({{ checked: false }});
+    console.log(JSON.stringify({{ rows: els['alerts-tbody'].innerHTML, hist: els['alerts-hist-tbody'].innerHTML, sent, n: S.systemAlerts.length, order: m.SYSTEM_ALERT_ORDER, toast: S.cfg.toast_notifications, toastChecked }}));""")
     r = out["rows"]
     assert r.index("alerts.sys.any_failure") < r.index("alerts.sys.all_done")
     assert r.index("alerts.sys.all_done") < r.index("alerts.sys.gpu_idle")
     assert "bogus" in r  # unknown API keys still get a row so toggles cannot vanish
     assert "DETAIL" in out["hist"] and out["n"] == 4
     assert "gpu_idle" in out["order"]
+    assert out["toastChecked"] is True
+    assert out["toast"] == 0
     assert out["sent"] == [
         ["PATCH", "/api/alerts/system/all_done", {"enabled": 1}],
         ["PATCH", "/api/alerts/system/all_done", {"windows_toast": 0}],
+        ["POST", "/api/config", {"toast_notifications": 0}],
     ]
 
 

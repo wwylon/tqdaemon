@@ -6,6 +6,14 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`tq run [--project P] [--ram|--vram|--cpu] -- <cmd…>`** — one-off enqueue without a hand-written YAML (same `/api/cli/add` path as `tq submit`); cwd under a registered root can omit `--project`.
+- **`tq explain project/task`** — task RCA (composes `tq why` + diagnose summary); error-code catalog unchanged.
+- **Web UI New task** — preset YAML composer (CPU / regression / PyTorch / Ollama) → `POST /api/cli/add`.
+- Agent skill pack: [`docs/agents/TQDAEMON_SKILL.md`](docs/agents/TQDAEMON_SKILL.md); Claude Desktop MCP stanza in `docs/mcp.md`.
+- Landing ([tqdaemon.dev](https://tqdaemon.dev/)): outcome hero, install tabs, quickstart, use-cases, compare matrix; launch drafts under `plan/external/13/launch/`.
+
 ## [0.11.1] - 2026-11-29
 
 ### Added

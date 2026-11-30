@@ -1,4 +1,5 @@
 """Poll TQ_CONTROL_FILE; exit 75 on suspend. Exercises cooperative client contract."""
+
 from __future__ import annotations
 
 import sys

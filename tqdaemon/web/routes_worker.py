@@ -6,6 +6,7 @@ import logging
 import threading as _threading
 from typing import Any
 
+from tqdaemon.config import cfg_bool
 from tqdaemon.rows import has_col, row_get
 
 # Broad shared namespace so method bodies keep working with minimal churn.
@@ -1059,7 +1060,7 @@ class WorkerRoutes:
                 "SELECT notify_url, started_by FROM tasks WHERE project = ? AND task_id = ?",
                 (proj, tid),
             ).fetchone()
-            allow_remote = bool(get_config(wdb).get("notify_allow_remote"))
+            allow_remote = cfg_bool(get_config(wdb), "notify_allow_remote")
             # Capture notify payload before follow-up UPDATEs so a later
             # failure cannot silently drop end-of-task notification.
             notify_payload = (

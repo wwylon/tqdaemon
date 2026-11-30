@@ -1,4 +1,5 @@
 """Minimal progress sample for examples/minimal."""
+
 from __future__ import annotations
 
 import argparse

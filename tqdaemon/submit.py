@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from tqdaemon import submit_keys
+from tqdaemon.config import cfg_bool
 from tqdaemon.yaml_sync import _SYNC_LOCK
 
 
@@ -56,7 +57,7 @@ def submit_yaml_to_queue(
         fname = f"submitted_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.yaml"
 
     cfg = get_config(conn)
-    allow_remote = bool(cfg.get("notify_allow_remote"))
+    allow_remote = cfg_bool(cfg, "notify_allow_remote")
     project_name = proj.name
 
     if client_key is not None:

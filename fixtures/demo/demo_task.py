@@ -1,4 +1,5 @@
 """Synthetic demo job for scripts/record_demo.py: reports progress via tq_client."""
+
 from __future__ import annotations
 
 import argparse

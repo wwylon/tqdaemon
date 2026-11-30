@@ -27,6 +27,21 @@ export function tqPatchSystemAlert(key, field, checked) {
     });
 }
 
+/** Task start/finish Windows toasts (config toast_notifications) — not a system alert row. */
+export function tqPatchTaskToasts(checked) {
+  const on = checked && typeof checked === 'object' ? checked.checked : checked;
+  return _sendJson('POST', '/api/config', { toast_notifications: on ? 1 : 0 })
+    .then(() => {
+      if (S.cfg) S.cfg.toast_notifications = on ? 1 : 0;
+      showToast(i18n.t('alerts.taskToastsSaved'), 'ok');
+      return loadAlerts();
+    })
+    .catch(err => {
+      if (checked && typeof checked === 'object' && 'checked' in checked) checked.checked = !on;
+      showToast(String(err.message || err), 'err');
+    });
+}
+
 export function tqRequestNotifPermission() {
   if (!('Notification' in window)) { showToast(i18n.t('alerts.notSupported'), 'err'); return; }
   Notification.requestPermission().then(p => {
@@ -63,6 +78,13 @@ export async function loadAlerts() {
 
   // Desktop notifications fire from the global notification poll (components/notifications.js),
   // once per new alert event, whichever tab is open.
+
+  // Task start/finish Windows toasts (config) — independent of the system-alert rows.
+  const taskToast = /** @type {HTMLInputElement | null} */ (document.getElementById('alerts-task-toast'));
+  if (taskToast) {
+    const v = S.cfg && S.cfg.toast_notifications;
+    taskToast.checked = v === 1 || v === '1' || v === true || v === 'true' || v === 'yes';
+  }
 
   // permission prompt banner
   const notifBanner = document.getElementById('alerts-notif-banner');

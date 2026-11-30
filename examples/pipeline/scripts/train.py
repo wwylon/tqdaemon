@@ -1,4 +1,5 @@
 """Pipeline step 2 — depends on preprocess artifact."""
+
 from __future__ import annotations
 
 import sys

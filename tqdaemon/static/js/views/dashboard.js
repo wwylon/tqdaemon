@@ -11,7 +11,8 @@ import { _computeGaugeModel, _etaRemainingSec, _gaugeStructureKey, _gpuBadgeHtml
 import { tqRecordSparks } from '../components/sparks.js';
 import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
 import { fetchJson as _fetchJson } from '../core/api.js';
-import { _taskCopyIconBtn } from '../util/labels.js';
+import { _taskCopyIconBtn, waitReasonHtml } from '../util/labels.js';
+import { copyText } from '../util/clipboard.js';
 
 export async function renderDashboard() {
   const g = _computeGaugeModel();
@@ -69,8 +70,11 @@ export async function renderDashboard() {
       running = running.filter(t => t.worker_id === S.globalWorkerFilter);
     }
   }
+  renderDashWaiting();
   if (!running.length) {
-    document.getElementById('running-list').innerHTML = `<div class="empty">${i18n.t('dashboard.noTasksRunning')}</div>`;
+    document.getElementById('running-list').innerHTML = _isFirstRun()
+      ? _onboardHtml()
+      : `<div class="empty">${i18n.t('dashboard.noTasksRunning')}</div>`;
     S.prevRunningStr = _runningIdentity(S.status.running, S.cfg);
     S.prevGaugeStructStr = _gaugeStructureKey(S.status, S.cfg);
     tqRecordSparks();
@@ -159,6 +163,63 @@ export async function renderDashboard() {
   S.prevRunningStr = _runningIdentity(S.status.running, S.cfg);
   S.prevGaugeStructStr = _gaugeStructureKey(S.status, S.cfg);
   tqRecordSparks();
+}
+
+const _FIRST_RUN_CMD = 'tq run --ram 1 -- python -c "print(42)"';
+const _DASH_WAITING_MAX = 6;
+
+/** Switch to the Queue tab, as its nav button would. */
+export function dashOpenQueue() {
+  const btn = document.querySelector('nav button[data-tab="queue"]');
+  if (btn instanceof HTMLElement) btn.click();
+}
+
+/** Copy the first-run sample command, with "copied" feedback on the button. */
+export function dashCopyFirstRun(btn) {
+  copyText(_FIRST_RUN_CMD, btn).catch(() => {});
+}
+
+/** True when the daemon has never had a job: nothing queued, running or in history. */
+export function _isFirstRun() {
+  return !(S.status.running || []).length
+    && !(S.status.queued_count || 0)
+    && !(S.queueTotal || 0)
+    && !(S.historyTotal || (S.history || []).length);
+}
+
+export function _onboardHtml() {
+  return `<div class="onboard">
+    <h3 class="onboard-title">${i18n.t('onboard.title')}</h3>
+    <p class="onboard-body">${i18n.t('onboard.body')}</p>
+    <div class="onboard-cmd"><code>${escHtml(_FIRST_RUN_CMD)}</code>
+      <button type="button" class="cfg-btn" data-click="${tqAct([['dashCopyFirstRun', TQ_THIS]])}">${i18n.t('btn.copy')}</button></div>
+    <p class="onboard-hint">${i18n.t('onboard.yamlHint')}</p>
+  </div>`;
+}
+
+/**
+ * Dashboard "Waiting" card: queued jobs with the scheduler's reason shown as the main line,
+ * so an operator sees at a glance why work is not starting. Reads S.queue (current queue page).
+ */
+export function renderDashWaiting() {
+  const card = document.getElementById('dash-waiting-card');
+  const box = document.getElementById('dash-waiting');
+  if (!card || !box) return;
+  const queued = (S.queue || []).filter(t => t.status === 'queued');
+  if (!queued.length) { card.hidden = true; box.innerHTML = ''; return; }
+  card.hidden = false;
+  const shown = queued.slice(0, _DASH_WAITING_MAX);
+  const total = Math.max(S.status.queued_count || 0, queued.length);
+  const more = total - shown.length;
+  box.innerHTML = `<ul class="dash-waiting-list">${shown.map(t => {
+    const reason = waitReasonHtml(t) || `<div class="wait-reason wait-attn">${i18n.t('dashboard.waitingNoReason')}</div>`;
+    return `<li class="dash-waiting-row">
+      <div class="dash-waiting-reason">${reason}</div>
+      <div class="dash-waiting-task"><span class="run-proj" data-style="${projStyle(t.project||'')}">${escHtml(t.project||'')}</span> <span class="run-id">${escHtml(t.task_id)}</span>${t.priority != null ? ` <span class="dash-waiting-prio">p${escHtml(String(t.priority))}</span>` : ''}</div>
+    </li>`;
+  }).join('')}</ul>
+  <div class="dash-waiting-foot">${more > 0 ? `<span>${i18n.t('dashboard.waitingMore', {n: more})}</span>` : '<span></span>'}
+    <button type="button" class="cfg-btn" data-click="${tqAct([['dashOpenQueue']])}">${i18n.t('dashboard.openQueue')}</button></div>`;
 }
 
 export function _dashExpectedSec(project, taskId) {

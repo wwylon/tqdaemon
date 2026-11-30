@@ -65,6 +65,7 @@ _DESCRIPTIONS: dict[str, str] = {
     DEP_NEGATIVE: "Cancelled because a dependency ended with a negative result (on_dependency_negative: cancel)",
     STOP_RAM: "Stopped because host RAM exceeded the hard limit",
     STOP_VRAM: "Stopped because GPU VRAM exceeded the hard limit",
+    STOP_KILLED: "Killed by operator (hard stop — no checkpoint grace)",
     DEP_CANCELLED: "Cancelled because a dependency failed (on_dependency_failure: cancel) — tq retry <root> --downstream revives it",
     STOP_SCAVENGER: "Scavenger task cooperatively suspended to free capacity for other work; resumes when idle",
     STOP_DEPS: (
@@ -115,6 +116,7 @@ _CODE_TO_CATEGORY: dict[str, str] = {
     STOP_VRAM: _CATEGORY_OOM,
     STOP_DEPS: _CATEGORY_CANCELLED,
     STOP_SCAVENGER: _CATEGORY_CANCELLED,
+    STOP_KILLED: _CATEGORY_CANCELLED,
     DEP_CANCELLED: _CATEGORY_CANCELLED,
     INFRA_WORKER_LOST: _CATEGORY_INFRA,
     INFRA_CLOCK_JUMP: _CATEGORY_INFRA,

@@ -27,10 +27,10 @@ from tqdaemon.db import open_db
 # "running" is intentionally excluded: the daemon's zombie detector flips any
 # running row with no live process to interrupted within one scheduler tick.
 _STATUSES = [
-    ("completed",   0, 55),
-    ("failed",      0, 20),
+    ("completed", 0, 55),
+    ("failed", 0, 20),
     ("interrupted", 0, 15),
-    ("stopped",     0, 10),
+    ("stopped", 0, 10),
 ]
 
 _COMMANDS = ["python", "python", "bash", "uv"]
@@ -51,12 +51,14 @@ def _weighted() -> tuple[str, int]:
 
 
 def _resources() -> str:
-    return json.dumps({
-        "cpu_cores":    random.choice([1, 2, 4]),
-        "ram_gib":      round(random.choice([0.25, 0.5, 1.0, 2.0]), 2),
-        "gpu_vram_gib": random.choice([0.0, 0.0, 0.0, 4.0, 8.0]),
-        "locks": [],
-    })
+    return json.dumps(
+        {
+            "cpu_cores": random.choice([1, 2, 4]),
+            "ram_gib": round(random.choice([0.25, 0.5, 1.0, 2.0]), 2),
+            "gpu_vram_gib": random.choice([0.0, 0.0, 0.0, 4.0, 8.0]),
+            "locks": [],
+        }
+    )
 
 
 def main() -> int:
@@ -90,10 +92,20 @@ def main() -> int:
                      enqueued_at, updated_at, dispatch)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local')
                 """,
-                (proj, task_id, prio, status, cmd,
-                 json.dumps(["--stress"]),
-                 res, desc, json.dumps([tag]),
-                 enabled, enqueued, enqueued),
+                (
+                    proj,
+                    task_id,
+                    prio,
+                    status,
+                    cmd,
+                    json.dumps(["--stress"]),
+                    res,
+                    desc,
+                    json.dumps([tag]),
+                    enabled,
+                    enqueued,
+                    enqueued,
+                ),
             )
             inserted += 1
 

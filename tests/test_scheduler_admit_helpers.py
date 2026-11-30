@@ -125,6 +125,34 @@ def test_p6_disabled_never_picks(monkeypatch):
     assert top is None and key is None
 
 
+def test_p6_skips_hold_when_top_never_fits_host(monkeypatch):
+    """F-417: est RAM above soft limit must not P6-reserve (starves the queue)."""
+    from types import SimpleNamespace
+
+    top = {"project": "ml-training", "task_id": "needs-big-ram", "resources": "{}"}
+    monkeypatch.setattr(scheduler, "pick_reservation_top", lambda *a: top)
+    monkeypatch.setattr(scheduler, "row_resources", lambda _r: {"cpu_cores": 1, "ram_gib": 512.0})
+    monkeypatch.setattr(
+        scheduler,
+        "estimate_task_resources",
+        lambda *a, **k: {"ram_gib": 512.0, "vram_gib": 0.0, "source": "declared"},
+    )
+    monkeypatch.setattr(scheduler, "_warm_vram_admit_gib", lambda vram, *a: float(vram))
+    monkeypatch.setattr(scheduler, "get_last_run_for_task", lambda *a: None)
+    budget = SimpleNamespace(
+        ram_limit=61.6,
+        gpu_limit=6.0,
+        ram_live=40.0,
+        gpus=[],
+        fits=lambda *a, **k: (False, "RAM"),
+        antiflap_ram=lambda *_a: (False, ""),
+        reserve=lambda *a: (_ for _ in ()).throw(AssertionError("must not reserve")),
+    )
+    state: dict = {}
+    _top, key, ram, vram = scheduler._p6_reserve_top(None, [top], None, 60, state, budget, {}, {}, None, 1.0, 5)
+    assert _top is top and key is None and ram == 0.0 and vram == 0.0 and state == {}
+
+
 def test_resettle_budget_keeps_reservations():
     """F-225: the admit_settle_sec re-seed must not erase holds and unsettled reservations."""
     from types import SimpleNamespace

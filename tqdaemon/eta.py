@@ -48,18 +48,30 @@ def _timing(metrics_json: Any) -> dict | None:
 
 
 def remaining(
-    *, progress_pct: Any, timing: dict | None, elapsed_sec: Any, predicted_sec: Any
+    *,
+    progress_pct: Any,
+    timing: dict | None,
+    elapsed_sec: Any,
+    predicted_sec: Any,
+    prior_elapsed_sec: Any = None,
 ) -> tuple[float, str] | None:
-    """(seconds left, basis) or None when there is nothing to estimate from."""
+    """(seconds left, basis) or None when there is nothing to estimate from.
+
+    ``prior_elapsed_sec`` is wall time from earlier interrupted/stopped runs of the same
+    attempt (since the last completed run). Average/history bases use prior + this run so a
+    restart does not pretend the work started at 0%.
+    """
     pct, elapsed, predicted = _num(progress_pct), _num(elapsed_sec), _num(predicted_sec)
+    prior = _num(prior_elapsed_sec) or 0.0
     rate = _num((timing or {}).get("rate"))
     if pct is not None and 0 <= pct < 100:
         if rate and rate > 0:
             return (100.0 - pct) / rate, "rate"
-        if pct > 0 and elapsed and elapsed > 0:
-            return elapsed / pct * (100.0 - pct), "average"
+        total = (elapsed or 0.0) + prior
+        if pct > 0 and total > 0:
+            return total / pct * (100.0 - pct), "average"
     if pct is None and predicted and predicted > 0 and elapsed is not None:
-        return max(0.0, predicted - elapsed), "history"
+        return max(0.0, predicted - (elapsed + prior)), "history"
     return None
 
 
@@ -78,12 +90,14 @@ def build_eta(
     wall_sec: Any,
     predicted_sec: Any,
     now: float | None = None,
+    prior_elapsed_sec: Any = None,
 ) -> dict[str, Any] | None:
     """The ``eta`` block for a task from its latest run; None when there is nothing useful to say.
 
     Running: ``remaining_sec`` and ``finish_at``. A run that ended before finishing (stopped,
     interrupted, suspended, failed): the frozen estimate with ``at_stop: true`` and ``stopped_at``.
     A task that never ran (or whose last run completed): ``typical_sec`` only, when known.
+    ``prior_elapsed_sec`` counts earlier runs of this attempt (see :func:`remaining`).
     """
     now = time.time() if now is None else now
     predicted = _num(predicted_sec)
@@ -100,7 +114,11 @@ def build_eta(
             except (TypeError, ValueError):
                 elapsed = None
         est = remaining(
-            progress_pct=progress_pct, timing=_timing(metrics_json), elapsed_sec=elapsed, predicted_sec=predicted
+            progress_pct=progress_pct,
+            timing=_timing(metrics_json),
+            elapsed_sec=elapsed,
+            predicted_sec=predicted,
+            prior_elapsed_sec=prior_elapsed_sec,
         )
         if est:
             left, basis = est
@@ -110,7 +128,11 @@ def build_eta(
             out["text"] = f"~{fmt_duration(left)} left ({basis})"
     elif ended_early:
         est = remaining(
-            progress_pct=progress_pct, timing=_timing(metrics_json), elapsed_sec=wall_sec, predicted_sec=predicted
+            progress_pct=progress_pct,
+            timing=_timing(metrics_json),
+            elapsed_sec=wall_sec,
+            predicted_sec=predicted,
+            prior_elapsed_sec=prior_elapsed_sec,
         )
         if est:
             left, basis = est
@@ -149,6 +171,16 @@ def task_eta(conn: sqlite3.Connection, project: str, task_id: str, *, now: float
             timing = json.loads(r["progress_timing"])
         except (TypeError, ValueError):
             timing = None
+    prior = 0.0
+    run_id_row = conn.execute(
+        "SELECT MAX(run_id) AS rid FROM runs WHERE project = ? AND task_id = ?",
+        (project, task_id),
+    ).fetchone()
+    rid = int(run_id_row["rid"]) if run_id_row and run_id_row["rid"] is not None else None
+    if rid is not None and r["run_status"] == "running":
+        from tqdaemon._db_tasks import prior_run_seconds
+
+        prior = prior_run_seconds(conn, project, task_id, rid)
     return build_eta(
         task_status=r["task_status"],
         run_status=r["run_status"],
@@ -159,4 +191,5 @@ def task_eta(conn: sqlite3.Connection, project: str, task_id: str, *, now: float
         wall_sec=r["wall_sec"],
         predicted_sec=r["predicted_duration_sec"],
         now=now,
+        prior_elapsed_sec=prior,
     )

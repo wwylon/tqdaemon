@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from tqdaemon.config import cfg_bool
+
 
 def retry_task_op(
     home: Path,
@@ -299,7 +301,7 @@ def patch_op(
                 return {"ok": False, "applied": applied, "message": f"project not registered: {project}"}
             upsert_task(
                 conn,
-                parse_task_yaml(path, proj, allow_remote_notify=bool(get_config(conn).get("notify_allow_remote"))),
+                parse_task_yaml(path, proj, allow_remote_notify=cfg_bool(get_config(conn), "notify_allow_remote")),
             )
             return {"ok": True, "applied": applied, "message": f"patched {', '.join(applied)}"}
         finally:

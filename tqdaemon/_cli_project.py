@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from tqdaemon._cli_helpers import EXIT_UNREACHABLE, _daemon_running, _db, offline_sqlite_write_blocked
+from tqdaemon.config import cfg_bool
 from tqdaemon.waiting import print_wait_hint
 
 
@@ -1001,7 +1002,7 @@ def _suite_set_enabled(home: Path, conn, suite_name: str, value: bool) -> int:
     from tqdaemon.yaml_patch import patch_task_yaml
 
     projects = load_projects(home)
-    allow_remote = bool(get_config(conn).get("notify_allow_remote"))
+    allow_remote = cfg_bool(get_config(conn), "notify_allow_remote")
     rows = conn.execute("SELECT project, task_id, yaml_source FROM tasks WHERE suite=?", (suite_name,)).fetchall()
     n = 0
     for row in rows:

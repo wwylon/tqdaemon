@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -76,6 +77,7 @@ def test_cap_note_accepts_sqlite_row(tmp_path: Path) -> None:
     row = get_task(db, "p", "t1")
     assert not hasattr(row, "get")  # sqlite3.Row has no .get
     run = object.__new__(ActiveRun)
+    run._log_lock = threading.Lock()  # F-416: __new__ bypasses ActiveRun.__init__
     run.task_row = row
     run._log_file = open(tmp_path / "log.txt", "w", encoding="utf-8")
     run.note_cap_reached()

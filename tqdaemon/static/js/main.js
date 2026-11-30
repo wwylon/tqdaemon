@@ -11,16 +11,16 @@ import { loadAudit, tqRollbackConfig, tqExportAudit } from './views/audit.js';
 import { loadMessages, tqAckMessage, tqAckAllMessages, tqToggleMessagesAll, loadSubscriptions, tqSaveSubscription } from './views/messages.js';
 import { loadApiTokens, tqCreateToken, tqRevokeToken, tqRotateToken, tqCopyOnceToken } from './views/tokens.js';
 import { loadSchedules, tqSelectSchedule, tqNewSchedule, tqSchedRun, tqSchedPause, tqSchedResume } from './views/schedule.js';
-import { loadAlerts, tqPatchSystemAlert, tqRequestNotifPermission } from './views/alerts.js';
+import { loadAlerts, tqPatchSystemAlert, tqPatchTaskToasts, tqRequestNotifPermission } from './views/alerts.js';
 import { loadUsage, setUsageRange, setUsageType, tqToggleUsageSeries } from './views/usage.js';
 import { onHistorySearchInput, clearHistorySearch, setHistoryFilter, sortHistory, loadMoreHistory, loadPrevHistory, renderHistory, toggleHistoryPageHist, toggleHistoryCardHist, searchAllLogs, tqExportHistory, openLogSearchRun } from './views/history.js';
 import { onQueueSearchInput, _syncQueueSearchClear, _resetQueueSearchForFilter, clearQueueSearch, setQueueFilter, setQueueProject, sortQueue, renderQueue, goQueuePage, _depMeta, _depTagsHtml, _queueDepHtml, _queueSelKey, _progressPct, _lastRunProgressHtml, _flashQueueRow, _reapplyQueueFlash, gotoQueueDep, gotoQueueProject } from './views/queue.js';
-import { renderDashboard, _dashExpectedSec, _ensureDashStats, toggleDashHist, renderWorkers } from './views/dashboard.js';
+import { renderDashboard, _dashExpectedSec, _ensureDashStats, toggleDashHist, renderWorkers, renderDashWaiting, dashOpenQueue, dashCopyFirstRun } from './views/dashboard.js';
 import { _fitsNowHtml, tqRefreshFitsNow } from './components/fitsnow.js';
 import { loadDeps, renderDag, showDagTip, hideDagTip, dagNodeClick, hideDagCtxMenu, showDagCtxMenu, _dagRefreshAfterAction, _dagResetView, dagCtxStop, dagCtxRetry, dagCtxForce, dagCtxMarkProcessed, dagCtxEnable, tqDagZoomBy, tqDagScaleFrom, tqDagFocus, tqDagClearFocus } from './views/deps.js';
 import { loadGroups, groupStop, groupRetry, _populateGroupChips, _updateGroupChips, _toggleGroupBar, setGroupFilter, viewGroupInQueue } from './views/groups.js';
 import { loadResources, loadHardware, renderClusterUsage, renderResourceBars, renderHardware, gpuProcessesHtml, saveResLimits, toggleResPanel } from './views/resources.js';
-import { _closeGenModal, openModal, openAlert, openConfirm, openYamlModal, closeYamlModal, yamlModalToggleEdit, yamlModalSave, yamlModalCheck, yamlModalLoadPrevious, getResourceModalRunId, _resourceModalBodyHtml, showResourceModal, compareRun, closeResourceModal, yamlModalCopy, showToast, showAnchorToast, showUndoToast } from './components/modals.js';
+import { _closeGenModal, openModal, openAlert, openConfirm, openYamlModal, closeYamlModal, yamlModalToggleEdit, yamlModalSave, yamlModalCheck, yamlModalLoadPrevious, getResourceModalRunId, _resourceModalBodyHtml, showResourceModal, compareRun, closeResourceModal, yamlModalCopy, showToast, showAnchorToast, showUndoToast, openNewTaskModal, closeNewTaskModal, newTaskApplyPreset, newTaskSubmit, NEW_TASK_PRESETS } from './components/modals.js';
 import { _pageSize, setQueueActive, _captureLogScrollStates, _restoreLogScrollStates, tab, jumpToStatus, _isRestartStatus, _requeueLabel } from './core/nav.js';
 import { tqHeaderProject, tqProjectQuery, tqLoadTab, tqLoop, tqSetLang, tqRefreshBusy, tqTimelineBusy, tqMobSearchInput, tqSelectVisibleFrom, tqBusy, tqRefreshActivePage, _showPageEmpty } from './core/loader.js';
 import { tqAppendLogText, tqCloseLog, tqClearLogView, tqOpenLogPanel, tqLoadStaticLog, tqSetLogFilter, tqSetLogLevel, tqToggleLogWrap, tqDownloadLog, tqLogFilterRegex, tqLogJumpFirstError, tqToggleLogPause } from './components/logdock.js';
@@ -60,6 +60,7 @@ const _exports = {
   tqPaletteItems, tqPaletteFilter,
   loadResources, loadHardware, renderClusterUsage, renderResourceBars, renderHardware, gpuProcessesHtml, saveResLimits, toggleResPanel,
   _closeGenModal, openModal, openAlert, openConfirm, openYamlModal, closeYamlModal, yamlModalToggleEdit, yamlModalSave, yamlModalCheck, yamlModalLoadPrevious, getResourceModalRunId, _resourceModalBodyHtml, showResourceModal, compareRun, closeResourceModal, yamlModalCopy, showToast, showAnchorToast,
+  openNewTaskModal, closeNewTaskModal, newTaskApplyPreset, newTaskSubmit, NEW_TASK_PRESETS,
   _pageSize, setQueueActive, _captureLogScrollStates, _restoreLogScrollStates, tab, jumpToStatus, _isRestartStatus, _requeueLabel,
   tqHeaderProject, tqProjectQuery, tqLoadTab, tqLoop, tqSetLang, tqRefreshBusy, tqTimelineBusy, tqMobSearchInput, tqSelectVisibleFrom, tqBusy, tqRefreshActivePage, _showPageEmpty,
   tqAppendLogText, tqCloseLog, tqClearLogView, tqOpenLogPanel, tqLoadStaticLog, tqLogJumpFirstError,
@@ -84,7 +85,7 @@ const _exports = {
   toggleNotifPanel, _notifMarkRead, tqAlertDetailHtml, tqToggleAlertDetail, _openAlertsTab, _fetchNotifications, _renderNotifPanel, tqSetNotifTypeFilter, tqSetNotifProjectFilter, tqSyncQuietIndicator, tqNotifKey, tqDedupeAlertToasts,
   loadGroups, groupStop, groupRetry, _populateGroupChips, _updateGroupChips, _toggleGroupBar, setGroupFilter, viewGroupInQueue,
   loadDeps, renderDag, showDagTip, hideDagTip, dagNodeClick, hideDagCtxMenu, showDagCtxMenu, _dagRefreshAfterAction, _dagResetView, dagCtxStop, dagCtxRetry, dagCtxForce, dagCtxMarkProcessed, dagCtxEnable, tqDagZoomBy, tqDagScaleFrom,
-  toggleDashLog, refreshDashLog, tailDashLog, renderDashboard, _dashExpectedSec, _ensureDashStats, toggleDashHist, renderWorkers,
+  toggleDashLog, refreshDashLog, tailDashLog, renderDashboard, _dashExpectedSec, _ensureDashStats, toggleDashHist, renderWorkers, renderDashWaiting, dashOpenQueue, dashCopyFirstRun,
   _fitsNowHtml, tqRefreshFitsNow,
   toggleQueueLog, tailQueueLog,
   onQueueSearchInput, _syncQueueSearchClear, _resetQueueSearchForFilter, clearQueueSearch, setQueueFilter, setQueueProject, sortQueue, renderQueue, goQueuePage, _depMeta, _depTagsHtml, _queueDepHtml, _queueSelKey, _progressPct, _lastRunProgressHtml, _flashQueueRow, _reapplyQueueFlash, gotoQueueDep, gotoQueueProject,
@@ -96,7 +97,7 @@ const _exports = {
   loadMessages, tqAckMessage, tqAckAllMessages, tqToggleMessagesAll, loadSubscriptions, tqSaveSubscription,
   loadApiTokens, tqCreateToken, tqRevokeToken, tqRotateToken, tqCopyOnceToken,
   loadSchedules, tqSelectSchedule, tqNewSchedule, tqSchedRun, tqSchedPause, tqSchedResume,
-  loadAlerts, tqPatchSystemAlert, tqRequestNotifPermission,
+  loadAlerts, tqPatchSystemAlert, tqPatchTaskToasts, tqRequestNotifPermission,
   escHtml, jsq, taskKey, qrowId, domIdPart, fmt, dur,
   _appendLog: appendLog, _LOG_CAP_CHARS: LOG_CAP_CHARS,
   tqEventSource, openStream, _fetchJson: fetchJson, _fetchJsonEtag: fetchJsonEtag,
@@ -159,6 +160,8 @@ const _ACTION_ONLY = new Set([
   '_dashExpectedSec',
   '_ensureDashStats',
   'toggleDashHist',
+  'dashOpenQueue',
+  'dashCopyFirstRun',
   '_fitsNowHtml',
   'tailQueueLog',
   'onQueueSearchInput',

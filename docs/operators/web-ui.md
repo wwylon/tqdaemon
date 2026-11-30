@@ -18,6 +18,8 @@ Below 768px the rail is icon-only. Labels return when the window is wider.
 
 {{topic:page-queue}}
 
+Queue toolbar **+ New task** opens preset YAML (CPU / regression / PyTorch / Ollama) and creates via `POST /api/cli/add` (same path as `tq submit` / `tq run`).
+
 {{topic:page-dashboard}}
 
 {{topic:page-history}}

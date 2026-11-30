@@ -1,4 +1,5 @@
 """Lie about progress without doing real work (progress-sanity fixture)."""
+
 from __future__ import annotations
 
 import time

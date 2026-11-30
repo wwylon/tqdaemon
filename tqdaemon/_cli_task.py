@@ -22,6 +22,7 @@ from tqdaemon._cli_helpers import (
 )
 from tqdaemon._db_tasks import get_task, get_task_status
 from tqdaemon._time import parse_iso as _parse_iso
+from tqdaemon.config import cfg_bool
 from tqdaemon.jsonutil import json_list, parse_json_obj
 from tqdaemon.rows import has_col, row_get, row_resources
 
@@ -561,7 +562,7 @@ def cmd_patch(home: Path, key: str, pairs: list[str], *, force: bool = False) ->
         db.close()
         print(f"Error: project {project} not registered.")
         return 1
-    upsert_task(db, parse_task_yaml(path, proj, allow_remote_notify=bool(get_config(db).get("notify_allow_remote"))))
+    upsert_task(db, parse_task_yaml(path, proj, allow_remote_notify=cfg_bool(get_config(db), "notify_allow_remote")))
     db.close()
     rc = _report_patch(
         key,
@@ -677,7 +678,7 @@ def _enable_tasks_for_retry(home: Path, project: str, task_ids: list[str]) -> li
     if proj is None:
         return []
     db = open_db(_db(home))
-    allow_remote = bool(get_config(db).get("notify_allow_remote"))
+    allow_remote = cfg_bool(get_config(db), "notify_allow_remote")
     enabled: list[str] = []
     for tid in task_ids:
         row = get_task(db, project, tid)
@@ -905,7 +906,7 @@ def cmd_reverify(home: Path, root_key: str, up_to: str) -> int:
         db.close()
         print(f"Error: project {project} not registered.")
         return 1
-    allow_remote = bool(get_config(db).get("notify_allow_remote"))
+    allow_remote = cfg_bool(get_config(db), "notify_allow_remote")
 
     def _patch_enabled(tid: str, value: bool) -> None:
         row = get_task(db, project, tid)

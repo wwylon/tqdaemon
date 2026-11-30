@@ -1,4 +1,5 @@
 """Print one progress line then hang (freeze-detection fixture)."""
+
 from __future__ import annotations
 
 import argparse

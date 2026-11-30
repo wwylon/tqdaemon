@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from tqdaemon._db_tasks import get_task
+from tqdaemon.config import cfg_bool
 from tqdaemon.jsonutil import json_list
 from tqdaemon.rows import has_col, row_get
 
@@ -116,7 +117,7 @@ def _precheck_services(rdb: sqlite3.Connection, db_key: str, cfg: dict) -> dict[
     """
     from tqdaemon.scheduler import check_services_cached
 
-    allow_remote = bool(cfg.get("notify_allow_remote"))
+    allow_remote = cfg_bool(cfg, "notify_allow_remote")
     svc_cache_at, pre_queued = _QUEUED_SVC_CACHE.get(db_key, (0.0, []))
     if not pre_queued or time.monotonic() - svc_cache_at >= _QUEUED_SVC_CACHE_TTL:
         pre_queued = rdb.execute(
@@ -451,7 +452,7 @@ def _claim_next_remote_task(
             dep_status=_dep_status,
             online_workers=1,
             running_locks=occupancy.get("running_locks") or set(),
-            allow_remote=bool(config.get("notify_allow_remote")),
+            allow_remote=cfg_bool(config, "notify_allow_remote"),
         )
 
     def _ctx_for_select(row):

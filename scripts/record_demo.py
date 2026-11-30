@@ -27,25 +27,28 @@ ROOT = Path(__file__).resolve().parents[1]
 GIF = ROOT / "docs" / "assets" / "demo.gif"
 STAMP = GIF.with_suffix(".gif.sha")
 
-# project -> [(task_id, steps, cpu, depends_on | None, fail_at)]
+# project -> [(task_id, steps, cpu, depends_on | None, fail_at, ram_gib)]
+# ram_gib >> host soft limit → stays waiting (tq.block.resources) so the queue shows why-math.
 DEMO = {
     "ml-training": [
-        ("train-model", 150, 1, None, 0),
-        ("evaluate", 90, 1, "train-model", 0),
-        ("export-onnx", 50, 1, "evaluate", 0),
+        ("train-model", 150, 1, None, 0, 0.5),
+        ("evaluate", 90, 1, "train-model", 0, 0.5),
+        ("export-onnx", 50, 1, "evaluate", 0, 0.5),
+        ("needs-big-ram", 40, 1, None, 0, 512.0),
     ],
     "data-pipeline": [
-        ("ingest-logs", 120, 1, None, 0),
-        ("clean-dedupe", 90, 1, "ingest-logs", 0),
-        ("nightly-report", 30, 1, None, 6),
+        ("ingest-logs", 120, 1, None, 0, 0.5),
+        ("clean-dedupe", 90, 1, "ingest-logs", 0, 0.5),
+        ("nightly-report", 30, 1, None, 6, 0.5),
     ],
     "render-farm": [
-        ("render-scene-01", 150, 1, None, 0),
-        ("render-scene-02", 150, 1, None, 0),
-        ("encode-video", 60, 1, "render-scene-02", 0),
+        ("render-scene-01", 150, 1, None, 0, 0.5),
+        ("render-scene-02", 150, 1, None, 0, 0.5),
+        ("encode-video", 60, 1, "render-scene-02", 0, 0.5),
     ],
 }
-TOUR = [("queue", 12), ("dashboard", 8), ("deps", 6), ("timeline", 8), ("queue", 5)]
+# Frame counts kept modest so a busy host still finishes under Playwright timeouts.
+TOUR = [("queue", 10), ("dashboard", 6), ("deps", 4), ("timeline", 6), ("queue", 4)]
 
 
 def _inputs_hash() -> str:
@@ -77,14 +80,18 @@ def _write_demo(tmp: Path) -> str:
         (root / "scripts").mkdir()
         shutil.copy(ROOT / "fixtures" / "demo" / "demo_task.py", root / "scripts" / "demo_task.py")
         projects += f"  {name}:\n    root: {root.as_posix()}\n"
-        for tid, steps, cpu, dep, fail_at in tasks:
+        for tid, steps, cpu, dep, fail_at, ram in tasks:
             extra = f', "--fail-at", "{fail_at}"' if fail_at else ""
             deps = f"depends_on: [{dep}]\n" if dep else ""
+            desc = "blocked until RAM frees (demo)" if ram >= 100 else tid.replace("-", " ")
+            # Low priority on the impossible-RAM task so it is not P6 reservation-top
+            # (F-417); still shows tq.block.resources for the why drawer in the GIF.
+            pri = 10 if ram >= 100 else 50
             (q / f"{tid}.yaml").write_text(
-                f"task_id: {tid}\ndescription: {tid.replace('-', ' ')}\ncommand: python\n"
+                f"task_id: {tid}\ndescription: {desc}\ncommand: python\n"
                 f'args: ["scripts/demo_task.py", "--steps", "{steps}"{extra}]\n'
-                f"wall_clock_cap_sec: 600\npriority: 50\nenabled: true\n{deps}"
-                f"resources:\n  cpu_cores: {cpu}\n  ram_gib: 0.5\ndispatch: local\n",
+                f"wall_clock_cap_sec: 600\npriority: {pri}\nenabled: true\n{deps}"
+                f"resources:\n  cpu_cores: {cpu}\n  ram_gib: {ram}\ndispatch: local\n",
                 encoding="utf-8",
             )
     return projects
@@ -95,25 +102,61 @@ def _health(port: int) -> dict:
         return json.load(r)
 
 
+def _cdp_png(pg) -> bytes:
+    """Capture via CDP — skips Playwright's font-ready wait that times out on busy hosts."""
+    import base64
+
+    cdp = pg.context.new_cdp_session(pg)
+    try:
+        data = cdp.send("Page.captureScreenshot", {"format": "png", "fromSurface": True})
+        return base64.b64decode(data["data"])
+    finally:
+        cdp.detach()
+
+
 def _record(port: int) -> list:
     from PIL import Image
     from playwright.sync_api import sync_playwright
 
     frames: list = []
     with sync_playwright() as p:
-        b = p.chromium.launch()
+        b = p.chromium.launch(args=["--disable-dev-shm-usage", "--disable-gpu"])
         pg = b.new_page(viewport={"width": 1200, "height": 675})
-        pg.set_default_timeout(90_000)
+        pg.set_default_timeout(60_000)
         try:
             for page, n in TOUR:
-                pg.goto(f"http://127.0.0.1:{port}/?page={page}", wait_until="domcontentloaded")
+                url = f"http://127.0.0.1:{port}/?page={page}"
+                for attempt in range(2):
+                    try:
+                        pg.goto(url, wait_until="commit", timeout=45_000)
+                        break
+                    except Exception:  # noqa: BLE001
+                        if attempt:
+                            raise
+                        pg.wait_for_timeout(1500)
                 # wait on the element, not a sleep (wait_for_function is blocked by the UI's CSP)
-                pg.get_by_text("Loading...").first.wait_for(state="hidden")
-                pg.wait_for_timeout(2500)
+                pg.get_by_text("Loading...").first.wait_for(state="hidden", timeout=45_000)
+                pg.wait_for_timeout(2000)
+                if page == "queue":
+                    # open drawer on the RAM-blocked task so the GIF shows live why/resource math
+                    try:
+                        pg.get_by_text("needs-big-ram", exact=False).first.click(timeout=5000)
+                        pg.wait_for_timeout(800)
+                        why = pg.locator("[data-click*='tqDrawerWhy'], button:has-text('Why')").first
+                        if why.count():
+                            why.click(timeout=3000)
+                            pg.wait_for_timeout(1200)
+                    except Exception:  # noqa: BLE001 - demo still useful without the drawer click
+                        pass
                 for i in range(n):
-                    im = Image.open(io.BytesIO(pg.screenshot())).convert("RGB").resize((960, 540), Image.LANCZOS)
+                    try:
+                        png = _cdp_png(pg)
+                    except Exception:  # noqa: BLE001 - fall back to Playwright screenshot once
+                        pg.wait_for_timeout(400)
+                        png = pg.screenshot(timeout=15_000)
+                    im = Image.open(io.BytesIO(png)).convert("RGB").resize((960, 540), Image.LANCZOS)
                     frames.append((im, 1000 if i < n - 1 else 1400))
-                    pg.wait_for_timeout(900)
+                    pg.wait_for_timeout(700)
         finally:
             b.close()
     return frames
@@ -148,12 +191,18 @@ def main() -> int:
     started = False
     try:
         # demo-only limits: the recording host is usually busy; this never touches the live queue
-        for kv in (f"web_port={port}", "ram_limit_pct=97", "cpu_limit_pct=100", "scheduler_interval_sec=2"):
+        for kv in (
+            f"web_port={port}",
+            "ram_limit_pct=97",
+            "cpu_limit_pct=100",
+            "scheduler_interval_sec=2",
+            "reservation_max_ticks=0",  # demo: no P6 hold; why-math still from fits()
+        ):
             _tq(env, "config", "set", kv)
         r = _tq(env, "start")
         started = True
         if r.returncode != 0:
-            print(r.stdout, r.stderr)
+            print(r.stdout, r.stderr, flush=True)
             return 1
         deadline = time.time() + 300
         while time.time() < deadline:
@@ -164,8 +213,8 @@ def main() -> int:
                 pass
             time.sleep(2)
         else:
-            print("demo tasks never reached 2 running (host too busy?):")
-            print(_tq(env, "list").stdout[-2000:])
+            print("demo tasks never reached 2 running (host too busy?):", flush=True)
+            print(_tq(env, "list").stdout[-2000:], flush=True)
             return 1
         frames = _record(port)
     finally:
@@ -179,7 +228,7 @@ def main() -> int:
     q[0].save(GIF, save_all=True, append_images=q[1:], duration=[d for _, d in frames], loop=0, optimize=True)
     STAMP.write_text(want + "\n")
     size = GIF.stat().st_size / 1e6
-    print(f"wrote {GIF} ({len(frames)} frames, {size:.2f} MB)")
+    print(f"wrote {GIF} ({len(frames)} frames, {size:.2f} MB)", flush=True)
     return 0 if size < 2.5 else 1
 
 

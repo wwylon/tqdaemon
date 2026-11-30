@@ -20,12 +20,13 @@ def test_eta_and_cpu_format():
     out = run_js(
         _js("""
 r.eta = [g._etaRemainingSec({ elapsed_sec: 100 }, null, 50), g._etaRemainingSec({ elapsed_sec: 100, prior_elapsed_sec: 100 }, 100, 25),
-         g._etaRemainingSec({}, 0, 50), g._etaRemainingSec({ elapsed_sec: 5 }, 5, 0), g._etaRemainingSec({ elapsed_sec: 5 }, 5, null)];
+         g._etaRemainingSec({}, 0, 50), g._etaRemainingSec({ elapsed_sec: 5 }, 5, 0), g._etaRemainingSec({ elapsed_sec: 5 }, 5, null),
+         g._etaRemainingSec({ elapsed_sec: 0, prior_elapsed_sec: 100 }, 0, 50)];
 S.cpuTotalCores = 8; r.cores = [g.fmtCpu(250), g.fmtCpu(12.5)];
 S.cpuTotalCores = 0; r.pct = g.fmtCpu(36.6);
 """)
     )
-    assert out["eta"] == [100, 600, None, None, None]
+    assert out["eta"] == [100, 600, None, None, None, 100]
     assert out["cores"] == ["20.0 cores", "1.0 cores"] and out["pct"] == "37%"
 
 

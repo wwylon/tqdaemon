@@ -476,3 +476,138 @@ export async function yamlModalLoadPrevious() {
   ta.value = one.yaml;
   showToast(i18n.t('yaml.loadedPrevious', { at: fmt(v.saved_at) }), 'info');
 }
+
+/** Preset YAML bodies for New Task (POST /api/cli/add). Placeholders: __TASK_ID__ */
+export const NEW_TASK_PRESETS = {
+  cpu: `task_id: __TASK_ID__
+description: CPU sweep
+command: python
+args: ["-c", "import time; print('(0%)'); time.sleep(2); print('(100%)')"]
+enabled: true
+wall_clock_cap_sec: 3600
+priority: 50
+dispatch: local
+resources:
+  cpu_cores: 1
+  ram_gib: 1
+`,
+  regression: `task_id: __TASK_ID__
+description: Regression test suite
+command: python
+args: ["-m", "pytest", "-q"]
+enabled: true
+wall_clock_cap_sec: 7200
+priority: 60
+dispatch: local
+resources:
+  cpu_cores: 2
+  ram_gib: 4
+`,
+  pytorch: `task_id: __TASK_ID__
+description: PyTorch GPU training
+command: python
+args: ["train.py"]
+enabled: true
+wall_clock_cap_sec: 86400
+priority: 70
+dispatch: local
+resources:
+  cpu_cores: 4
+  ram_gib: 16
+  gpu_vram_gib: 8
+`,
+  ollama: `task_id: __TASK_ID__
+description: Ollama batch inference
+command: python
+args: ["infer.py"]
+enabled: true
+wall_clock_cap_sec: 7200
+priority: 50
+dispatch: local
+resources:
+  cpu_cores: 2
+  ram_gib: 8
+  gpu_vram_gib: 6
+requires_services:
+  - name: ollama
+    min_vram_free_gib: 4
+`,
+};
+
+function _newTaskFillProjects() {
+  const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('new-task-project'));
+  if (!sel) return;
+  const cur = sel.value;
+  const names = (S.projects || []).map(/** @param {any} p */ p => (typeof p === 'string' ? p : p.name || p.id)).filter(Boolean);
+  sel.innerHTML = names.map(n => `<option value="${escHtml(String(n))}">${escHtml(String(n))}</option>`).join('');
+  const preferred = S.selectedProject && S.selectedProject !== 'all' ? S.selectedProject : '';
+  if (cur && names.includes(cur)) sel.value = cur;
+  else if (preferred && names.includes(preferred)) sel.value = preferred;
+}
+
+export function openNewTaskModal() {
+  const modal = document.getElementById('new-task-modal');
+  const err = document.getElementById('new-task-error');
+  if (err) err.style.display = 'none';
+  _newTaskFillProjects();
+  const idEl = /** @type {HTMLInputElement | null} */ (document.getElementById('new-task-id'));
+  if (idEl && !idEl.value) idEl.value = 'new-task';
+  newTaskApplyPreset('cpu');
+  if (modal) modal.style.display = 'flex';
+}
+
+export function closeNewTaskModal() {
+  const modal = document.getElementById('new-task-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+/** @param {string} key */
+export function newTaskApplyPreset(key) {
+  const ta = /** @type {HTMLTextAreaElement | null} */ (document.getElementById('new-task-yaml'));
+  const idEl = /** @type {HTMLInputElement | null} */ (document.getElementById('new-task-id'));
+  const body = NEW_TASK_PRESETS[key] || NEW_TASK_PRESETS.cpu;
+  const tid = (idEl && idEl.value.trim()) || 'new-task';
+  if (ta) ta.value = body.replaceAll('__TASK_ID__', tid);
+  document.querySelectorAll('[data-new-task-preset]').forEach(btn => {
+    btn.setAttribute('aria-pressed', btn.getAttribute('data-new-task-preset') === key ? 'true' : 'false');
+  });
+}
+
+export async function newTaskSubmit() {
+  const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('new-task-project'));
+  const ta = /** @type {HTMLTextAreaElement | null} */ (document.getElementById('new-task-yaml'));
+  const idEl = /** @type {HTMLInputElement | null} */ (document.getElementById('new-task-id'));
+  const err = document.getElementById('new-task-error');
+  if (err) err.style.display = 'none';
+  const project = sel && sel.value;
+  let yamlText = (ta && ta.value) || '';
+  const tid = (idEl && idEl.value.trim()) || '';
+  if (!project) {
+    if (err) { err.textContent = i18n.t('newtask.needProject'); err.style.display = 'block'; }
+    return;
+  }
+  if (tid && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(tid)) {
+    yamlText = yamlText.replace(/^task_id:\s*.*$/m, `task_id: ${tid}`);
+  }
+  try {
+    const r = await fetch('/api/cli/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-TQ-Via': 'web' },
+      body: JSON.stringify({ project, yaml_text: yamlText, filename: (tid || 'new-task') + '.yaml' }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) {
+      if (err) { err.textContent = j.error || i18n.t('modal.httpError', { status: r.status }); err.style.display = 'block'; }
+      return;
+    }
+    closeNewTaskModal();
+    const ids = j.task_ids || [];
+    showToast(i18n.t('newtask.created', { ids: ids.join(', ') || tid }), 'ok');
+    try {
+      const { refresh } = await import('../core/refresh.js');
+      await refresh();
+    } catch (_) { /* toast is enough if refresh fails */ }
+  } catch (e) {
+    if (err) { err.textContent = i18n.t('yaml.saveFailed', { error: String(e) }); err.style.display = 'block'; }
+  }
+}

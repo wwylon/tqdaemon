@@ -13,7 +13,7 @@ import { _etaRemainingSec, _gaugeStructureKey, _patchDashboardLive, _runningIden
 import { _populateSetBar } from '../components/setfilter.js';
 import { tqBusy, tqLoadTab, tqRefreshActivePage } from './loader.js';
 import { _captureLogScrollStates, _pageSize, _restoreLogScrollStates, jumpToStatus, setQueueActive } from './nav.js';
-import { renderDashboard, renderWorkers } from '../views/dashboard.js';
+import { renderDashboard, renderWorkers, renderDashWaiting } from '../views/dashboard.js';
 import { _populateGroupChips, _updateGroupChips, loadGroups } from '../views/groups.js';
 import { renderHistory } from '../views/history.js';
 import { renderQueue } from '../views/queue.js';
@@ -583,6 +583,7 @@ export async function refresh() {
       _patchDashboardLive();
     }
 
+    if (queueChanged) { try { renderDashWaiting(); } catch (e3) { console.error('[tq] renderDashWaiting threw:', e3); } }
     if (queueChanged || S.forceQueueRender) {
       S.forceQueueRender = false;
       try {

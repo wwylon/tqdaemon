@@ -68,6 +68,7 @@ _estimate_lock = threading.Lock()
 
 
 from tqdaemon._time import _now, _ts
+from tqdaemon.config import cfg_bool
 from tqdaemon.filters import (  # noqa: F401 - re-exported for existing callers
     MASTER_NODE_ID,
     FilterContext,
@@ -846,64 +847,74 @@ def _p6_reserve_top(
             if reservation_state.get("key") == _top_key:
                 reservation_state.clear()
         elif not _top_fits:
-            # Top task can't start yet. Update or start the reservation counter.
-            _new_p6_res = False
-            if reservation_state.get("key") == _top_key:
-                reservation_state["ticks"] = reservation_state.get("ticks", 0) + 1
+            # F-417: never P6-hold for a task that cannot fit this host even alone
+            # (est > soft RAM / GPU limit). A 512 GiB "show why blocked" demo task
+            # would otherwise reserve forever and starve every smaller runnable.
+            _never_fits_host = float(_top_est["ram_gib"]) > float(budget.ram_limit) or (
+                float(_top_gpu_admit) > 0.0 and float(_top_gpu_admit) > float(budget.gpu_limit)
+            )
+            if _never_fits_host:
+                if reservation_state.get("key") == _top_key:
+                    reservation_state.clear()
             else:
-                reservation_state.clear()
-                reservation_state["key"] = _top_key
-                reservation_state["ticks"] = 1
-                _new_p6_res = True
-            held = reservation_state["ticks"]
-            if held <= _res_max_ticks:
-                # Pre-hold only headroom not already in host RSS (e.g. a stopped
-                # task whose process tree has not released RAM yet — live already
-                # includes that footprint; reserving full est again double-counts
-                # in block_reason as live + hold + est).
-                _p6_overlap = 0.0
-                if _top_key in active_runs:
-                    _p6_overlap = float(active_runs[_top_key].current_ram_gib or 0.0)
-                elif _top_last and _top_last["status"] == STATUS_STOPPED:
-                    _peak = float(_top_last["peak_ram_gib"] or 0.0)
-                    if _peak > 0 and budget.ram_live >= _peak * 0.8:
-                        _p6_overlap = min(
-                            float(_top_est["ram_gib"]),
-                            _peak,
-                        )
-                _p6_hold_ram = max(0.0, float(_top_est["ram_gib"]) - _p6_overlap)
-                _p6_overlap_vram = 0.0
-                if _top_key in active_runs:
-                    _p6_overlap_vram = float(active_runs[_top_key].current_vram_gib or 0.0)
-                elif _top_last and _top_last["status"] == STATUS_STOPPED:
-                    _peak_vram = float(_top_last["peak_vram_gib"] or 0.0)
-                    if _peak_vram > 0:
-                        _live_vram = sum(float(g.get("vram_used_gib", 0.0)) for g in budget.gpus)
-                        if _live_vram >= _peak_vram * 0.8:
-                            _p6_overlap_vram = min(
-                                float(_top_gpu_admit),
-                                _peak_vram,
+                # Top task can't start yet. Update or start the reservation counter.
+                _new_p6_res = False
+                if reservation_state.get("key") == _top_key:
+                    reservation_state["ticks"] = reservation_state.get("ticks", 0) + 1
+                else:
+                    reservation_state.clear()
+                    reservation_state["key"] = _top_key
+                    reservation_state["ticks"] = 1
+                    _new_p6_res = True
+                held = reservation_state["ticks"]
+                if held <= _res_max_ticks:
+                    # Pre-hold only headroom not already in host RSS (e.g. a stopped
+                    # task whose process tree has not released RAM yet — live already
+                    # includes that footprint; reserving full est again double-counts
+                    # in block_reason as live + hold + est).
+                    _p6_overlap = 0.0
+                    if _top_key in active_runs:
+                        _p6_overlap = float(active_runs[_top_key].current_ram_gib or 0.0)
+                    elif _top_last and _top_last["status"] == STATUS_STOPPED:
+                        _peak = float(_top_last["peak_ram_gib"] or 0.0)
+                        if _peak > 0 and budget.ram_live >= _peak * 0.8:
+                            _p6_overlap = min(
+                                float(_top_est["ram_gib"]),
+                                _peak,
                             )
-                _p6_hold_vram = max(0.0, float(_top_gpu_admit) - _p6_overlap_vram)
-                if _p6_hold_ram > 0.0 or _p6_hold_vram > 0.0:
-                    budget.reserve(0, _p6_hold_vram, _p6_hold_ram)
-                _p6_hold_key = _top_key
-                if _new_p6_res:
+                    _p6_hold_ram = max(0.0, float(_top_est["ram_gib"]) - _p6_overlap)
+                    _p6_overlap_vram = 0.0
+                    if _top_key in active_runs:
+                        _p6_overlap_vram = float(active_runs[_top_key].current_vram_gib or 0.0)
+                    elif _top_last and _top_last["status"] == STATUS_STOPPED:
+                        _peak_vram = float(_top_last["peak_vram_gib"] or 0.0)
+                        if _peak_vram > 0:
+                            _live_vram = sum(float(g.get("vram_used_gib", 0.0)) for g in budget.gpus)
+                            if _live_vram >= _peak_vram * 0.8:
+                                _p6_overlap_vram = min(
+                                    float(_top_gpu_admit),
+                                    _peak_vram,
+                                )
+                    _p6_hold_vram = max(0.0, float(_top_gpu_admit) - _p6_overlap_vram)
+                    if _p6_hold_ram > 0.0 or _p6_hold_vram > 0.0:
+                        budget.reserve(0, _p6_hold_vram, _p6_hold_ram)
+                    _p6_hold_key = _top_key
+                    if _new_p6_res:
+                        print(
+                            f"[queue] {_ts()} reservation: holding {_p6_hold_ram:.1f} GiB RAM "
+                            f"+ {_p6_hold_vram:.1f} GiB VRAM for top task "
+                            f"{task_key(*_top_key)} (est src={_top_est['source']}"
+                            f"{f', {_p6_overlap:.1f} GiB already in live RSS' if _p6_overlap > 0 else ''})",
+                            flush=True,
+                        )
+                else:
+                    # Expired: let the queue run normally for one tick, then re-evaluate.
                     print(
-                        f"[queue] {_ts()} reservation: holding {_p6_hold_ram:.1f} GiB RAM "
-                        f"+ {_p6_hold_vram:.1f} GiB VRAM for top task "
-                        f"{task_key(*_top_key)} (est src={_top_est['source']}"
-                        f"{f', {_p6_overlap:.1f} GiB already in live RSS' if _p6_overlap > 0 else ''})",
+                        f"[queue] {_ts()} reservation expired for {task_key(*_top_key)} "
+                        f"after {held} ticks — releasing for one tick",
                         flush=True,
                     )
-            else:
-                # Expired: let the queue run normally for one tick, then re-evaluate.
-                print(
-                    f"[queue] {_ts()} reservation expired for {task_key(*_top_key)} "
-                    f"after {held} ticks — releasing for one tick",
-                    flush=True,
-                )
-                reservation_state.clear()
+                    reservation_state.clear()
         else:
             # Top task can run (or is no longer queued) — clear any reservation.
             if reservation_state.get("key") == _top_key:
@@ -1034,7 +1045,7 @@ def _start_local_run(conn, home: Path, project, row, key, use_resume: bool, grac
         graceful_stop_sec=graceful_stop,
         db_path=tqconfig.db_path(home),
     )
-    run.adoptable = bool(int(get_config(conn).get("adopt_on_restart", 0) or 0))
+    run.adoptable = cfg_bool(get_config(conn), "adopt_on_restart")
     err = run.start(use_resume=use_resume)
     if not err:
         return run
@@ -1626,7 +1637,7 @@ def _fit_and_start(p: _AdmitPass, row: Any, c: _Candidate) -> str:
         )
         ok = True
     if not ok and not c.force and c.gpu > 0 and p._unload_url and (fit_reason or "").startswith("GPU:"):
-        _maybe_unload_ollama(row, c.key, p._unload_url, allow_remote=bool(p.cfg.get("notify_allow_remote")))
+        _maybe_unload_ollama(row, c.key, p._unload_url, allow_remote=cfg_bool(p.cfg, "notify_allow_remote"))
     if not ok and not c.force:
         block_code, block_note = _resource_block(
             fit_reason,
@@ -1788,7 +1799,7 @@ def _admit_candidate(p: _AdmitPass, row: Any) -> str:
         if _svc_raw not in p._svc_cache:
             p._svc_cache[_svc_raw] = check_services_cached(
                 _svc_raw,
-                allow_remote=bool(p.cfg.get("notify_allow_remote")),
+                allow_remote=cfg_bool(p.cfg, "notify_allow_remote"),
                 system_info=p.system_info,
                 background=p._svc_background,
             )
@@ -1980,12 +1991,12 @@ def _local_admit_queued_body(
     _max_per_tick = int(cfg.get("admit_max_per_tick", 1))
     # F-270: settle sleeps on the scheduler thread; clamp so one tick cannot freeze for minutes.
     _settle_sec = min(2.0, max(0.0, float(cfg.get("admit_settle_sec", 0.0))))
-    _shadow = bool(int(cfg.get("admission_shadow_mode", 0)))
+    _shadow = cfg_bool(cfg, "admission_shadow_mode")
     _res_max_ticks = int(cfg.get("reservation_max_ticks", 60))
     _est_cache = _shared_estimate_cache(conn)
     _svc_cache: dict[str, tuple[str | None, str]] = {}
     # F-232: probes run off the tick (config escape hatch: service_probe_background=0).
-    _svc_background = bool(int(cfg.get("service_probe_background", 1)))
+    _svc_background = cfg_bool(cfg, "service_probe_background", True)
     _vram_ps_models: list[dict[str, Any]] | None = None
     for _qrow in queued:
         if not has_col(_qrow, "requires_services"):
@@ -1993,7 +2004,7 @@ def _local_admit_queued_body(
         _ps_url = _ollama_ps_url_from_services(_qrow["requires_services"] or "[]")
         if _ps_url:
             _vram_ps_models = _fetch_ollama_ps_models(
-                _ps_url, allow_remote=bool(cfg.get("notify_allow_remote")), background=_svc_background
+                _ps_url, allow_remote=cfg_bool(cfg, "notify_allow_remote"), background=_svc_background
             )
             break
     _admitted_this_tick = 0

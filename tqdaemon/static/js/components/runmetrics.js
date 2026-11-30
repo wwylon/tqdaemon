@@ -11,11 +11,12 @@ import { act as tqAct } from '../core/actions.js';
 /**
  * Seconds left for a running task, or null. Uses the whole running time — earlier runs it resumed
  * (prior_elapsed_sec) plus this run — so a restart does not reset the rate estimate.
+ * Prior alone is enough right after a restart (current elapsed may still be ~0).
  */
 export function _etaRemainingSec(t, elapsedSec, pct) {
   const el = (elapsedSec != null ? elapsedSec : t.elapsed_sec) || 0;
-  if (!(pct > 0) || !el) return null;
   const total = el + (t.prior_elapsed_sec || 0);
+  if (!(pct > 0) || !total) return null;
   return total / (pct / 100) - total;
 }
 

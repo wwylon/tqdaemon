@@ -62,6 +62,8 @@ from tqdaemon.models import (
     STATUS_SUSPENDED,
     task_key,
 )
+from tqdaemon.power import HostSleepState as _HostSleepState
+from tqdaemon.power import power_listener_main as _power_listener_main
 from tqdaemon.resources import detect_system, gpu_refresh_interval
 from tqdaemon.rows import has_col, row_resources
 from tqdaemon.runner import ActiveRun, build_process_children_map
@@ -757,6 +759,8 @@ class _UsageAccumulator:
                 proj = key[0]
                 vram = float(getattr(run, "current_vram_gib", 0.0))
                 cpu_delta = float(run.drain_cpu_seconds())
+                # I-001: column is named gpu_seconds but the value is VRAM GiB·seconds
+                # (vram_gib * wall interval). UI labels say VRAM·h after /3600.
                 gpu_delta = vram * interval
                 self.proj_gpu[proj] = self.proj_gpu.get(proj, 0.0) + gpu_delta
                 self.proj_cpu[proj] = self.proj_cpu.get(proj, 0.0) + cpu_delta
@@ -1609,9 +1613,10 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
             )
 
     # Host sleep inhibit while local runs are active (Windows; complements F-001).
+    from tqdaemon.config import cfg_bool
     from tqdaemon.power import set_prevent_sleep
 
-    set_prevent_sleep(bool(active_runs) and bool(int(cfg.get("prevent_sleep", 1))))
+    set_prevent_sleep(bool(active_runs) and cfg_bool(cfg, "prevent_sleep", True))
 
     # S3: re-queue tasks whose cron schedule fired
     _check_cron_schedule(conn, st.cron_state)
@@ -1709,101 +1714,6 @@ def idle_wait_and_fast_admit(env: TickEnv, st: TickState) -> None:
                 time.sleep(gap)
             # F-193: long fast-admit must not look like host-sleep on next tick.
             st.last_wall = time.time()
-
-
-@dataclass
-class _HostSleepState:
-    sleeping: bool = False
-    suspended_at: float = 0.0
-
-
-def _power_listener_main(
-    home: Path,
-    active_runs: dict,
-    host: _HostSleepState,
-    hw_refresh_now: Any,
-) -> None:
-    """Windows power-event listener: drain local runs on suspend, refresh hardware on resume."""
-    import ctypes
-    import ctypes.wintypes
-
-    user32 = ctypes.windll.user32
-    WM_POWERBROADCAST = 0x0218
-    PBT_APMSUSPEND = 4
-    PBT_APMRESUMESUSPEND = 7
-    PBT_APMRESUMEAUTOMATIC = 18
-
-    # 64-bit Windows: WPARAM/LPARAM are pointer-sized; use c_int64 to avoid overflow
-    WNDPROCTYPE = ctypes.WINFUNCTYPE(
-        ctypes.c_int64,
-        ctypes.wintypes.HWND,
-        ctypes.c_uint,
-        ctypes.c_int64,
-        ctypes.c_int64,
-    )
-
-    def _wndproc(hwnd, msg, wparam, lparam):
-        if msg == WM_POWERBROADCAST:
-            if wparam == PBT_APMSUSPEND:
-                host.sleeping = True
-                host.suspended_at = time.time()
-                print(
-                    f"[queue] {_ts()} power: host suspend detected — draining {len(active_runs)} local run(s)",
-                    flush=True,
-                )
-                for key in list(active_runs.keys()):
-                    try:
-                        from tqdaemon.db import write_control_action
-
-                        write_control_action(home, key[0], key[1], "suspend")
-                    except OSError as exc:
-                        print(f"[queue] {_ts()} warn: suspend drain {key}: {exc}", file=sys.stderr)
-            elif wparam in (PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC):
-                slept = time.time() - host.suspended_at if host.suspended_at else 0.0
-                host.sleeping = False
-                host.suspended_at = 0.0
-                hw_refresh_now.set()
-                if slept > 0:
-                    print(
-                        f"[queue] {_ts()} power: host resumed after {slept:.0f}s",
-                        flush=True,
-                    )
-        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
-
-    user32.DefWindowProcW.restype = ctypes.c_int64
-    user32.DefWindowProcW.argtypes = [ctypes.wintypes.HWND, ctypes.c_uint, ctypes.c_int64, ctypes.c_int64]
-    wndproc_cb = WNDPROCTYPE(_wndproc)
-    try:
-        WNDCLASS = type(
-            "WNDCLASS",
-            (ctypes.Structure,),
-            {
-                "_fields_": [
-                    ("style", ctypes.c_uint),
-                    ("lpfnWndProc", WNDPROCTYPE),
-                    ("cbClsExtra", ctypes.c_int),
-                    ("cbWndExtra", ctypes.c_int),
-                    ("hInstance", ctypes.wintypes.HMODULE),
-                    ("hIcon", ctypes.wintypes.HANDLE),
-                    ("hCursor", ctypes.wintypes.HANDLE),
-                    ("hbrBackground", ctypes.wintypes.HANDLE),
-                    ("lpszMenuName", ctypes.wintypes.LPCWSTR),
-                    ("lpszClassName", ctypes.wintypes.LPCWSTR),
-                ]
-            },
-        )
-        wc = WNDCLASS()
-        wc.lpfnWndProc = wndproc_cb
-        wc.lpszClassName = "TQPowerListener"
-        user32.RegisterClassW(ctypes.byref(wc))
-        hwnd = user32.CreateWindowExW(0, "TQPowerListener", "TQPowerListener", 0, 0, 0, 0, 0, None, None, None, None)
-        if hwnd:
-            msg = ctypes.wintypes.MSG()
-            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
-                user32.TranslateMessage(ctypes.byref(msg))
-                user32.DispatchMessageW(ctypes.byref(msg))
-    except Exception as exc:  # noqa: BLE001 - Win32 power listener thread must not crash the daemon
-        print(f"[queue] {_ts()} warn: power listener failed to start: {exc}", file=sys.stderr)
 
 
 def _detach_adoptable_runs(active_runs: dict[RunKey, ActiveRun]) -> list[RunKey]:
@@ -2147,7 +2057,14 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
     if sys.platform == "win32":
         _threading.Thread(
             target=_power_listener_main,
-            args=(home, active_runs, _host, _hw_refresh_now),
+            kwargs={
+                "home": home,
+                "active_runs": active_runs,
+                "host": _host,
+                "hw_refresh_now": _hw_refresh_now,
+                "ts": _ts,
+                "task_key": task_key,
+            },
             name="tq-power-listener",
             daemon=True,
         ).start()

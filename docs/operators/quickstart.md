@@ -73,7 +73,15 @@ tq sync
 tq list --project myproject
 ```
 
-MCP `enqueue_task` can only re-queue *existing* terminal tasks — it cannot create new ones. Always write a YAML + `tq sync` to create.
+Or enqueue a one-off without a hand-written file (`--project` optional when cwd is under a registered root):
+
+```powershell
+tq run --project myproject --ram 8 --vram 4 -- python train.py --epochs 50
+tq why myproject/run-train-…
+tq explain myproject/run-train-…
+```
+
+MCP `enqueue_task` can only re-queue *existing* terminal tasks — it cannot create new ones. Always write a YAML + `tq sync` (or `tq run` / MCP `submit_task`) to create.
 
 ## Dispatch to a remote worker
 

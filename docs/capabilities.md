@@ -15,7 +15,7 @@ Create work from a YAML document or submit it directly through MCP.
 
 - **MCP:** `submit_task` creates one task; `submit_matrix` creates variants;
   `list_projects` finds a registered project.
-- **CLI:** `tq add` / `tq submit` submit YAML, `tq clone` copies a task as a
+- **CLI:** `tq add` / `tq submit` submit YAML, `tq run` one-off argv→YAML, `tq clone` copies a task as a
   template, `tq validate` checks YAML, and `tq sync` imports queue files.
 - **Reference:** [Task Standards](task_standards.md), [Task script cookbook](agents/task-script-cookbook.md), [Agent recipes](agents/recipes.md).
 
@@ -63,7 +63,7 @@ Find out why work failed or what a run consumed.
   stable error code, `task_result` returns the structured result, and
   `report` aggregates recent runs (`kind=hygiene` for churn / multi-use /
   archive proposals — never auto-archives).
-- **CLI:** `tq diagnose`, `tq hint reset`, `tq explain`, `tq metrics`, `tq report`,
+- **CLI:** `tq diagnose`, `tq hint reset`, `tq explain` (error code or `project/task`), `tq metrics`, `tq report`,
   `tq hygiene` (alias for `tq report --hygiene`), `tq diff`, and `tq health`.
 - **Reference:** [Error codes](errors.md).
 

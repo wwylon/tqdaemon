@@ -22,30 +22,9 @@ export function badge(status, lastErrorCode, blockReason) {
   return `<span class="badge ${cls}">${escHtml(label)}</span>`;
 }
 
-/** Prefer human block_reason; never show a bare tq.* code as primary text. */
-const _ERROR_LABELS = {
-  'tq.infra.clock_jump': 'errlabel.tq.infra.clock_jump',
-  'tq.infra.worker_lost': 'errlabel.tq.infra.worker_lost',
-  'tq.infra.lease_expired_worker_alive': 'errlabel.tq.infra.lease_expired_worker_alive',
-  'tq.infra.hung': 'errlabel.tq.infra.hung',
-  'tq.stop.ram': 'errlabel.tq.stop.ram',
-  'tq.dep.cancelled': 'errlabel.tq.dep.cancelled',
-  'tq.dep.negative': 'errlabel.tq.dep.negative',
-  'tq.run.negative': 'errlabel.tq.run.negative',
-  'tq.stop.scavenger': 'errlabel.tq.stop.scavenger',
-  'tq.block.scavenger': 'errlabel.tq.block.scavenger',
-  'tq.block.deps': 'errlabel.tq.block.deps',
-  'tq.block.resources': 'errlabel.tq.block.resources',
-  'tq.block.exclusive': 'errlabel.tq.block.exclusive',
-  'tq.block.exclusive_project': 'errlabel.tq.block.exclusive_project',
-  'tq.block.frozen': 'errlabel.tq.block.frozen',
-  'tq.block.paused': 'errlabel.tq.block.paused',
-  'tq.block.mutex': 'errlabel.tq.block.mutex',
-  'tq.run.frozen': 'errlabel.tq.run.frozen',
-  'tq.run.cap': 'errlabel.tq.run.cap',
-  'tq.run.nonzero': 'errlabel.tq.run.nonzero',
-  'tq.run.preflight': 'errlabel.tq.run.preflight',
-};
+/** Prefer human block_reason; never show a bare tq.* code as primary text.
+ * Labels come from /static/error_labels.json (merged into i18n as errlabel.<code> at boot). */
+
 const _WAIT_OK_CODES = new Set([
   'tq.block.resources', 'tq.block.exclusive', 'tq.block.exclusive_project', 'tq.block.mutex',
 ]);
@@ -75,7 +54,11 @@ export function _waitKind(code, reason) {
 export function friendlyErrorText(code, reason) {
   const r = (reason || '').trim();
   if (r && !r.startsWith('tq.')) return r;
-  if (code && _ERROR_LABELS[code]) return i18n.t(_ERROR_LABELS[code]);
+  if (code) {
+    const key = 'errlabel.' + code;
+    const labeled = i18n.t(key);
+    if (labeled && labeled !== key) return labeled;
+  }
   if (r) return r;
   return code || '';
 }

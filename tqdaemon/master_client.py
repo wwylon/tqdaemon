@@ -143,6 +143,9 @@ def api_request(
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             raw = resp.read().decode("utf-8", errors="replace")
             if not raw.strip():
+                # F-355: empty body from a non-tqdaemon holder must not look like ok/offline.
+                if not resp.headers.get("X-TQ-Service"):
+                    return _foreign_service(url, getattr(resp, "status", 200))
                 return {"ok": True}
             try:
                 return json.loads(raw)

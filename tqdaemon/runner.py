@@ -181,6 +181,7 @@ class ActiveRun:
         self._pending_history_sample: tuple | None = None
         # F-035: initialize before start() so exception handler doesn't AttributeError
         self._log_file = None
+        self._log_lock = threading.Lock()  # F-416: close/write vs reader / stop threads
         self._log_path: Path | None = None
         self._tail_log: bool = False
         # adopt_on_restart: start through tqdaemon.run_wrapper so a restarted daemon can adopt the run.
@@ -546,7 +547,7 @@ class ActiveRun:
                 run_id=self.run_id,
                 started_by=_opt("started_by"),
                 notify_url=_opt("notify_url"),
-                allow_remote=bool(_cfg.get("notify_allow_remote")),
+                allow_remote=tqconfig.cfg_bool(_cfg, "notify_allow_remote"),
                 cfg=_cfg,
                 description=_opt("description"),
                 suite=_opt("suite"),
@@ -584,13 +585,33 @@ class ActiveRun:
             set_task_error(self.conn, self.project, self.task_id, tqerr.RUN_PREFLIGHT, block_reason=err)
         # F-369: no claim happened (run_id None) -> the row is not ours; leave it to the
         # caller's guarded queued->failed transition instead of overwriting a worker's claim.
-        if self._log_file is not None:
+        self._close_log_file()
+        return err
+
+    def _close_log_file(self) -> None:
+        """Close the task log under ``_log_lock`` (F-416). Safe from stop/reader threads."""
+        with self._log_lock:
+            lf = self._log_file
+            self._log_file = None
+            if lf is None:
+                return
             try:
-                self._log_file.close()
+                if not lf.closed:
+                    lf.close()
             except OSError:
                 pass
-            self._log_file = None
-        return err
+
+    def _write_log_line(self, text: str) -> None:
+        """Best-effort write to the task log; no-op if closed (F-416)."""
+        with self._log_lock:
+            lf = self._log_file
+            if lf is None or lf.closed:
+                return
+            try:
+                lf.write(text)
+                lf.flush()
+            except (OSError, ValueError):
+                pass
 
     def idle_sec(self) -> float:
         """Seconds since the last line of output was received."""
@@ -640,9 +661,7 @@ class ActiveRun:
         line = line.rstrip("\n\r")
         if stamped:
             ts = time.strftime("%H:%M:%S")
-            out = f"[{ts}] {line}"
-            self._log_file.write(out + "\n")
-            self._log_file.flush()
+            self._write_log_line(f"[{ts}] {line}\n")
         self.last_log_line = line
         self.last_line_time = time.monotonic()
         pct = _parse_pct(line)
@@ -683,13 +702,9 @@ class ActiveRun:
             cap = self.task_row["wall_clock_cap_sec"] if self.task_row else None
         except (KeyError, IndexError, TypeError):
             cap = None
-        try:
-            self._log_file.write(
-                f"[{time.strftime('%H:%M:%S')}] [queue] wall_clock_cap_sec={cap} reached — suspending, then terminating\n"
-            )
-            self._log_file.flush()
-        except (OSError, ValueError, AttributeError):  # closed or never-opened log
-            pass
+        self._write_log_line(
+            f"[{time.strftime('%H:%M:%S')}] [queue] wall_clock_cap_sec={cap} reached — suspending, then terminating\n"
+        )
 
     def _stream_output_tail(self) -> None:
         """Windows path: child writes the log file; parent tails for progress."""
@@ -728,13 +743,10 @@ class ActiveRun:
                     idle_sleep = min(_TAIL_POLL_MAX_SEC, idle_sleep * 1.5)
         except Exception as exc:  # noqa: BLE001 - reader thread guard: a crash must still finalize the run
             crashed = True
-            try:
-                self._log_file.write(
-                    f"[{time.strftime('%H:%M:%S')}] [queue] reader thread crashed: {exc!r} -- "
-                    f"terminating and finalizing run\n"
-                )
-            except (OSError, ValueError):
-                pass
+            self._write_log_line(
+                f"[{time.strftime('%H:%M:%S')}] [queue] reader thread crashed: {exc!r} -- "
+                f"terminating and finalizing run\n"
+            )
 
         self._finish_stream(crashed)
 
@@ -755,13 +767,10 @@ class ActiveRun:
             # failure in the task's own log, then always fall through to
             # shutdown below.
             crashed = True
-            try:
-                self._log_file.write(
-                    f"[{time.strftime('%H:%M:%S')}] [queue] reader thread crashed: {exc!r} -- "
-                    f"terminating and finalizing run\n"
-                )
-            except (OSError, ValueError):
-                pass
+            self._write_log_line(
+                f"[{time.strftime('%H:%M:%S')}] [queue] reader thread crashed: {exc!r} -- "
+                f"terminating and finalizing run\n"
+            )
 
         self._finish_stream(crashed)
 
@@ -798,10 +807,7 @@ class ActiveRun:
                 self._exit_code = recorded
         if self._exit_code is None:
             self._exit_code = -1
-        try:
-            self._log_file.close()
-        except (OSError, AttributeError):
-            pass
+        self._close_log_file()
         self._close_reader_db()
         self._done.set()
         from tqdaemon.sched_wake import signal_run_finished
@@ -864,11 +870,7 @@ class ActiveRun:
                 missing = [p for p in _artifacts if not (_proj_root / p).exists()]
                 if missing:
                     _artifact_msg = f"artifact(s) missing: {', '.join(missing)}"
-                    if self._log_file:
-                        try:
-                            self._log_file.write(f"[tq] WARNING: {_artifact_msg}\n")
-                        except (OSError, ValueError):
-                            pass
+                    self._write_log_line(f"[tq] WARNING: {_artifact_msg}\n")
                     if _req:
                         status = "failed"
                         last_error_code = "tq.run.artifacts_missing"
@@ -974,7 +976,7 @@ class ActiveRun:
             "last_error_code": last_error_code,
             "notify_url": notify_url,
             "started_by": started_by,
-            "allow_remote": bool(cfg.get("notify_allow_remote")),
+            "allow_remote": tqconfig.cfg_bool(cfg, "notify_allow_remote"),
             "cfg": cfg,
             "description": _opt("description"),
             "suite": _opt("suite"),
@@ -1115,11 +1117,7 @@ class ActiveRun:
         if self._exit_code is None:
             code = self.proc.poll() if self.proc else None
             self._exit_code = code if code is not None else -1
-        try:
-            if self._log_file:
-                self._log_file.close()
-        except OSError:
-            pass
+        self._close_log_file()
         self._done.set()
         from tqdaemon.sched_wake import signal_run_finished
 
@@ -1216,20 +1214,26 @@ class ActiveRun:
             attributed_gpu_pids,
             attributed_vram_gib,
             probe_gpu_compute_apps,
-            probe_gpu_memory_used,
-            resolve_nvidia_smi,
+            probe_gpu_device_sample,
             shared_gpu_probe,
         )
-        from tqdaemon.win_console import hide_console_check_output_kwargs
 
         probe = shared_gpu_probe("apps", lambda: probe_gpu_compute_apps(timeout=2.0))
         if not probe.ok:
             # Keep previous current_vram — a failed nvidia-smi is not 0 GiB.
             return
-        device_used = None
         attributed = attributed_gpu_pids(probe.processes, live_pids, self._gpu_hints)
-        if attributed and not any(float(p.get("vram_gib") or 0) > 0 for p in attributed):
-            device_used = shared_gpu_probe("mem", lambda: probe_gpu_memory_used(timeout=2.0))
+        need_device_mem = bool(attributed) and not any(float(p.get("vram_gib") or 0) > 0 for p in attributed)
+        # C-007: one shared "device" probe for memory.used + utilization.gpu (was up to 2 spawns).
+        device_sample = None
+
+        def _device():
+            nonlocal device_sample
+            if device_sample is None:
+                device_sample = shared_gpu_probe("device", lambda: probe_gpu_device_sample(timeout=2.0))
+            return device_sample
+
+        device_used = _device().memory_used_gib if need_device_mem else None
         vram_gib = attributed_vram_gib(probe.processes, live_pids, self._gpu_hints, device_used_gib=device_used)
         self.current_vram_gib = vram_gib
         self.peak_vram_gib = max(self.peak_vram_gib, vram_gib)
@@ -1240,22 +1244,8 @@ class ActiveRun:
             self.current_gpu_util_pct = None
             return
         try:
-            smi = resolve_nvidia_smi()
-            if not smi:
-                return
-            util_out = shared_gpu_probe(
-                "util",
-                lambda: subprocess.check_output(  # noqa: S603
-                    [smi, "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
-                    timeout=2,
-                    text=True,
-                    stderr=subprocess.DEVNULL,
-                    **hide_console_check_output_kwargs(),
-                ),
-            )
-            lines = [ln.strip() for ln in util_out.strip().splitlines() if ln.strip()]
-            if lines:
-                util_pct = float(lines[0])
+            util_pct = _device().util_pct
+            if util_pct is not None:
                 self.current_gpu_util_pct = util_pct
                 if self.gpu_util_ema is None:
                     self.gpu_util_ema = util_pct

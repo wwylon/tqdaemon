@@ -860,5 +860,12 @@
   "tl.ns.beyond_window": "XXXXXX XXXXX XXXX XXXXXX",
   "tl.ns.waitsOn": "XXXXX XX {dep}",
   "archive.kept": "{n} XXXX: XXXXXXXXXX XXXXX XXXXXX XX XXXX.",
-  "res.core": "Core {n}"
+  "res.core": "Core {n}",
+  "dashboard.waiting": "XXXXXXX",
+  "dashboard.waitingMore": "+{n} XXXX XX XXX XXXXX",
+  "dashboard.waitingNoReason": "XXXXXXX XXX X XXXX XXXX",
+  "dashboard.openQueue": "XXXX XXXXX",
+  "onboard.title": "XX XXXX XXX",
+  "onboard.body": "XXXX X XXXXXXXX XXXXXX X XXXXXXXXXX XXXXXXX XXXXXX, XXXXX XXXX XXXXX XXX. XX XXXXXX XX XXXX XX XXXXX XX XXXXXX XXX, XXX XXX XXX.",
+  "onboard.yamlHint": "XX XXXX X XXXX XXXX XXXX XXXX XXXXXXX'X XXXXXXXXXXX/XXXXXXXX_XXXXX/ XXXXXX."
 }

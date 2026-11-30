@@ -14,12 +14,12 @@ Add `clients/python` to `PYTHONPATH`, or copy/symlink `tq_client.py` into the pr
 ```python
 import tq_client as tq
 
-tq.env_info(print_it=True)       # TQ_HOME / TQ_PROJECT / …
+tq.env_info(print_it=True)  # TQ_HOME / TQ_PROJECT / …
 # tq.require_gpu()               # if resources.gpu_vram_gib > 0
 
 cadence = tq.CheckpointCadence(every_n_units=1000)  # every_sec=600 default
 for step in range(start, total):
-    tq.maybe_suspend()           # suspend → exit 75; also honors hold
+    tq.maybe_suspend()  # suspend → exit 75; also honors hold
     tq.progress(100.0 * step / total, f"step {step}")
     tq.metric(step=step)
     if cadence.note_work():

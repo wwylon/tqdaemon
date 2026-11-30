@@ -96,26 +96,37 @@ def build_capacity(
         # S9: annotate existing GPU entries with vram_gib_reserved
         for g in gpus:
             g.setdefault("vram_gib_reserved", round(vram_gib_reserved_local, 2))
-    # F-142: pack declared local VRAM onto devices so free is not optimistic vs reservations.
+    # C-007 / F-142 refine: free = total − max(live, declared), never live+declared
+    # (matches scheduler seed / worker claim path). Pack declared onto device *capacity*.
     if vram_gib_reserved_local > 0 and gpus:
         from tqdaemon.resources import pack_gpu
 
+        live_used = {
+            int(g["index"]): max(0.0, float(g.get("vram_gib_total") or 0.0) - float(g.get("vram_gib_free") or 0.0))
+            for g in gpus
+        }
+        declared_by_idx: dict[int, float] = {int(g["index"]): 0.0 for g in gpus}
+        pack_slots = [{"index": g["index"], "vram_gib_free": float(g.get("vram_gib_total") or 0.0)} for g in gpus]
         for row in running:
             if row["worker_id"]:
                 continue
             need = float(row_resources(row).get("gpu_vram_gib", 0.0) or 0.0)
             if need <= 0:
                 continue
-            idx = pack_gpu(
-                [{"index": g["index"], "vram_gib_free": g["vram_gib_free"]} for g in gpus],
-                need,
-            )
+            idx = pack_gpu(pack_slots, need)
             if idx is None:
                 continue
-            for g in gpus:
-                if int(g["index"]) == int(idx):
-                    g["vram_gib_free"] = max(0.0, round(float(g["vram_gib_free"]) - need, 2))
+            declared_by_idx[int(idx)] = declared_by_idx.get(int(idx), 0.0) + need
+            for slot in pack_slots:
+                if int(slot["index"]) == int(idx):
+                    slot["vram_gib_free"] = max(0.0, float(slot["vram_gib_free"]) - need)
                     break
+        for g in gpus:
+            idx = int(g["index"])
+            total = float(g.get("vram_gib_total") or 0.0)
+            declared = declared_by_idx.get(idx, 0.0)
+            g["vram_gib_free"] = max(0.0, round(total - max(live_used.get(idx, 0.0), declared), 2))
+            g["vram_gib_reserved"] = round(declared, 2)
 
     from tqdaemon.db import worker_health
     from tqdaemon.scheduler import parse_worker_load

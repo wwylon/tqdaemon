@@ -1,4 +1,5 @@
 """Pipeline step 1 — write a tiny artifact."""
+
 from __future__ import annotations
 
 import sys

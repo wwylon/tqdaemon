@@ -45,17 +45,23 @@ r.kinds = [
   g._waitKind('tq.block.deps', 'a [failed]'), g._waitKind('tq.block.mutex'), g._waitKind('tq.block.paused'),
   g._waitKind('tq.block.other'), g._waitKind(null, null),
 ];
+g.i18n.t = (k, v) => ({
+  'errlabel.tq.stop.ram': 'Stopped — host RAM hard limit',
+  'errlabel.tq.stop.killed': 'Killed by operator',
+}[k] || k);
 r.text = [
   g.friendlyErrorText('tq.stop.ram', ''), g.friendlyErrorText('tq.stop.ram', 'custom reason'), g.friendlyErrorText('tq.stop.ram', 'tq.raw'),
-  g.friendlyErrorText('tq.unknown', 'tq.raw'), g.friendlyErrorText('tq.unknown', ''), g.friendlyErrorText('', ''), g.friendlyErrorText(null, '  spaced  '),
+  g.friendlyErrorText('tq.stop.killed', ''), g.friendlyErrorText('tq.unknown', 'tq.raw'), g.friendlyErrorText('tq.unknown', ''),
+  g.friendlyErrorText('', ''), g.friendlyErrorText(null, '  spaced  '),
 ];
 """)
     )
     assert out["kinds"] == ["ok", "attn", "bad", "bad", "ok", "attn", "attn", "attn"]
     assert out["text"] == [
-        "errlabel.tq.stop.ram",
+        "Stopped — host RAM hard limit",
         "custom reason",
-        "errlabel.tq.stop.ram",
+        "Stopped — host RAM hard limit",
+        "Killed by operator",
         "tq.raw",
         "tq.unknown",
         "",
@@ -69,6 +75,11 @@ def test_wait_reason_html_by_status_and_escaping():
 r.running = g.waitReasonHtml({ status: 'running', last_error_code: 'tq.run.cap' });
 r.empty = g.waitReasonHtml({ status: 'queued' });
 r.suspended = g.waitReasonHtml({ status: 'suspended' });
+g.i18n.t = (k, v) => ({
+  'errlabel.tq.block.resources': 'Waiting on resources',
+  'task.suspendedCooperative': 'task.suspendedCooperative',
+  'labels.checkpointed': 'labels.checkpointed',
+}[k] || k);
 r.ok = g.waitReasonHtml({ status: 'queued', last_error_code: 'tq.block.resources', block_reason: '' });
 r.bad = g.waitReasonHtml({ status: 'queued', last_error_code: 'tq.block.deps', block_reason: 'dead dependency <x>' });
 r.noText = g.waitReasonHtml({ status: 'failed', last_error_code: '', block_reason: '' });
@@ -76,11 +87,7 @@ r.noText = g.waitReasonHtml({ status: 'failed', last_error_code: '', block_reaso
     )
     assert out["running"] == "" and out["empty"] == "" and out["noText"] == ""
     assert "wait-ok" in out["suspended"] and "task.suspendedCooperative" in out["suspended"]
-    assert (
-        "wait-ok" in out["ok"]
-        and "errlabel.tq.block.resources" in out["ok"]
-        and 'title="tq.block.resources"' in out["ok"]
-    )
+    assert "wait-ok" in out["ok"] and "Waiting on resources" in out["ok"] and 'title="tq.block.resources"' in out["ok"]
     assert (
         "wait-bad" in out["bad"] and "dead dependency &lt;x&gt;" in out["bad"] and "tq.block.deps — dead" in out["bad"]
     )

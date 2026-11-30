@@ -10,11 +10,34 @@
       .catch(function() { return {}; });
   }
 
+  // Short labels from docs/errors.md (built into error_labels.json). Merged as errlabel.<code>
+  // so the queue/drawer never show a bare tq.* code when a label exists.
+  function fetchErrorLabels() {
+    return fetch('/static/error_labels.json')
+      .then(function(r) { return r.ok ? r.json() : {}; })
+      .then(function(map) {
+        var out = {};
+        if (map && typeof map === 'object') {
+          Object.keys(map).forEach(function(code) {
+            out['errlabel.' + code] = map[code];
+          });
+        }
+        return out;
+      })
+      .catch(function() { return {}; });
+  }
+
   // English is always loaded first so a missing locale (or a missing key) falls back to English, never to the raw key.
   function load(locale) {
-    return fetchCatalog('en').then(function(en) {
-      _en = en;
-      return locale === 'en' ? en : fetchCatalog(locale);
+    return Promise.all([fetchCatalog('en'), fetchErrorLabels()]).then(function(pair) {
+      var en = pair[0] || {};
+      var labels = pair[1] || {};
+      // Locale catalogue wins over error_labels for the same key; English fills gaps.
+      _en = Object.assign({}, labels, en);
+      if (locale === 'en') return _en;
+      return fetchCatalog(locale).then(function(data) {
+        return Object.assign({}, labels, data);
+      });
     }).then(function(data) {
       var found = data && Object.keys(data).length > 0;
       _catalog = found ? data : _en;

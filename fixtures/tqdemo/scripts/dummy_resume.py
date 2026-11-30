@@ -1,4 +1,5 @@
 """Checkpoint + resume_args demo using tq_client."""
+
 from __future__ import annotations
 
 import argparse

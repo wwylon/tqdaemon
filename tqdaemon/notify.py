@@ -601,10 +601,10 @@ def emit_task_notify(
     if not url:
         url = str(_cfg.get("notify_url") or "").strip()
 
-    toast_enabled = _cfg.get("toast_notifications", True)
-    # Normalise "false"/"0" strings coming from config store
-    if isinstance(toast_enabled, str):
-        toast_enabled = toast_enabled.lower() not in ("false", "0", "no")
+    # Default off (matches config schema / migrations); system alerts have their own windows_toast.
+    from tqdaemon.config import cfg_bool
+
+    toast_enabled = cfg_bool(_cfg, "toast_notifications")
 
     if status not in TERMINAL_STATUSES:
         # Still send toast for terminal-like check (but skip webhook/jsonl)
@@ -626,9 +626,7 @@ def emit_task_notify(
 
     # notify_default (config, default on): append to notify.jsonl for every terminal task
     # even when no per-task or global notify_url is set; notify_url only gates the webhook.
-    notify_default = _cfg.get("notify_default", True)  # terminal events always readable via drain/wait
-    if isinstance(notify_default, str):
-        notify_default = notify_default.lower() not in ("false", "0", "no", "")
+    notify_default = cfg_bool(_cfg, "notify_default", True)  # terminal events always readable via drain/wait
 
     if validated_url or notify_default:
         _sub_by, _sub_via = _lookup_provenance(home, project, task_id)
@@ -710,9 +708,9 @@ def notify_task_started(
     if not url:
         url = str(_cfg.get("notify_url") or "").strip()
 
-    toast_enabled = _cfg.get("toast_notifications", True)
-    if isinstance(toast_enabled, str):
-        toast_enabled = toast_enabled.lower() not in ("false", "0", "no")
+    from tqdaemon.config import cfg_bool
+
+    toast_enabled = cfg_bool(_cfg, "toast_notifications")
 
     payload: dict[str, Any] | None = None
     if url:

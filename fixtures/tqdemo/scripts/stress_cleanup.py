@@ -20,12 +20,8 @@ def main() -> int:
     home = state_home()
     conn = open_db(db_path(home))
 
-    task_count = conn.execute(
-        "SELECT COUNT(*) FROM tasks WHERE project LIKE 'stress-%'"
-    ).fetchone()[0]
-    run_count = conn.execute(
-        "SELECT COUNT(*) FROM runs WHERE project LIKE 'stress-%'"
-    ).fetchone()[0]
+    task_count = conn.execute("SELECT COUNT(*) FROM tasks WHERE project LIKE 'stress-%'").fetchone()[0]
+    run_count = conn.execute("SELECT COUNT(*) FROM runs WHERE project LIKE 'stress-%'").fetchone()[0]
 
     print(f"found {task_count} tasks and {run_count} runs to remove (50.0%)", flush=True)
 

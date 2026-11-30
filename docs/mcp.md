@@ -72,6 +72,35 @@ confirm `tqdaemon` is connected; tools appear as `mcp__tqdaemon__*`.
 }
 ```
 
+### Claude Desktop
+
+Edit Claude Desktop’s MCP config (`claude_desktop_config.json` — path varies by OS;
+Claude → Settings → Developer). Same shape as Cursor:
+
+```json
+{
+  "mcpServers": {
+    "tqdaemon": {
+      "command": "tq",
+      "args": ["mcp"],
+      "env": {
+        "TQDAEMON_HOME": "C:\\Users\\YOU\\.tqdaemon",
+        "TQ_OPERATOR": "YOU"
+      }
+    }
+  }
+}
+```
+
+On macOS/Linux use `$HOME/.tqdaemon` (or the absolute path) for `TQDAEMON_HOME`.
+Restart Claude Desktop after saving. Prefer `tq` on `PATH` from `uv tool install tqdaemon`
+or `pipx install tqdaemon`.
+
+### Agent skill pack
+
+Drop-in guidance for coding agents (when to offload, MCP tools, hard rules):
+[`docs/agents/TQDAEMON_SKILL.md`](agents/TQDAEMON_SKILL.md).
+
 ### Daemon home
 
 | Target | `TQDAEMON_HOME` | UI port (daemon) |

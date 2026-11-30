@@ -3,335 +3,114 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>tqdaemon — local jobs, agents, workers</title>
-  <meta name="description" content="Resource-aware task queue for your own machines: YAML jobs, daemon, CLI, web UI, and MCP for coding agents. CPU, RAM, and GPU admission — no cloud SaaS.">
-  <meta property="og:title" content="tqdaemon">
-  <meta property="og:description" content="Local jobs · agents · workers — resource-aware YAML task queue on your machines.">
+  <title>tqdaemon — too many jobs? Let them queue.</title>
+  <meta name="description" content="Run long jobs overnight, restart them, and never run out of CPU, RAM or GPU — on your own machine. Free, open-source, local-first job queue.">
+  <meta property="og:title" content="tqdaemon — too many jobs? Let them queue.">
+  <meta property="og:description" content="Run long jobs overnight, restart them, and never run out of CPU, RAM or GPU — on your own machine.">
   <meta property="og:image" content="https://tqdaemon.dev/social.jpg">
   <meta property="og:url" content="https://tqdaemon.dev/">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="tqdaemon">
-  <meta name="twitter:description" content="Local jobs · agents · workers — resource-aware YAML task queue.">
+  <meta name="twitter:title" content="tqdaemon — too many jobs? Let them queue.">
+  <meta name="twitter:description" content="Run long jobs overnight, restart them, and never run out of CPU, RAM or GPU — on your own machine.">
   <meta name="twitter:image" content="https://tqdaemon.dev/social.jpg">
+  <meta name="theme-color" content="#fafaf7">
   <link rel="icon" type="image/png" href="icon.png">
   <link rel="canonical" href="https://tqdaemon.dev/">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;550;650;700&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg: #0b1016;
-      --bg-elev: #121a22;
-      --fg: #eef3f7;
-      --muted: #8fa0b0;
-      --teal: #2ec4b6;
-      --teal-dim: #1a8f85;
-      --amber: #e9a821;
-      --line: #243040;
-      --hero-fade: linear-gradient(180deg, rgba(11, 16, 22, 0.35) 0%, rgba(11, 16, 22, 0.82) 55%, var(--bg) 100%);
+      --bg: #fafaf7; --ink: #16161a; --muted: #55555e; --soft: #6b6b73;
+      --line: #d9d9d2; --panel: #ecebe4; --accent: #e8590c; --accent-text: #c2410c;
     }
     * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
-    body {
-      margin: 0;
-      font-family: Figtree, "Segoe UI", sans-serif;
-      font-weight: 400;
-      background: var(--bg);
-      color: var(--fg);
-      line-height: 1.55;
-    }
-    a { color: var(--teal); }
-    code {
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-      font-size: 0.92em;
-      background: var(--bg-elev);
-      padding: 0.12em 0.35em;
-      border-radius: 4px;
-    }
-
-    /* —— first viewport: one composition —— */
-    .hero-plane {
-      position: relative;
-      min-height: 100vh;
-      min-height: 100dvh;
-      display: flex;
-      flex-direction: column;
-      justify-content: flex-end;
-      overflow: hidden;
-      isolation: isolate;
-    }
-    .hero-plane::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      z-index: -2;
-      background:
-        url("hero.jpg") center / cover no-repeat;
-      transform: scale(1.04);
-      animation: hero-drift 28s ease-in-out infinite alternate;
-    }
-    .hero-plane::after {
-      content: "";
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      background: var(--hero-fade);
-    }
-    @keyframes hero-drift {
-      from { transform: scale(1.04) translate3d(0, 0, 0); }
-      to { transform: scale(1.1) translate3d(-1.2%, -0.8%, 0); }
-    }
-
-    .hero-inner {
-      width: min(960px, 100%);
-      margin: 0 auto;
-      padding: 2rem 1.25rem 3.5rem;
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 0.85rem;
-      margin-bottom: 1.1rem;
-      opacity: 0;
-      animation: rise 0.7s ease 0.1s forwards;
-    }
-    .brand img {
-      width: 56px;
-      height: 56px;
-      border-radius: 14px;
-      box-shadow: 0 0 0 1px var(--line);
-    }
-    .brand-name {
-      margin: 0;
-      font-family: Syne, Figtree, sans-serif;
-      font-weight: 800;
-      font-size: clamp(2rem, 5vw, 2.75rem);
-      letter-spacing: -0.04em;
-      line-height: 1.05;
-    }
-    .brand-name span { color: var(--teal); }
-
-    .headline {
-      margin: 0 0 0.85rem;
-      font-family: Syne, Figtree, sans-serif;
-      font-weight: 700;
-      font-size: clamp(1.35rem, 3.2vw, 1.85rem);
-      letter-spacing: -0.02em;
-      max-width: 22ch;
-      opacity: 0;
-      animation: rise 0.7s ease 0.22s forwards;
-    }
-    .support {
-      margin: 0 0 1.6rem;
-      color: var(--muted);
-      font-size: 1.08rem;
-      max-width: 36rem;
-      opacity: 0;
-      animation: rise 0.7s ease 0.34s forwards;
-    }
-    .cta {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.75rem;
-      opacity: 0;
-      animation: rise 0.7s ease 0.46s forwards;
-    }
-    .cta a {
-      display: inline-flex;
-      align-items: center;
-      padding: 0.7rem 1.15rem;
-      border-radius: 10px;
-      text-decoration: none;
-      font-weight: 650;
-      transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease;
-    }
-    .cta a:hover { transform: translateY(-2px); }
-    .cta .primary {
-      background: var(--teal);
-      color: #061214;
-    }
-    .cta .primary:hover { background: #3ad4c5; }
-    .cta .secondary {
-      background: rgba(18, 26, 34, 0.72);
-      color: var(--fg);
-      border: 1px solid var(--line);
-      backdrop-filter: blur(6px);
-    }
-    .cta .secondary:hover { border-color: var(--teal-dim); }
-
-    @keyframes rise {
-      from { opacity: 0; transform: translateY(14px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .hero-plane::before { animation: none; }
-      .brand, .headline, .support, .cta {
-        opacity: 1;
-        animation: none;
-      }
-    }
-
-    /* —— below fold —— */
-    .band {
-      width: min(960px, 100%);
-      margin: 0 auto;
-      padding: 0 1.25rem 4rem;
-    }
-    .band h2 {
-      margin: 0 0 0.75rem;
-      font-family: Syne, Figtree, sans-serif;
-      font-weight: 700;
-      font-size: 1.35rem;
-      letter-spacing: -0.02em;
-    }
-    .band p {
-      margin: 0 0 1rem;
-      color: var(--muted);
-      max-width: 40rem;
-    }
-    .points {
-      list-style: none;
-      margin: 1.25rem 0 0;
-      padding: 0;
-      display: grid;
-      gap: 0.85rem;
-    }
-    .points li {
-      padding-left: 1.1rem;
-      border-left: 3px solid var(--teal-dim);
-      color: var(--fg);
-      max-width: 40rem;
-    }
-    .points li strong { font-weight: 650; }
-
-    .demo-wrap {
-      margin: 2rem 0 0;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      overflow: hidden;
-      background: var(--bg-elev);
-    }
-    .demo-wrap img {
-      display: block;
-      width: 100%;
-      height: auto;
-    }
-    .demo-cap {
-      margin: 0;
-      padding: 0.65rem 0.9rem;
-      font-size: 0.9rem;
-      color: var(--muted);
-      border-top: 1px solid var(--line);
-    }
-
-    .related {
-      margin-top: 2.5rem;
-      padding-top: 2rem;
-      border-top: 1px solid var(--line);
-    }
-    .related ul {
-      list-style: none;
-      margin: 0.75rem 0 0;
-      padding: 0;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.75rem 1.25rem;
-    }
-    .related a {
-      text-decoration: none;
-      font-weight: 550;
-      border-bottom: 1px solid transparent;
-      transition: border-color 0.15s ease, color 0.15s ease;
-    }
-    .related a:hover {
-      color: var(--amber);
-      border-bottom-color: var(--amber);
-    }
-
-    .note {
-      margin-top: 2rem;
-      color: var(--muted);
-      font-size: 0.95rem;
-      max-width: 42rem;
-    }
-    .note a { color: var(--amber); }
-
-    footer {
-      width: min(960px, 100%);
-      margin: 0 auto;
-      padding: 1.25rem 1.25rem 3rem;
-      border-top: 1px solid var(--line);
-      color: var(--muted);
-      font-size: 0.9rem;
-    }
-    footer a { color: var(--teal); text-decoration: none; }
-    footer a:hover { text-decoration: underline; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font-family: Inter, "Segoe UI", system-ui, sans-serif; line-height: 1.5; }
+    a { color: var(--accent-text); }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 24px; }
+    .logo { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; letter-spacing: -0.02em; color: var(--ink); text-decoration: none; }
+    .logo img { width: 32px; height: 32px; border-radius: 8px; }
+    .btn-ghost { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); text-decoration: none; font-weight: 600; font-size: 15px; }
+    .btn-ghost:hover { border-color: var(--ink); }
+    .hero { padding-block: 88px 72px; text-align: center; }
+    h1 { margin: 0 auto 24px; max-width: 16ch; font-weight: 800; font-size: clamp(44px, 7vw, 72px); line-height: 1.02; letter-spacing: -0.045em; }
+    h1 span { color: var(--accent); }
+    .lede { margin: 0 auto 40px; max-width: 34ch; font-size: clamp(18px, 2.2vw, 22px); color: var(--muted); }
+    .install { display: inline-flex; align-items: center; gap: 16px; max-width: 100%; padding: 10px 10px 10px 20px; background: var(--ink); color: var(--bg); border-radius: 12px; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 16px; }
+    .install button { min-height: 44px; padding: 0 16px; background: var(--accent); border: 0; border-radius: 8px; color: #fff; font: 600 15px Inter, sans-serif; cursor: pointer; }
+    .install button:hover { background: #c2410c; }
+    .proof { margin: 20px 0 0; font-size: 15px; color: var(--soft); }
+    .proof strong { color: var(--ink); }
+    .demo { padding-bottom: 96px; }
+    .demo img { display: block; width: 100%; height: auto; border-radius: 18px; border: 1px solid var(--line); background: var(--panel); }
+    .benefits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 40px; padding-bottom: 112px; }
+    .benefits h2 { margin: 0 0 8px; font-size: 22px; letter-spacing: -0.02em; }
+    .benefits p { margin: 0; font-size: 17px; color: var(--muted); }
+    .cta { background: var(--ink); color: var(--bg); text-align: center; padding-block: 88px; }
+    .cta h2 { margin: 0 0 28px; font-weight: 800; font-size: clamp(32px, 5vw, 44px); letter-spacing: -0.035em; }
+    .cta a { display: inline-flex; align-items: center; min-height: 52px; padding: 0 28px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 700; font-size: 17px; text-decoration: none; }
+    .cta a:hover { background: #c2410c; }
+    footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; padding-block: 28px; font-size: 14px; color: var(--soft); }
+    footer nav { display: flex; gap: 20px; }
   </style>
 </head>
 <body>
-  <header class="hero-plane">
-    <div class="hero-inner">
-      <div class="brand">
-        <img src="icon.png" width="56" height="56" alt="">
-        <p class="brand-name">tq<span>daemon</span></p>
-      </div>
-      <h1 class="headline">Long jobs on your machines — without melting them</h1>
-      <p class="support">
-        YAML tasks, a local daemon, <code>tq</code> CLI, web UI, and MCP for coding agents —
-        with CPU, RAM, and GPU admission.
-      </p>
-      <div class="cta">
-        <a class="primary" href="https://github.com/wwylon/tqdaemon#install">Install</a>
-        <a class="secondary" href="https://github.com/wwylon/tqdaemon/blob/main/docs/mcp.md">Wire MCP</a>
-        <a class="secondary" href="https://github.com/wwylon/tqdaemon/blob/main/docs/README.md">Docs</a>
-      </div>
-    </div>
+  <header class="wrap">
+    <a class="logo" href="/"><img src="icon.png" alt="" width="32" height="32">tqdaemon</a>
+    <a class="btn-ghost" href="https://github.com/wwylon/tqdaemon">GitHub</a>
   </header>
 
-  <main class="band">
-    <section aria-labelledby="why-heading">
-      <h2 id="why-heading">Why tqdaemon</h2>
-      <p>
-        Built for research machines and agent workflows that outlive a chat turn —
-        not for cloud fleets or CI runners.
-      </p>
-      <ul class="points">
-        <li><strong>Resource-aware admission</strong> — starts work only when CPU, RAM, and GPU VRAM are free enough.</li>
-        <li><strong>Agent-native</strong> — submit, wait, and diagnose over MCP instead of blocking the session.</li>
-        <li><strong>Local-first</strong> — your PC and optional remote workers; no SaaS account, no phone-home.</li>
-      </ul>
-      <div class="demo-wrap">
-        <img
-          src="https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/demo.gif"
-          width="960"
-          height="540"
-          alt="tqdaemon web UI showing queued and running YAML tasks">
-        <p class="demo-cap">Web UI on loopback — progress, logs, and capacity on one screen.</p>
+  <main>
+    <section class="wrap hero">
+      <h1>Too many jobs? <span>Let them queue.</span></h1>
+      <p class="lede">Run long jobs overnight, restart them, and never run out of CPU, RAM or GPU — on your own machine.</p>
+      <div class="install">
+        <code id="cmd">pipx install tqdaemon</code>
+        <button type="button" id="copy" aria-label="Copy install command">Copy</button>
+      </div>
+      <p class="proof">Free · open source · <strong>built by a developer who has run 2,000+ jobs through it</strong></p>
+    </section>
+
+    <section class="wrap demo">
+      <img src="https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/demo.gif" alt="tqdaemon web UI showing running and queued jobs with CPU, RAM and GPU capacity" loading="lazy">
+    </section>
+
+    <section class="wrap benefits">
+      <div>
+        <h2>Runs while you sleep</h2>
+        <p>Queue tonight's work. It starts each job as soon as there's room.</p>
+      </div>
+      <div>
+        <h2>Survives restarts</h2>
+        <p>Restart your agent harness or terminal — jobs keep running. Failed ones resume from a checkpoint.</p>
+      </div>
+      <div>
+        <h2>Never overloads</h2>
+        <p>Each job waits until enough CPU, memory and GPU is free.</p>
       </div>
     </section>
 
-    <section class="related" aria-labelledby="related-heading">
-      <h2 id="related-heading">Related</h2>
-      <ul>
-        <li><a href="https://github.com/wwylon/llm_localizator">llm_localizator</a> — localize UI strings with local LLMs</li>
-        <li><a href="https://github.com/wwylon/upscale">upscale</a> · <a href="https://tileupscale.dev/">tileupscale.dev</a> — tiled image upscaling</li>
-      </ul>
+    <section class="cta">
+      <h2>Start in one minute.</h2>
+      <a href="https://github.com/wwylon/tqdaemon#install">Get tqdaemon</a>
     </section>
-
-    <p class="note">
-      Not Celery, Kubernetes, or CI.
-      Not the 2011 AMQP project
-      <a href="https://github.com/rojkov/taskqueue">rojkov/taskqueue</a>.
-      Privacy:
-      <a href="https://github.com/wwylon/tqdaemon/blob/main/docs/security.md#privacy--telemetry">we do not phone home</a>.
-    </p>
   </main>
 
-  <footer>
-    MIT · <a href="https://github.com/wwylon/tqdaemon">github.com/wwylon/tqdaemon</a>
-    · <a href="https://pypi.org/project/tqdaemon/">PyPI</a>
-    · Mirror also at <a href="https://wwylon.github.io/tqdaemon/">wwylon.github.io/tqdaemon</a>
+  <footer class="wrap">
+    <span>MIT licensed</span>
+    <nav><a href="https://github.com/wwylon/tqdaemon">GitHub</a><a href="https://pypi.org/project/tqdaemon/">PyPI</a><a href="https://github.com/wwylon/tqdaemon/tree/main/docs">Docs</a></nav>
   </footer>
+
+  <script>
+    document.getElementById("copy").addEventListener("click", function () {
+      var b = this;
+      navigator.clipboard.writeText(document.getElementById("cmd").textContent).then(function () {
+        b.textContent = "Copied";
+        setTimeout(function () { b.textContent = "Copy"; }, 1500);
+      });
+    });
+  </script>
 </body>
 </html>

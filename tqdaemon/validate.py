@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from tqdaemon.config import db_path, load_projects
+from tqdaemon.config import cfg_bool, db_path, load_projects
 from tqdaemon.db import get_config, open_db, parse_task_yaml_many
 from tqdaemon.project_rename import resolve_project_in_home
 from tqdaemon.yaml_sync import iter_queue_files
@@ -57,7 +57,7 @@ def _allow_remote_notify(home: Path):
     if db_file.is_file():
         conn = open_db(db_file)
         try:
-            allow_remote = bool(get_config(conn).get("notify_allow_remote"))
+            allow_remote = cfg_bool(get_config(conn), "notify_allow_remote")
         except sqlite3.Error:
             pass
     return allow_remote, conn

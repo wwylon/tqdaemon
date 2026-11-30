@@ -63,7 +63,7 @@ r.escaped = host.innerHTML.includes('p/t&lt;1&gt;');
 r.estimated = host.innerHTML.includes('~');                     // non-history estimate gets a tilde
 r.clickable = (host.innerHTML.match(/tqOpenDrawer/g) || []).length > 0;
 r.cronNoClick = !host.innerHTML.includes('"nightly"') ;
-r.colors = ['#9184d9', '#60a5fa', '#34d399'].map(c => host.innerHTML.includes(c));
+r.colors = ['#ff7a33', '#60a5fa', '#34d399'].map(c => host.innerHTML.includes(c));  // running/queued/cron
 r.bunch = [doc.getElementById('tl-bunch').textContent.length > 0, !!doc.getElementById('tl-bunch').hidden];
 r.stale = !!doc.getElementById('tl-stale').hidden;
 console.log('RESULT:' + JSON.stringify(r));

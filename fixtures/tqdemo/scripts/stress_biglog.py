@@ -28,9 +28,9 @@ def main() -> int:
     n = 500_000
     t0 = time.monotonic()
     for i in range(n):
-        print(f"line {i:07d}  ts={time.monotonic()-t0:.4f}  payload=stress-test-short-line-content", flush=True)
+        print(f"line {i:07d}  ts={time.monotonic() - t0:.4f}  payload=stress-test-short-line-content", flush=True)
         if (i + 1) % 50_000 == 0:
-            _pct(i + 1, n * 3)   # phase 1 is 1/3 of total
+            _pct(i + 1, n * 3)  # phase 1 is 1/3 of total
     _pct(n, n * 3)
 
     # --- Phase 2: very long lines ---

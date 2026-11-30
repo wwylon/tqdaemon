@@ -218,6 +218,10 @@
     <div class="card-header"><h2 data-i18n="dashboard.running">Running</h2></div>
     <div class="running-list" id="running-list"><div class="empty" data-i18n="dashboard.noTasksRunning">No tasks running</div></div>
   </div>
+  <div class="card" id="dash-waiting-card" hidden>
+    <div class="card-header"><h2 data-i18n="dashboard.waiting">Waiting</h2></div>
+    <div id="dash-waiting"></div>
+  </div>
 </div>
 
 <!-- Queue (W3.8: default active page) -->
@@ -252,6 +256,7 @@
     <button id="proj-archive-btn" class="cfg-btn" data-click='[["tqArchiveProject"]]' data-style="display:none;font-size:11px" data-i18n="btn.projectArchive" title="Archive old finished tasks of this project" data-i18n-title="btn.projectArchiveTitle">🗄 Archive…</button>
     <button id="proj-rename-btn" class="cfg-btn" data-click='[["tqRenameProject"]]' data-style="display:none;font-size:11px" data-i18n="btn.projectRename" title="Rename this project id (history, limits and references move with it)" data-i18n-title="btn.projectRenameTitle">✏ Rename…</button>
     <button id="proj-stopall-btn" class="cfg-btn" data-click='[["stopAllProject"]]' data-style="display:none;font-size:11px;color:var(--fail)" title="Stop all running tasks in project" data-i18n="btn.stopAll">⏹ Stop All</button>
+    <button type="button" class="cfg-btn" id="new-task-btn" data-click='[["openNewTaskModal"]]' data-i18n="newtask.button" data-i18n-title="newtask.buttonTitle" title="Create a task from a preset">+ New task</button>
   </div>
   <div class="filter-bar" id="queue-set-bar" data-style="display:none;flex-wrap:wrap;gap:4px;align-items:center"></div>
   <div id="queue-set-bulk" class="filter-bar" hidden data-style="gap:6px;align-items:center"></div>
@@ -620,7 +625,14 @@
 <div id="alerts" class="page">
   <div class="card">
     <div class="card-header"><h2 data-i18n="alerts.title">System alerts</h2></div>
-    <p class="alerts-intro" data-i18n="alerts.intro">Built-in events. Turn each on or off and choose whether to show a Windows popup. These cannot be deleted. Windows popup needs the optional winotify package (pip install winotify); otherwise use the notification bell and in-page toasts.</p>
+    <p class="alerts-intro" data-i18n="alerts.intro">Built-in events. Turn each on or off and choose whether to show a Windows popup. These cannot be deleted. Task start/finish Windows popups are a separate switch below — turning off every alert does not mute those. Windows popup needs the optional winotify package (pip install winotify); otherwise use the notification bell and in-page toasts.</p>
+    <div id="alerts-task-toast-row" data-style="margin:0 0 12px;padding:10px 14px;background:var(--bg3);border:1px solid var(--border);border-radius:6px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <label data-style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0">
+        <input type="checkbox" id="alerts-task-toast" data-change='[["tqPatchTaskToasts",{"$":"this"}]]'>
+        <span data-i18n="alerts.taskToasts">Windows popup when a task starts or finishes</span>
+      </label>
+      <span class="alert-sys-desc" data-i18n="alerts.taskToasts.desc">Separate from the system alerts in the table. Off by default in new installs.</span>
+    </div>
     <div id="alerts-notif-banner" hidden data-style="margin:0 0 12px;padding:10px 14px;background:var(--bg3);border:1px solid var(--border);border-radius:6px;display:flex;align-items:center;gap:10px">
       <span data-i18n="alerts.notifPrompt">Enable browser notifications to receive alerts in this tab.</span>
       <button class="cfg-btn" data-click='[["tqRequestNotifPermission"]]' data-i18n="alerts.notifBtn">Allow notifications</button>
@@ -800,6 +812,32 @@
       <button type="button" class="action-btn" id="yaml-prev-btn" data-click='[["yamlModalLoadPrevious"]]' data-style="display:none" data-i18n="yaml.previous">Previous version</button>
       <button class="action-btn" id="yaml-check-btn" data-click='[["yamlModalCheck"]]' data-style="display:none" data-i18n="yaml.check">Check</button>
       <button class="btn-primary" id="yaml-save-btn" data-click='[["yamlModalSave"]]' data-style="display:none;background:#22c55e" data-i18n="btn.save">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- New Task presets → POST /api/cli/add -->
+<div class="modal-bg" id="new-task-modal" data-click='[["closeNewTaskModal"]]' data-click-self data-style="display:none">
+  <div class="modal" data-style="max-width:720px;width:95vw">
+    <h2 data-i18n="newtask.title">New task</h2>
+    <p class="muted" data-i18n="newtask.hint">Pick a project and preset, edit YAML, then create (same path as tq submit).</p>
+    <div class="filter-bar" data-style="margin:8px 0;gap:6px;flex-wrap:wrap">
+      <label data-i18n="newtask.project">Project</label>
+      <select id="new-task-project"></select>
+      <label data-i18n="newtask.taskId">task_id</label>
+      <input id="new-task-id" type="text" value="new-task" data-style="width:10rem">
+    </div>
+    <div class="filter-bar" data-style="margin:0 0 8px;gap:4px;flex-wrap:wrap" role="group" aria-label="Presets">
+      <button type="button" class="cfg-btn" data-new-task-preset="cpu" data-click='[["newTaskApplyPreset","cpu"]]' data-i18n="newtask.presetCpu">CPU sweep</button>
+      <button type="button" class="cfg-btn" data-new-task-preset="regression" data-click='[["newTaskApplyPreset","regression"]]' data-i18n="newtask.presetRegression">Regression</button>
+      <button type="button" class="cfg-btn" data-new-task-preset="pytorch" data-click='[["newTaskApplyPreset","pytorch"]]' data-i18n="newtask.presetPytorch">PyTorch GPU</button>
+      <button type="button" class="cfg-btn" data-new-task-preset="ollama" data-click='[["newTaskApplyPreset","ollama"]]' data-i18n="newtask.presetOllama">Ollama batch</button>
+    </div>
+    <textarea id="new-task-yaml" rows="16" data-style="width:100%;background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:12px;font-family:monospace;color:var(--text);resize:vertical;margin-bottom:8px"></textarea>
+    <div id="new-task-error" data-style="color:#f87171;font-size:13px;display:none"></div>
+    <div class="modal-footer">
+      <button class="btn-cancel" data-click='[["closeNewTaskModal"]]' data-i18n="btn.cancel">Cancel</button>
+      <button class="btn-primary" data-click='[["newTaskSubmit"]]' data-i18n="newtask.create">Create</button>
     </div>
   </div>
 </div>

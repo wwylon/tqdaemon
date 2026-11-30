@@ -8,7 +8,7 @@ import { _showPageEmpty, tqLoop, tqProjectQuery } from '../core/loader.js';
 import { fetchJson as _fetchJson } from '../core/api.js';
 
 const _TL_COLOR = {
-  running: '#9184d9', completed: '#34d399', failed: '#f87171', queued: '#60a5fa',
+  running: '#ff7a33', completed: '#34d399', failed: '#f87171', queued: '#60a5fa',
   interrupted: '#94a3b8', stopped: '#94a3b8', suspended: '#fbbf24', unknown: '#94a3b8',
   cron: '#34d399',
 };

@@ -1,4 +1,5 @@
 """Optional capped RAM alloc — manual / non-default CI only."""
+
 from __future__ import annotations
 
 import argparse

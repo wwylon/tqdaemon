@@ -6,14 +6,14 @@ Full `tq` command table and capability groupings. Install and quickstart: [root 
 
 Start with the capability you need:
 
-- **Submit:** `tq add`, `tq submit`, `tq clone`, `tq validate`, `tq sync`
+- **Submit:** `tq add`, `tq submit`, `tq run`, `tq clone`, `tq validate`, `tq sync`
 - **Admit:** `tq plan`, `tq why`, `tq start-now`, `tq force`, `tq priority`, `tq locks`, `tq lease`, `tq gpu run`,
   `tq fair-share`, `tq pause`, `tq resume`, `tq freeze`, `tq unfreeze`
 - **Run:** `tq start`, `tq stop-daemon`, `tq restart`, `tq retry`, `tq stop`,
   `tq suspend`, `tq patch`, `tq reverify`, `tq remove`, `tq group`, `tq suite`,
   `tq tag`
 - **Wait / notify:** `tq wait`, `tq watch`, `tq tail`, `tq result`, `tq logs`
-- **Diagnose:** `tq diagnose`, `tq explain`, `tq metrics`, `tq report`,
+- **Diagnose:** `tq diagnose`, `tq explain` (error code or `project/task`), `tq metrics`, `tq report`,
   `tq diff`, `tq health`
 - **Workers:** `tq worker`, `tq projects`, `tq set`, `tq resync`, `tq bundle`,
   `tq master-status`, `tq master-migrate`

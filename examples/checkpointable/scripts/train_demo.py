@@ -1,4 +1,5 @@
 """Checkpointable demo using tq_client (cadence + suspend + resume)."""
+
 from __future__ import annotations
 
 import argparse

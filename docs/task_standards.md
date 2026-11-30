@@ -272,7 +272,8 @@ TQ_METRIC {"epoch": 3, "loss": 0.124, "etl_at_3": 0.14}
 Both clients have a helper (tests check their output against the runner's parser):
 ```python
 import tq_client as tq
-tq.metric(epoch=3, loss=0.124)          # TQ_METRIC {"epoch": 3, "loss": 0.124}
+
+tq.metric(epoch=3, loss=0.124)  # TQ_METRIC {"epoch": 3, "loss": 0.124}
 ```
 ```cpp
 tq::metric({{"epoch", 3}, {"loss", 0.124}});   // numeric values; keys are JSON-escaped
@@ -289,7 +290,7 @@ By default, Python buffers stdout when redirected to a pipe or file, which delay
     ```python
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     for line in p.stdout:
-        print(line, end="", flush=True)   # progress lines like "(42.0%)" now reach tq
+        print(line, end="", flush=True)  # progress lines like "(42.0%)" now reach tq
     p.wait()
     ```
   * **Native buffering.** A C/C++/Go/Rust program writing to a file or pipe (not a console) usually block-buffers stdout, so `(XX.X%)` lines appear in large batches or only at exit. `PYTHONUNBUFFERED=1`, which tq sets, affects Python processes only. Flush after each progress line in the native program (`std::cout << std::endl` / `fflush(stdout)` / `setvbuf(stdout, NULL, _IOLBF, 0)` at start; the C++ client's `tq::progress` already flushes), or relay as above.
@@ -345,6 +346,7 @@ The tree gets `SIGTERM`/`terminate`, then after `graceful_stop_sec` (default **3
   import signal
   import sys
 
+
   class TrainingLoop:
       def __init__(self):
           self.should_stop = False
@@ -361,9 +363,9 @@ The tree gets `SIGTERM`/`terminate`, then after `graceful_stop_sec` (default **3
               if self.should_stop:
                   self.save_checkpoint(epoch, final=True)
                   sys.exit(0)
-              
+
               # ... perform work ...
-              
+
               if epoch % 5 == 0:
                   self.save_checkpoint(epoch)
   ```

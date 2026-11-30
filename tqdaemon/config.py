@@ -160,6 +160,30 @@ _ENUM_CONFIG: dict[str, frozenset[str]] = {
     "task_cpu_priority": frozenset({"normal", "below_normal", "idle"}),
 }
 
+_FALSE_STRINGS = frozenset({"", "0", "false", "no", "off"})
+
+
+def cfg_bool(cfg: dict | None, key: str, default: bool = False) -> bool:
+    """Coerce a daemon config flag to bool (F-414).
+
+    ``bool("0")`` is True in Python, so string values from raw SQL or older
+    stores must not enable SSRF-sensitive flags like ``notify_allow_remote``.
+    Integers and real bools use the usual 0/1 truth table.
+    """
+    if cfg is None:
+        return default
+    raw = cfg.get(key, default)
+    if isinstance(raw, str):
+        return raw.strip().lower() not in _FALSE_STRINGS
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    try:
+        return int(raw) != 0
+    except (TypeError, ValueError):
+        return bool(raw)
+
 
 def exposure_error(before: dict, changes: dict) -> str | None:
     """F-300: refuse a config change that leaves a non-loopback bind without an auth token.

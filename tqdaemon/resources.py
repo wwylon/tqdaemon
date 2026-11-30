@@ -28,6 +28,8 @@ _log = logging.getLogger(__name__)
 _UNSET = object()
 _nvidia_smi_resolved: Any = _UNSET
 _gpu_last_good: dict[str, Any] | None = None
+_SYS_CACHE_LOCK = threading.Lock()
+_shared_probe_lock = threading.Lock()  # F-415
 
 GPU_EMPTY_GRACE_SEC = 300.0
 GPU_REFRESH_OK_SEC = 60.0
@@ -42,8 +44,11 @@ _NVIDIA_SMI_WIN_PATHS = (
 def reset_gpu_probe_state() -> None:
     """Drop cached nvidia-smi path and last-known-good inventory (tests)."""
     global _nvidia_smi_resolved, _gpu_last_good
-    _nvidia_smi_resolved = _UNSET
-    _gpu_last_good = None
+    with _SYS_CACHE_LOCK:
+        _nvidia_smi_resolved = _UNSET
+        _gpu_last_good = None
+    with _shared_probe_lock:
+        _shared_probe.clear()
 
 
 def resolve_nvidia_smi() -> str | None:
@@ -304,37 +309,57 @@ def attributed_vram_gib(
     return 0.0
 
 
-def probe_gpu_memory_used(*, timeout: float = 2.0) -> float | None:
-    """Sum nvidia-smi ``memory.used`` across devices, in GiB. None on probe failure."""
+@dataclass(frozen=True)
+class GpuDeviceSample:
+    """One nvidia-smi pass: device memory + util (C-007: avoid a second spawn)."""
+
+    memory_used_gib: float | None
+    util_pct: float | None  # first readable device
+
+
+def probe_gpu_device_sample(*, timeout: float = 2.0) -> GpuDeviceSample:
+    """Query ``memory.used`` and ``utilization.gpu`` in a single nvidia-smi process."""
     path = resolve_nvidia_smi()
     if not path:
-        return None
+        return GpuDeviceSample(None, None)
     try:
         proc = subprocess.run(  # noqa: S603
-            [path, "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            [path, "--query-gpu=memory.used,utilization.gpu", "--format=csv,noheader,nounits"],
             timeout=timeout,
             capture_output=True,
             text=True,
             **hide_console_check_output_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
-        return None
+        return GpuDeviceSample(None, None)
     if proc.returncode != 0:
-        return None
+        return GpuDeviceSample(None, None)
     total_mib = 0.0
-    n = 0
+    n_mem = 0
+    util_pct: float | None = None
     for line in (proc.stdout or "").strip().splitlines():
-        raw = line.split(",")[0].strip()
-        if raw in ("[N/A]", "N/A", ""):
+        parts = [p.strip() for p in line.split(",")]
+        if not parts:
             continue
-        try:
-            total_mib += float(raw)
-            n += 1
-        except (TypeError, ValueError):
-            continue
-    if not n:
-        return None
-    return round(total_mib / 1024.0, 3)
+        raw_mem = parts[0]
+        if raw_mem not in ("[N/A]", "N/A", ""):
+            try:
+                total_mib += float(raw_mem)
+                n_mem += 1
+            except (TypeError, ValueError):
+                pass
+        if util_pct is None and len(parts) > 1 and parts[1] not in ("[N/A]", "N/A", ""):
+            try:
+                util_pct = float(parts[1])
+            except (TypeError, ValueError):
+                pass
+    mem = round(total_mib / 1024.0, 3) if n_mem else None
+    return GpuDeviceSample(mem, util_pct)
+
+
+def probe_gpu_memory_used(*, timeout: float = 2.0) -> float | None:
+    """Sum nvidia-smi ``memory.used`` across devices, in GiB. None on probe failure."""
+    return probe_gpu_device_sample(timeout=timeout).memory_used_gib
 
 
 _SHARED_PROBE_TTL_SEC = 1.0
@@ -346,13 +371,18 @@ def shared_gpu_probe(kind: str, fn, ttl: float = _SHARED_PROBE_TTL_SEC):
 
     Concurrent GPU runs each sample on every heartbeat; one nvidia-smi result serves them all.
     """
-    now = time.monotonic()
-    hit = _shared_probe.get(kind)
-    if hit is not None and (now - hit[0]) < ttl:
-        return hit[1]
-    value = fn()
-    _shared_probe[kind] = (time.monotonic(), value)
-    return value
+    with _shared_probe_lock:
+        now = time.monotonic()
+        hit = _shared_probe.get(kind)
+        if hit is not None and (now - hit[0]) < ttl:
+            return hit[1]
+    value = fn()  # outside the lock: nvidia-smi can take 100ms+
+    with _shared_probe_lock:
+        hit = _shared_probe.get(kind)
+        if hit is not None and (time.monotonic() - hit[0]) < ttl:
+            return hit[1]
+        _shared_probe[kind] = (time.monotonic(), value)
+        return value
 
 
 def probe_gpu_compute_apps(*, timeout: float = 5.0) -> GpuProcessProbe:
@@ -517,7 +547,6 @@ def apply_gpu_last_good(
 
 _SYS_CACHE: tuple[float, dict] = (0.0, {})
 _SYS_CACHE_TTL = 5.0
-_SYS_CACHE_LOCK = threading.Lock()
 _SYS_INFLIGHT: dict[str, threading.Event] = {}
 
 
@@ -655,12 +684,12 @@ def _detect_system_uncached(*, apply_last_good: bool = True) -> dict[str, Any]:
     }
     if apply_last_good:
         global _gpu_last_good
-        live, _gpu_last_good, _unhealthy = apply_gpu_last_good(live, _gpu_last_good, now=time.monotonic())
-        live["gpu_probe_unhealthy"] = _unhealthy
+        with _SYS_CACHE_LOCK:  # F-415: protect last-good with the same lock as _SYS_CACHE
+            live, _gpu_last_good, _unhealthy = apply_gpu_last_good(live, _gpu_last_good, now=time.monotonic())
+            live["gpu_probe_unhealthy"] = _unhealthy
+            _SYS_CACHE = (time.monotonic(), live)
     else:
         live["gpu_probe_unhealthy"] = not probe.ok
-    if apply_last_good:
-        _SYS_CACHE = (time.monotonic(), live)
     return dict(live)
 
 

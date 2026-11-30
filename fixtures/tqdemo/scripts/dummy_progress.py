@@ -1,4 +1,5 @@
 """Happy-path progress via tq_client."""
+
 from __future__ import annotations
 
 import argparse

@@ -1,4 +1,5 @@
 """Check task: exit 0 if artifact content matches --expect, else fail."""
+
 from __future__ import annotations
 
 import argparse

@@ -43,6 +43,8 @@ Tasks
                                     Export old finished tasks to <home>/archive/*.jsonl and drop them from the queue
   tq add <yaml> --project P         Enqueue from a YAML file (via master HTTP)
   tq submit <yaml> --project P      Alias for add
+  tq run [--project P] [--ram GiB] [--vram GiB] [--cpu N] -- <cmd…>
+                                    One-off: write ad-hoc YAML + enqueue (cwd project if --project omitted)
   tq validate [--fix] [--deep] [--json] [--project P] [path.yaml]  Lint YAMLs; --fix rewrites legacy keys; --deep also checks command, deps, host fit
   tq stop <project/task_id> [--force]  Graceful stop (checkpoints first)
   tq stop <project/task_id> --now   Hard stop: kill the process tree immediately (also --project P --now)
@@ -77,7 +79,7 @@ Tasks
   tq gpu run --vram GiB [--ttl SEC] -- <cmd>  Run a command under a GPU lease (waits, runs, releases)
   tq hint show <project/task_id>    Explain where a task's RAM hint comes from
   tq hint reset <project/task_id> [--run N]  Clear bad peak RAM/VRAM samples feeding admission hints
-  tq explain <error_code>           Describe a tq.* error / block code
+  tq explain <error_code|project/task>  Describe a tq.* code, or RCA for a task (why + diagnose summary)
   tq deps <project/task_id> [--mermaid]  Dependency tree
   tq tag add|rm <project/task_id> <tags…>
   tq group list|stop|retry <project> <group>
@@ -479,6 +481,12 @@ def _cmd_add(home: Path, rest: list[str]) -> int:
         return 1
     cmd_add(home, rest2[0], project)
     return 0
+
+
+def _cmd_run(home: Path, rest: list[str]) -> int:
+    from tqdaemon._cli_run import cmd_run
+
+    return cmd_run(home, rest)
 
 
 def _cmd_stop(home: Path, rest: list[str]) -> int:
@@ -1039,12 +1047,67 @@ def _cmd_gpu(home: Path, rest: list[str]) -> int:
 
 
 def _cmd_explain(home: Path, rest: list[str]) -> int:
-    """tq explain <error_code> — describe a stable tq.* code (F-M7 / C-004)."""
+    """tq explain <error_code|project/task> — catalog code or task RCA (why + diagnose)."""
     if not rest or rest[0] in ("-h", "--help"):
         print("Usage: tq explain <error_code>")
+        print("       tq explain <project/task_id> [--json]")
         print("Example: tq explain tq.block.deps")
+        print("Example: tq explain myproject/train")
         return 0 if rest and rest[0] in ("-h", "--help") else 1
-    code = rest[0].strip()
+    target = rest[0].strip()
+    as_json = "--json" in rest
+
+    # Task key: project/task (not a dotted tq.* code)
+    if "/" in target and not target.startswith("tq."):
+        from tqdaemon.config import db_path
+        from tqdaemon.db import open_db
+        from tqdaemon.diagnose import build_diagnose
+        from tqdaemon.why import explain_task, format_explanation
+
+        if target.count("/") != 1 or not target.split("/", 1)[0] or not target.split("/", 1)[1]:
+            print("Usage: tq explain <project/task_id>", file=sys.stderr)
+            return 2
+        project, task_id = target.split("/", 1)
+        dbp = db_path(home)
+        if not dbp.is_file():
+            print("No queue database yet.", file=sys.stderr)
+            return 1
+        conn = open_db(dbp, migrate=False)
+        try:
+            why = explain_task(conn, project, task_id)
+            diag = build_diagnose(conn, project, task_id, home=home, log_tail_lines=20)
+        finally:
+            conn.close()
+        if as_json:
+            emit_json(
+                {
+                    "kind": "task",
+                    "why": why,
+                    "diagnose": {
+                        "error_description": diag.get("error_description"),
+                        "last_run": diag.get("last_run"),
+                        "task": diag.get("task"),
+                    },
+                }
+            )
+            return 0 if why.get("ok") else 1
+        print(format_explanation(why))
+        task = diag.get("task") or {}
+        err = task.get("last_error_code") if isinstance(task, dict) else None
+        if err:
+            print(
+                f"  last_error: {err}"
+                + (f" — {diag.get('error_description')}" if diag.get("error_description") else "")
+            )
+        last = diag.get("last_run") or {}
+        if last:
+            bits = [f"run #{last.get('run_id')}", str(last.get("status") or "")]
+            if last.get("exit_code") is not None:
+                bits.append(f"exit {last['exit_code']}")
+            print(f"  last_run: {' · '.join(b for b in bits if b)}")
+        return 0 if why.get("ok") else 1
+
+    code = target
     from tqdaemon import errors as tqerr
 
     desc = tqerr.describe(code)
@@ -1054,8 +1117,8 @@ def _cmd_explain(home: Path, rest: list[str]) -> int:
         cat = tqerr.classify_error(code, None, None)
     except Exception:  # noqa: BLE001 - error classification is advisory
         cat = None
-    if "--json" in rest:
-        emit_json({"code": code, "known": known, "description": desc, "category": cat})
+    if as_json:
+        emit_json({"kind": "code", "code": code, "known": known, "description": desc, "category": cat})
         return 0 if known else 1
     if not known:
         print(f"{code}: unknown code (not in tqdaemon.errors catalog)", file=sys.stderr)
@@ -1942,6 +2005,7 @@ COMMANDS: dict[str, Callable[[Path, list[str]], int]] = {
     "retry": _cmd_retry,
     "add": _cmd_add,
     "submit": _cmd_add,
+    "run": _cmd_run,
     "stop": _cmd_stop,
     "suspend": _cmd_suspend,
     "hold": _cmd_hold,

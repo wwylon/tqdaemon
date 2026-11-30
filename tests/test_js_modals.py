@@ -250,3 +250,41 @@ console.log('RESULT:' + JSON.stringify(r));
     assert out["renamed"] == "yaml.checkOk yaml.checkRenamed"
     assert out["invalid"] == ["t.yaml: 'command' is required", "block", "none"]
     assert out["hiddenAfterCancel"] == "none"
+
+
+def test_new_task_modal_preset_and_submit():
+    out = run_js(
+        EV
+        + """
+const { g, doc, S } = await setup({ app: true });
+await g.flush();
+S.projects = ['alpha', 'beta'];
+S.selectedProject = 'beta';
+const reqs = [];
+g.fetch = async (url, opts) => {
+  reqs.push({ url, method: (opts || {}).method || 'GET', body: opts && opts.body });
+  return { ok: true, status: 200, json: async () => ({ ok: true, task_ids: ['cpu-demo'] }) };
+};
+const $ = id => doc.getElementById(id);
+g.openNewTaskModal();
+const r = {
+  shown: $('new-task-modal').style.display,
+  project: $('new-task-project').value,
+  yamlHasCpu: ($('new-task-yaml').value || '').includes('cpu_cores'),
+};
+g.newTaskApplyPreset('pytorch');
+r.pytorch = ($('new-task-yaml').value || '').includes('gpu_vram_gib');
+$('new-task-id').value = 'cpu-demo';
+g.newTaskApplyPreset('cpu');
+await g.newTaskSubmit();
+r.posted = reqs.filter(q => q.url === '/api/cli/add').map(q => JSON.parse(q.body));
+r.closed = $('new-task-modal').style.display;
+console.log('RESULT:' + JSON.stringify(r));
+"""
+    )
+    assert out["shown"] == "flex"
+    assert out["project"] == "beta"
+    assert out["yamlHasCpu"] is True and out["pytorch"] is True
+    assert out["posted"] and out["posted"][0]["project"] == "beta"
+    assert "task_id: cpu-demo" in out["posted"][0]["yaml_text"]
+    assert out["closed"] == "none"

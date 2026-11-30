@@ -7,6 +7,7 @@ import sqlite3
 from typing import Any
 
 from tqdaemon._db_tasks import get_task_status
+from tqdaemon.config import cfg_bool
 from tqdaemon.dt_utils import iso_utc
 from tqdaemon.fsutil import atomic_write_text
 from tqdaemon.operator_features import rotate_token
@@ -1088,7 +1089,7 @@ class WriteRoutes:
             proj = self._projects_ref().get(project)
             enabled: list[str] = []
             if proj is not None:
-                allow_remote = bool(get_config(conn).get("notify_allow_remote"))
+                allow_remote = cfg_bool(get_config(conn), "notify_allow_remote")
                 for tid in ids:
                     row = get_task(conn, project, tid)
                     if row is None or not row["yaml_source"]:
@@ -1376,7 +1377,7 @@ class WriteRoutes:
 
         upsert_task(
             self._wconn(),
-            parse_task_yaml(path, proj, allow_remote_notify=bool(get_config(self._wconn()).get("notify_allow_remote"))),
+            parse_task_yaml(path, proj, allow_remote_notify=cfg_bool(get_config(self._wconn()), "notify_allow_remote")),
         )
         payload: dict = {"ok": True, "applied": applied}
         from tqdaemon._cli_helpers import _ENABLED_TERMINAL_STATUSES
@@ -1624,7 +1625,7 @@ class WriteRoutes:
         from tqdaemon.notify import retry_dead_letter
 
         conn = self._wconn()
-        res = retry_dead_letter(conn, dead_id, allow_remote=bool(get_config(conn).get("notify_allow_remote")))
+        res = retry_dead_letter(conn, dead_id, allow_remote=cfg_bool(get_config(conn), "notify_allow_remote"))
         self._json(res, status=int(res.pop("status", 200)))
 
     def _parse_yaml_text(self, proj, yaml_text: str, filename: str = "validate.yaml") -> tuple[list | None, str]:
@@ -1637,7 +1638,7 @@ class WriteRoutes:
 
         from tqdaemon.db import get_config, parse_task_yaml_many
 
-        allow_remote = bool(get_config(self._wconn()).get("notify_allow_remote"))
+        allow_remote = cfg_bool(get_config(self._wconn()), "notify_allow_remote")
         with tempfile.TemporaryDirectory(prefix="tq_validate_") as td:
             tmp = Path(td) / filename
             tmp.write_text(yaml_text, encoding="utf-8")

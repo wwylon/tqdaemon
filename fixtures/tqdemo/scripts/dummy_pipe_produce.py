@@ -1,4 +1,5 @@
 """Produce a tiny artifact for the pipe check demo."""
+
 from __future__ import annotations
 
 import argparse

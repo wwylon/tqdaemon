@@ -5,7 +5,7 @@ import { S } from '../core/state.js';
 import { _computeGaugeModel } from './runmetrics.js';
 
 const _sparkHist = { running: [], queued: [], cpu: [], gpu: [], ram: [], daemon: [] };
-const _sparkColor = { running: '#9184d9', queued: '#fbbf24', cpu: '#9184d9', gpu: '#c4b5fd', ram: '#fbbf24', daemon: '#93c5fd' };
+const _sparkColor = { running: '#ff7a33', queued: '#fbbf24', cpu: '#ff7a33', gpu: '#fdba74', ram: '#fbbf24', daemon: '#93c5fd' };
 const _SPARK_CAP = 60;
 const _SPARK_H = 48;
 const _SPARK_KEEP_MS = 30 * 60 * 1000;

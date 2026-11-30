@@ -1120,7 +1120,7 @@
       "page": {
         "id": "page-usage",
         "title": "Usage",
-        "html": "<p><strong>Usage</strong> charts resource history over 1d / 7d / 30d with line, area, or bar views. Filter by project to see overnight patterns.</p>\n<p>Correlate with <code>tq report</code> and MCP <code>report</code> for aggregate error codes and run counts over the same window.</p>\n<p>The summary table&#x27;s <strong>GPU h today (UTC)</strong> column shows wall hours used since UTC midnight by tasks that declare <code>gpu_vram_gib</code>. When the project has a <code>max_gpu_hours_day</code> budget it reads <code>used / limit</code> and turns red once the budget is exhausted (the scheduler then holds back further GPU tasks; see <code>tq plan</code>).</p>",
+        "html": "<p><strong>Usage</strong> charts resource history over 1d / 7d / 30d with line, area, or bar views. Filter by project to see overnight patterns.</p>\n<p>Correlate with <code>tq report</code> and MCP <code>report</code> for aggregate error codes and run counts over the same window.</p>\n<p>The summary table&#x27;s <strong>VRAM·h today (UTC)</strong> column shows VRAM GiB·hours since UTC midnight: live attributed VRAM (GiB) × wall time, stored as <code>usage_snapshot.gpu_seconds</code> (despite the column name). When the project has a <code>max_gpu_hours_day</code> budget it reads <code>used / limit</code> and turns red once the budget is exhausted (the scheduler then holds back further GPU tasks; see <code>tq plan</code>).</p>",
         "read_more": "/docs/web-ui#page-usage"
       },
       "general": [

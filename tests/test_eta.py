@@ -31,6 +31,18 @@ def test_remaining_prefers_rate_then_average_then_history() -> None:
     assert remaining(progress_pct=None, timing=None, elapsed_sec=1500, predicted_sec=1000) == (0.0, "history")
     assert remaining(progress_pct=100, timing={"rate": 0.01}, elapsed_sec=600, predicted_sec=1000) is None
     assert remaining(progress_pct=None, timing=None, elapsed_sec=600, predicted_sec=None) is None
+    # Restarted attempt: prior wall + this run; rate still wins when known.
+    assert remaining(progress_pct=50, timing=None, elapsed_sec=10, predicted_sec=None, prior_elapsed_sec=90) == (
+        100.0,
+        "average",
+    )
+    assert remaining(progress_pct=50, timing=None, elapsed_sec=0, predicted_sec=None, prior_elapsed_sec=100) == (
+        100.0,
+        "average",
+    )
+    assert remaining(
+        progress_pct=50, timing={"rate": 0.1}, elapsed_sec=10, predicted_sec=None, prior_elapsed_sec=900
+    ) == (500.0, "rate")
 
 
 def test_running_eta_has_finish_time() -> None:
@@ -104,6 +116,18 @@ def test_task_eta_reads_the_latest_run(tmp_path: Path) -> None:
     _add_run(db, status="interrupted", pct=60, rate=None, started=NOW - timedelta(hours=1), wall=1200)
     eta = task_eta(db, "p", "t")
     assert eta is not None and eta["at_stop"] and eta["basis"] == "average" and eta["remaining_sec"] == 800
+    db.close()
+
+
+def test_running_eta_counts_prior_wall_after_interrupt(tmp_path: Path) -> None:
+    """A restarted attempt must not ETA as if progress began at this run's clock."""
+    db = _db(tmp_path, "running")
+    _add_run(db, status="interrupted", pct=40, rate=None, started=NOW - timedelta(hours=2), wall=900)
+    _add_run(db, status="running", pct=50, rate=None, started=datetime.now(UTC) - timedelta(seconds=100))
+    eta = task_eta(db, "p", "t")
+    assert eta is not None and eta["basis"] == "average"
+    # prior 900 + ~100 current at 50% → ~1000 left (not ~100)
+    assert eta["remaining_sec"] >= 900
     db.close()
 
 

@@ -34,6 +34,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from tqdaemon.config import cfg_bool
 from tqdaemon.jsonutil import parse_json_obj
 
 log = logging.getLogger("tqdaemon.messages")
@@ -878,7 +879,7 @@ def _emit(
     outer = False
     try:
         cfg = get_config(conn)
-        allow_remote = bool(int(cfg.get("notify_allow_remote", 0) or 0))
+        allow_remote = cfg_bool(cfg, "notify_allow_remote")
         eff = resolve(home, project, task_notify=_task_notify(conn, project, task_id), allow_remote=allow_remote)
         routes = [c for c in only_channels if c in eff.channels] if only_channels else eff.routes_for(kind, sev)
         key = dedupe_key or f"{kind}:{task_id or ''}"

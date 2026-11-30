@@ -18,7 +18,7 @@ from typing import Any
 
 from tqdaemon._db_tasks import _upsert_task_no_commit, stamp_provenance
 from tqdaemon._time import _now
-from tqdaemon.config import Project
+from tqdaemon.config import Project, cfg_bool
 from tqdaemon.db import parse_task_yaml_many
 from tqdaemon.jsonutil import parse_json_list
 from tqdaemon.project_rename import alias_map, canonical_dep_refs
@@ -642,7 +642,7 @@ def _sync_project_unlocked(
         home=home,
         force=force,
         preserve_status=preserve_status,
-        allow_remote=bool(cfg.get("notify_allow_remote")),
+        allow_remote=cfg_bool(cfg, "notify_allow_remote"),
         max_queued=int(cfg.get("max_queued_tasks_per_project", 500)),
         aliases=alias_map(conn),
         existing=existing,
