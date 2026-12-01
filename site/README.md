@@ -9,6 +9,7 @@ GitHub’s branch Source only allows `/` or `/docs` — not `/site`. This repo d
 `site/` via `.github/workflows/pages.yml` (Actions).
 
 1. Push `site/` + the workflow to public `main` (via house publish; ask before `--i-mean-it`).
+   `pages.yml` deploys on push to `site/**` (and on manual `workflow_dispatch`).
 2. Repo **Settings → Pages**: Source = **GitHub Actions**.
 3. Confirm https://wwylon.github.io/tqdaemon/ still works until DNS is live.
 4. **Custom domain:** Settings → Pages → Custom domain = `tqdaemon.dev` (enforces HTTPS).

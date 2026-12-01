@@ -6,6 +6,12 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-01
+
+### Fixed
+
+- GitHub Pages: `pages.yml` also runs on push to `site/**` (not only manual `workflow_dispatch`), so marketing updates deploy after house publish.
+
 ## [0.11.2] - 2026-12-01
 
 ### Fixed
