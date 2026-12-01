@@ -526,8 +526,21 @@ export async function toggleProjectFreeze() {
   if (!_btnPending(btn, action === 'freeze' ? i18n.t('btn.freezing') : i18n.t('btn.unfreezing'))) return;
   try {
     await _postJson(`/api/project/${action}/${encodeURIComponent(S.selectedProject)}`);
-    showToast(action === 'freeze' ? i18n.t('toast.projectBlocked') : i18n.t('toast.projectUnblocked'), 'ok');
+    // Dashboard cache/ETag used to ignore config-only writes for ~10s, so refresh could
+    // paint the old label. Keep the intended flag locally and re-assert after refresh.
+    const key = `project_frozen_${S.selectedProject}`;
+    const wantFrozen = action === 'freeze';
+    if (!S.cfg) S.cfg = {};
+    if (wantFrozen) S.cfg[key] = 1;
+    else delete S.cfg[key];
+    S.dashboardEtag = '';
+    _updateFreezeBtn();
+    _populateProjectChips(S.projects || []);
+    showToast(wantFrozen ? i18n.t('toast.projectBlocked') : i18n.t('toast.projectUnblocked'), 'ok');
     await refresh();
+    if (!S.cfg) S.cfg = {};
+    if (wantFrozen) S.cfg[key] = 1;
+    else delete S.cfg[key];
     _updateFreezeBtn();
     _populateProjectChips(S.projects || []);
   } catch(e) {
@@ -548,10 +561,11 @@ export async function toggleProjectPause() {
   if (!_btnPending(btn, '…')) return;
   try {
     await _postJson(`/api/project/${action}/${encodeURIComponent(S.selectedProject)}`);
-    if (S.cfg) {
-      if (paused) delete S.cfg[`project_paused_${S.selectedProject}`];
-      else S.cfg[`project_paused_${S.selectedProject}`] = 1;
-    }
+    if (!S.cfg) S.cfg = {};
+    if (paused) delete S.cfg[`project_paused_${S.selectedProject}`];
+    else S.cfg[`project_paused_${S.selectedProject}`] = 1;
+    S.dashboardEtag = '';
+    _updateFreezeBtn();
     showToast(i18n.t(paused ? 'toast.projectResumed' : 'toast.projectPaused'), 'ok');
     await refresh();
   } catch (e) {

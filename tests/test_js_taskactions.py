@@ -328,22 +328,35 @@ r.reverted = [holder2.children[0].className, holder2.children[0].textContent, S.
 def test_project_freeze_button_toggle_and_stop_all_confirm():
     out = run_js(
         _js(
-            "{ '/api/project/': { ok: true, stopped: 3 } }",
+            """{
+  '/api/project/freeze/': () => { globalThis.__froz = true; return { ok: true }; },
+  '/api/project/unfreeze/': () => { globalThis.__froz = false; return { ok: true }; },
+  '/api/project/stop-all/': { ok: true, stopped: 3 },
+  '/api/dashboard': () => ({
+    status: {
+      running: [],
+      config: globalThis.__froz ? { project_frozen_p: 1 } : {},
+      status_counts: { running: 0, queued: 0, failed: 0, completed: 0 },
+      projects: ['p'],
+    },
+    queue: null, history: null, workers: null,
+    tags: { tags: [], tag_projects: {} },
+  }),
+}""",
             """
 doc.add('proj-freeze-btn', { tag: 'button' }); doc.add('proj-stopall-btn', { tag: 'button' });
 S.selectedProject = 'all';
 await g.toggleProjectFreeze(); g.stopAllProject();
 r.noop = posts().length;                                   // no project selected: nothing happens
-S.selectedProject = 'p'; S.cfg = { project_frozen_p: false };
+S.selectedProject = 'p'; S.cfg = {}; S.dashboardEtag = 'stale'; S.projects = ['p'];
 g._updateFreezeBtn();
 r.label = doc.getElementById('proj-freeze-btn').textContent;
 await g.toggleProjectFreeze();
-r.freeze = [posts().pop(), toasts.pop()];
-S.cfg = { project_frozen_p: true };
-g._updateFreezeBtn();
+r.freeze = [posts().pop(), toasts.pop(), !!S.cfg.project_frozen_p];
 r.frozen = [doc.getElementById('proj-freeze-btn').textContent, doc.getElementById('proj-freeze-btn').style.color];
 await g.toggleProjectFreeze();
-r.unfreeze = [posts().pop(), toasts.pop()];
+r.unfreeze = [posts().pop(), toasts.pop(), S.cfg.project_frozen_p];
+r.unfrozenLabel = doc.getElementById('proj-freeze-btn').textContent;
 let call = null;
 g.openModal = (o) => { call = { msg: o.body, cb: o.actions.find(a => a.primary).onClick, kill: o.actions[1].label }; };
 g.stopAllProject();
@@ -355,9 +368,10 @@ r.stopped = [posts().pop(), alerts.pop()[0], doc.getElementById('proj-stopall-bt
     )
     assert out["noop"] == 0
     assert out["label"] == "btn.freeze"
-    assert out["freeze"] == [["POST", "/api/project/freeze/p"], ["toast.projectBlocked", "ok"]]
+    assert out["freeze"] == [["POST", "/api/project/freeze/p"], ["toast.projectBlocked", "ok"], True]
     assert out["frozen"] == ["btn.unfreeze", "var(--ok)"]
-    assert out["unfreeze"] == [["POST", "/api/project/unfreeze/p"], ["toast.projectUnblocked", "ok"]]
+    assert out["unfreeze"] == [["POST", "/api/project/unfreeze/p"], ["toast.projectUnblocked", "ok"], None]
+    assert out["unfrozenLabel"] == "btn.freeze"
     assert out["confirm"] == [True, "btn.killAll", True]
     assert out["stopped"] == [["POST", "/api/project/stop-all/p"], "alert.stoppedTasks", False]
 

@@ -52,7 +52,12 @@ def test_dashboard_token_ignores_non_task_commits(tmp_path: Path) -> None:
     conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES ('zz_probe', '1')")
     conn.commit()
     assert tr.dashboard_token() == t0
-    # A task state change moves it.
+    # Freeze/pause flags are operator-visible on the dashboard — they must move the token.
+    conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES ('project_frozen_p', '1')")
+    conn.commit()
+    t1 = tr.dashboard_token()
+    assert t1 != t0
+    # A task state change moves it again.
     _add_task(conn, "t2")
-    assert tr.dashboard_token() != t0
+    assert tr.dashboard_token() != t1
     conn.close()

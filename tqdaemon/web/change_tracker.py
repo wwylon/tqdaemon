@@ -59,7 +59,8 @@ class ChangeTracker:
         ``token()`` moves on every commit, and running tasks commit progress, metrics and resource
         samples every few seconds, so a cache keyed on it almost never hits under load. This token
         moves only when task state changes (tasks row count / newest ``updated_at``), a run is
-        created, or ``DASHBOARD_MAX_AGE_SEC`` passes. Live run fields reach the UI over SSE.
+        created, project freeze/pause flags change, or ``DASHBOARD_MAX_AGE_SEC`` passes. Live run
+        fields reach the UI over SSE.
         """
         counter = self.token()
         if counter is None:
@@ -69,9 +70,13 @@ class ChangeTracker:
             if self._dash_counter != counter or self._dash_fp is None:
                 try:
                     assert self._conn is not None
+                    # Include freeze/pause keys so Block project / pause flip the dashboard ETag
+                    # immediately (otherwise the UI can 304 for up to DASHBOARD_MAX_AGE_SEC).
                     row = self._conn.execute(
                         "SELECT (SELECT COUNT(*) FROM tasks), (SELECT MAX(updated_at) FROM tasks), "
-                        "(SELECT MAX(run_id) FROM runs)"
+                        "(SELECT MAX(run_id) FROM runs), "
+                        "(SELECT GROUP_CONCAT(key || '=' || value) FROM config "
+                        "WHERE key GLOB 'project_frozen_*' OR key GLOB 'project_paused_*')"
                     ).fetchone()
                 except (sqlite3.Error, AssertionError):
                     return None

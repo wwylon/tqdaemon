@@ -6,6 +6,12 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-01
+
+### Fixed
+
+- **Block project** button: freeze/unfreeze now flips the UI immediately; dashboard ETag includes freeze/pause flags so a successful freeze no longer looks stuck for ~10s.
+
 ## [0.11.3] - 2026-12-01
 
 ### Fixed

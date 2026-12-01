@@ -1,6 +1,6 @@
 [project]
 name = "tqdaemon"
-version = "0.11.3"
+version = "0.11.4"
 description = "Local resource-aware task queue daemon (CLI, web UI, MCP, remote workers)"
 license = "MIT"
 readme = "README.md"

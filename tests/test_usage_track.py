@@ -48,6 +48,8 @@ def test_schema_and_config_keys(tmp_path: Path) -> None:
 
 def test_recorder_aggregates_and_flush_upserts(tmp_path: Path) -> None:
     db = open_db(tmp_path / "q.db")
+    # Global RECORDER can pick up stray samples from other tests/handlers; isolate this case.
+    ut.RECORDER._acc.clear()
     for ms in (10, 30):
         ut.RECORDER.record("cli", "GET /api/status", client="tq-cli/1", operator="ada", ms=ms)
     ut.RECORDER.record("cli", "GET /api/status", client="tq-cli/1", operator="ada", ms=5, error_code="http.500")
