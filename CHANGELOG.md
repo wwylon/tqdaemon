@@ -6,6 +6,15 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-01
+
+### Fixed
+
+- **P6 reservation (F-417):** a top waiting task whose estimate exceeds the host soft RAM/GPU limit no longer holds that footprint forever (demo `needs-big-ram` / why-math no longer starves smaller runnables).
+- Demo recorder: lower priority + no P6 for the impossible-RAM scene; CDP screenshots; shorter tour; more resilient navigations.
+- Foreign port holder: empty HTTP bodies without `X-TQ-Service` are treated as non-tqdaemon (F-355), not as success.
+- Publish/docs gate: `tq run` listed in `docs/surface_map.json`; locale untranslated ratchets updated for frozen zh/ar.
+
 ### Added
 
 - **`tq run [--project P] [--ram|--vram|--cpu] -- <cmd…>`** — one-off enqueue without a hand-written YAML (same `/api/cli/add` path as `tq submit`); cwd under a registered root can omit `--project`.
