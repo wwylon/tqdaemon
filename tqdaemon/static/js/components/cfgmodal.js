@@ -83,16 +83,15 @@ export function tqOpenProjectLimits() {
 export async function tqArchiveProject() {
   const p = S.selectedProject;
   if (!p || p === 'all') return;
-  const tr = (k, a) => (globalThis.i18n ? globalThis.i18n.t(k, a) : k);
   const om = globalThis.openModal;
   if (typeof om !== 'function') return;
   const body = document.createElement('div');
-  body.innerHTML = `<p>${escHtml(tr('archive.body'))}</p>`
-    + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('archive.olderThan'))}</span><input id="arch-days" type="number" min="0" step="1" value="14"></label>`
-    + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('archive.statuses'))}</span><span>`
+  body.innerHTML = `<p>${escHtml(t('archive.body'))}</p>`
+    + `<label class="lim-row"><span class="lim-lbl">${escHtml(t('archive.olderThan'))}</span><input id="arch-days" type="number" min="0" step="1" value="14"></label>`
+    + `<label class="lim-row"><span class="lim-lbl">${escHtml(t('archive.statuses'))}</span><span>`
     + ['completed', 'failed', 'interrupted', 'disabled'].map(s => `<label data-style="margin-right:8px"><input type="checkbox" class="arch-st" value="${s}"${s === 'completed' ? ' checked' : ''}> ${escHtml(s)}</label>`).join('')
     + `</span></label>`
-    + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('archive.taskGlob'))}</span><input id="arch-glob" type="text" placeholder="localize_*" data-style="width:14em"></label>`
+    + `<label class="lim-row"><span class="lim-lbl">${escHtml(t('archive.taskGlob'))}</span><input id="arch-glob" type="text" placeholder="localize_*" data-style="width:14em"></label>`
     + `<p id="arch-preview" class="lim-note"></p>`;
   const req = (dry) => ({
     projects: [p],
@@ -108,18 +107,18 @@ export async function tqArchiveProject() {
     try {
       const r = await _postJson('/api/cli/archive', req(true));
       if (!isLatest()) return;
-      el.textContent = tr('archive.preview', { n: (r && r.archived) || 0, project: p })
-        + (r && r.kept_as_dependency ? ' ' + tr('archive.kept', { n: r.kept_as_dependency }) : '');
+      el.textContent = t('archive.preview', { n: (r && r.archived) || 0, project: p })
+        + (r && r.kept_as_dependency ? ' ' + t('archive.kept', { n: r.kept_as_dependency }) : '');
     } catch (e) { el.textContent = String((e && e.message) || e); }
   };
   body.addEventListener('input', debouncedLatest(preview));
   om({
-    title: tr('archive.title', { project: p }),
+    title: t('archive.title', { project: p }),
     body,
     actions: [
-      { label: tr('btn.cancel') },
-      { label: tr('archive.run'), primary: true, onClick: () => toastResult(_postJson('/api/cli/archive', req(false)).then(r => (r && r.job ? _pollJob(r.job) : r)), null, (r) => {
-        showToast(tr('archive.done', { n: (r && r.archived) || 0, project: p }), 'ok');
+      { label: t('btn.cancel') },
+      { label: t('archive.run'), primary: true, onClick: () => toastResult(_postJson('/api/cli/archive', req(false)).then(r => (r && r.job ? _pollJob(r.job) : r)), null, (r) => {
+        showToast(t('archive.done', { n: (r && r.archived) || 0, project: p }), 'ok');
         refresh();
       }) },
     ],
@@ -131,13 +130,12 @@ export async function tqArchiveProject() {
 export async function tqRenameProject() {
   const p = S.selectedProject;
   if (!p || p === 'all') return;
-  const tr = (k, a) => (globalThis.i18n ? globalThis.i18n.t(k, a) : k);
   const om = globalThis.openModal;
   if (typeof om !== 'function') return;
   const body = document.createElement('div');
-  body.innerHTML = `<p>${escHtml(tr('rename.body'))}</p>`
-    + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('rename.newName'))}</span><input id="ren-new" type="text" value="${escHtml(p)}" data-style="width:16em"></label>`
-    + `<label class="lim-row"><span class="lim-lbl">${escHtml(tr('rename.alias'))}</span><input id="ren-alias" type="checkbox" checked></label>`
+  body.innerHTML = `<p>${escHtml(t('rename.body'))}</p>`
+    + `<label class="lim-row"><span class="lim-lbl">${escHtml(t('rename.newName'))}</span><input id="ren-new" type="text" value="${escHtml(p)}" data-style="width:16em"></label>`
+    + `<label class="lim-row"><span class="lim-lbl">${escHtml(t('rename.alias'))}</span><input id="ren-alias" type="checkbox" checked></label>`
     + `<p id="ren-preview" class="lim-note"></p>`;
   const val = () => /** @type {HTMLInputElement} */ (body.querySelector('#ren-new')).value.trim();
   const req = (dry) => ({
@@ -153,18 +151,18 @@ export async function tqRenameProject() {
       const r = await _postJson(url, req(true));
       if (!isLatest()) return;
       const rows = r && r.rows ? Object.values(r.rows).reduce((a, b) => a + Number(b || 0), 0) : 0;
-      el.textContent = tr('rename.preview', { n: rows, keys: ((r && r.config_keys) || []).length, project: p, name: val() })
-        + ((r && r.stale_yaml_mentions && r.stale_yaml_mentions.length) ? ' ' + tr('rename.stale', { n: r.stale_yaml_mentions.length }) : '');
+      el.textContent = t('rename.preview', { n: rows, keys: ((r && r.config_keys) || []).length, project: p, name: val() })
+        + ((r && r.stale_yaml_mentions && r.stale_yaml_mentions.length) ? ' ' + t('rename.stale', { n: r.stale_yaml_mentions.length }) : '');
     } catch (e) { el.textContent = String((e && e.message) || e); }
   };
   body.addEventListener('input', debouncedLatest(preview));
   om({
-    title: tr('rename.title', { project: p }),
+    title: t('rename.title', { project: p }),
     body,
     actions: [
-      { label: tr('btn.cancel') },
-      { label: tr('rename.run'), primary: true, onClick: () => toastResult(_postJson(url, req(false)), null, () => {
-        showToast(tr('rename.done', { project: p, name: val() }), 'ok');
+      { label: t('btn.cancel') },
+      { label: t('rename.run'), primary: true, onClick: () => toastResult(_postJson(url, req(false)), null, () => {
+        showToast(t('rename.done', { project: p, name: val() }), 'ok');
         setProject(val());
         refresh();
       }) },
@@ -385,17 +383,16 @@ export function _postJson(url, body) { return _sendJson('POST', url, body); }
 /** Poll GET /api/jobs/<id> until the background job finishes; resolves to its result, throws on error.
  * Shows a short-lived progress toast while the job is running (archive / bulk retry). */
 export async function _pollJob(id, delayMs = 1500) {
-  const tr = (k, a) => (globalThis.i18n ? globalThis.i18n.t(k, a) : k);
-  showToast(tr('archive.running', { id }), 'info', 2500);
+  showToast(t('archive.running', { id }), 'info', 2500);
   for (let i = 0; i < 2400; i++) {
     const j = await _sendJson('GET', '/api/jobs/' + encodeURIComponent(id));
     if (j.state === 'done') return j.result || {};
     if (j.state === 'error') throw new Error(j.error || t('archive.jobFailed'));
     const p = j.progress;
     if (p && p.total != null) {
-      showToast(tr('archive.progress', { id, done: p.done || 0, total: p.total }), 'info', 2000);
+      showToast(t('archive.progress', { id, done: p.done || 0, total: p.total }), 'info', 2000);
     } else if (i > 0 && i % 4 === 0) {
-      showToast(tr('archive.running', { id }), 'info', 2000);
+      showToast(t('archive.running', { id }), 'info', 2000);
     }
     if (delayMs > 0) await new Promise(res => setTimeout(res, delayMs));
   }

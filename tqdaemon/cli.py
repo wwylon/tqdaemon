@@ -2,7 +2,7 @@
 
 Daemon
   tq start                          Start the daemon (background, detached)
-  tq stop-daemon [--force] [--keep-runs]  Ask daemon to shut down gracefully (--keep-runs: adoptable runs keep running)
+  tq stop-daemon [--force] [--keep-runs | --stop-tasks]  Shut daemon down (--keep-runs: runs survive; --stop-tasks: stop them first)
   tq drain [on | off | status]      Stop starting new tasks (running ones finish); for a slow restart
   tq messages list|check|test|ack|subscribe|broadcast   Project messages: what tqdaemon tells projects, and where (docs/messaging.md)
   tq messages list [--project P] [--channel C] [--all] [--limit N]   Recent messages (--all includes acknowledged)
@@ -228,10 +228,15 @@ def _cmd_start(home: Path, rest: list[str]) -> int:
 def _cmd_stop_daemon(home: Path, rest: list[str]) -> int:
     force = "--force" in rest
     keep_runs = "--keep-runs" in rest
-    bad = _reject_args("stop-daemon [--force] [--keep-runs]", [a for a in rest if a not in ("--force", "--keep-runs")])
+    stop_tasks = "--stop-tasks" in rest
+    usage = "stop-daemon [--force] [--keep-runs | --stop-tasks]"
+    bad = _reject_args(usage, [a for a in rest if a not in ("--force", "--keep-runs", "--stop-tasks")])
     if bad is not None:
         return bad
-    return cmd_stop_daemon(home, force=force, keep_runs=keep_runs) or 0
+    if keep_runs and stop_tasks:
+        print(f"--keep-runs and --stop-tasks exclude each other. Usage: tq {usage}")
+        return 2
+    return cmd_stop_daemon(home, force=force, keep_runs=keep_runs, stop_tasks=stop_tasks) or 0
 
 
 def _cmd_drain(home: Path, rest: list[str]) -> int:
@@ -1786,7 +1791,7 @@ def _cmd_health(home: Path, rest: list[str]) -> int:
     import json as _json
 
     from tqdaemon.db import open_db
-    from tqdaemon.health import compute_health, format_line, read_ack, write_ack
+    from tqdaemon.health import compute_health, format_line, http_answers, read_ack, write_ack
 
     if "--deps" in rest:
         from tqdaemon._cli_admin import cmd_health
@@ -1810,7 +1815,10 @@ def _cmd_health(home: Path, rest: list[str]) -> int:
         return 3
     conn = open_db(db_path, migrate=False)
     try:
-        health = compute_health(conn, ack_at=read_ack(home), daemon_up=_daemon_running(home) is not None)
+        daemon_up = _daemon_running(home) is not None
+        health = compute_health(
+            conn, ack_at=read_ack(home), daemon_up=daemon_up, http_up=http_answers(home) if daemon_up else None
+        )
     finally:
         conn.close()
     plain = "--plain" in rest

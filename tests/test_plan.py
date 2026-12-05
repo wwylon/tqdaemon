@@ -86,3 +86,15 @@ def test_plan_reports_need_and_free_headroom(tmp_path, monkeypatch):
     # "first" took 50 GiB of the 60 free, so "second" (20 GiB) sees 10 GiB and is blocked
     assert by["second"]["verdict"] == "blocked" and by["second"]["free"]["ram_gib"] == 10.0
     assert by["second"]["free"]["cpu_cores"] == 7.0
+
+
+def test_plan_lists_idle_gpu_task_before_higher_priority_cpu(tmp_path, monkeypatch):
+    _, db, _ = make_handler_env(tmp_path)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 0.0)
+    _add(db, "cpu", prio=90)
+    _add(db, "gpu", prio=10)
+    db.execute('UPDATE tasks SET resources=\'{"cpu_cores":1,"ram_gib":1,"gpu_vram_gib":2}\' WHERE task_id=\'gpu\'')
+    db.commit()
+    system = dict(SYSTEM, gpu_vram_total_gib=24.0)
+    assert [e["task_id"] for e in build_plan(db, CFG, system)["tasks"]] == ["gpu", "cpu"]
+    assert [e["task_id"] for e in build_plan(db, dict(CFG, gpu_first=0), system)["tasks"]] == ["cpu", "gpu"]

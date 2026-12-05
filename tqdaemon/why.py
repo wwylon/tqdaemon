@@ -100,7 +100,9 @@ def explain_task(conn: sqlite3.Connection, project: str, task_id: str, *, system
         if entry is None:
             out["plan"] = {"verdict": "outside window", "reason": "more than 200 tasks ahead in the queue"}
         else:
-            out["plan"] = {k: entry[k] for k in ("verdict", "reason", "start_order", "need", "free") if k in entry}
+            out["plan"] = {
+                k: entry[k] for k in ("verdict", "reason", "start_order", "need", "free", "score_text") if k in entry
+            }
             # Wave G: dry-run charges declared resources only — mark approximate.
             out["plan"]["approximate"] = True
             if entry["verdict"] == "start" and not reasons:
@@ -124,6 +126,8 @@ def format_explanation(info: dict[str, Any]) -> str:
     if plan and plan.get("verdict") is not None and not any(str(r).startswith("dry run") for r in info["reasons"]):
         extra = f" #{plan['start_order']}" if plan.get("start_order") else ""
         lines.append(f"  dry run: {plan['verdict']}{extra}" + (f" ({plan['reason']})" if plan.get("reason") else ""))
+    if plan and plan.get("score_text"):
+        lines.append(f"  queue order: {plan['score_text']}")
     if plan and plan.get("need") and plan.get("free"):
         lines.append("  " + format_need_free(plan["need"], plan["free"]))
     elif plan and plan.get("need") and info.get("measured_cpu_cores") is not None:

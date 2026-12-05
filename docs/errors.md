@@ -14,7 +14,8 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.block.resources` | Waiting on resources | Host over soft RAM / CPU/GPU budget or anti-flap | Wait for resources to free; `tq force` to bypass |
 | `tq.block.exclusive` | Waiting on exclusive gate | Another task is running, or this `exclusive` task waits | Wait for running tasks to finish |
 | `tq.block.exclusive_project` | Waiting on project exclusive gate | Another same-project task running, or this `exclusive_project` task waits | Wait |
-| `tq.block.requires_paths` | Required paths missing | `requires_paths` missing (also used as preflight on workers) | Ensure upstream task produces the paths |
+| `tq.block.requires_paths` | Required paths missing | `requires_paths` missing; the task stays queued and starts when they appear (also used as preflight on workers) | Ensure upstream task produces the paths |
+| `tq.block.command_missing` | Command file missing | The `command` file does not exist yet (for example during a rebuild); the task stays queued and starts when it appears | Build the command, or fix the path in the YAML |
 | `tq.block.frozen` | Project blocked (frozen) | Project frozen via `tq freeze` / UI Block project — no new starts | `tq unfreeze <project>` |
 | `tq.block.paused` | Project paused | Project paused via `tq pause` | `tq resume <project>` |
 | `tq.block.mutex` | Waiting on named lock | Named `resources.locks` held by another running task | Wait; or rename lock if it is a config error |
@@ -45,6 +46,7 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.stop.vram` | Stopped — GPU VRAM hard limit | GPU VRAM exceeded `vram_hard_limit_pct`; task status `stopped`. Scheduler may restart when soft clears. | Yes — auto-restartable; `tq retry` / `tq force` also work |
 | `tq.stop.killed` | Killed by operator | `tq stop --now` / UI Kill now: the process tree was killed at once, no checkpoint grace; status `interrupted` | No — `tq retry` to run again |
 | `tq.stop.scavenger` | Suspended — preempted for other work | A `class: scavenger` task was cooperatively suspended because non-scavenger work was waiting on capacity. Status `stopped`; restarts (with `resume_args`) once capacity is idle. | Yes — auto-restartable |
+| `tq.stop.limit` | Stopped — running-task limit lowered | A global, project or set `max_tasks` / `max_running_tasks` was lowered below the number of running tasks (or `limit_decrease_policy=evict` chose it). Status `stopped`; restarts (with `resume_args`) when there is room again. | Yes — auto-restartable |
 | `tq.dep.cancelled` | Cancelled — dependency failed | `on_dependency_failure: cancel`: a dependency failed, so this queued task was moved to `cancelled`. | `tq retry <root> --downstream` revives it |
 | `tq.dep.negative` | Cancelled — dependency negative | `on_dependency_negative: cancel`: a dependency completed with a negative result. | `tq retry` if you want it to run anyway |
 | `tq.stop.deps` | Stopped — dependency invalidated | A `depends_on` peer was re-queued or otherwise left `completed` while this task was still running. Task status `stopped`; re-admission waits until peers complete again, then may resume from checkpoint. | Yes — auto-restartable |

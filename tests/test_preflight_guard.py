@@ -30,12 +30,12 @@ def _setup(tmp_path, monkeypatch, status: str, err: str):
     return conn, proj
 
 
-def test_waiting_task_is_failed_with_its_block_code(tmp_path, monkeypatch) -> None:
+def test_waiting_task_stays_queued_with_its_block_code(tmp_path, monkeypatch) -> None:
     conn, proj = _setup(tmp_path, monkeypatch, "queued", "missing required path: /nope")
     row = get_task(conn, "p", "t")
     assert scheduler._start_local_run(conn, tmp_path, proj, row, ("p", "t"), False, 30.0) is None
     after = get_task(conn, "p", "t")
-    assert after["status"] == "failed" and after["last_error_code"] == tqerr.BLOCK_REQUIRES_PATHS
+    assert after["status"] == "queued" and after["last_error_code"] == tqerr.BLOCK_REQUIRES_PATHS
 
 
 def test_task_claimed_meanwhile_is_not_overwritten(tmp_path, monkeypatch) -> None:

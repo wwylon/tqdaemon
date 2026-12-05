@@ -218,10 +218,10 @@ export function _paintSparkline(canvas, samples) {
   }
   ctx.textAlign = 'left'; ctx.font = '11px monospace';
   let lx = PAD_L;
-  if (cpuInfo)  { ctx.fillStyle = '#60a5fa'; ctx.fillText(`CPU ${cpuInfo.lastVal.toFixed(0)}%`, lx, H - 8); lx += 90; }
-  if (ramInfo)  { ctx.fillStyle = '#34d399'; ctx.fillText(`RAM ${ramInfo.lastVal.toFixed(2)} GiB / ${maxRam.toFixed(1)}`, lx, H - 8); lx += 160; }
-  if (vramInfo) { ctx.fillStyle = '#a855f7'; ctx.fillText(`VRAM ${vramInfo.lastVal.toFixed(2)} GiB / ${maxVram.toFixed(1)}`, lx, H - 8); lx += 170; }
-  if (gpuInfo)  { ctx.fillStyle = '#f472b6'; ctx.fillText(`GPU ${gpuInfo.lastVal.toFixed(0)}%`, lx, H - 8); }
+  if (cpuInfo)  { ctx.fillStyle = '#60a5fa'; ctx.fillText(i18n.t('spark.legendCpu', {pct: cpuInfo.lastVal.toFixed(0)}), lx, H - 8); lx += 90; }
+  if (ramInfo)  { ctx.fillStyle = '#34d399'; ctx.fillText(i18n.t('spark.legendRam', {used: ramInfo.lastVal.toFixed(2), max: maxRam.toFixed(1)}), lx, H - 8); lx += 160; }
+  if (vramInfo) { ctx.fillStyle = '#a855f7'; ctx.fillText(i18n.t('spark.legendVram', {used: vramInfo.lastVal.toFixed(2), max: maxVram.toFixed(1)}), lx, H - 8); lx += 170; }
+  if (gpuInfo)  { ctx.fillStyle = '#f472b6'; ctx.fillText(i18n.t('spark.legendGpu', {pct: gpuInfo.lastVal.toFixed(0)}), lx, H - 8); }
 }
 
 export async function _drawSparklineOnCanvas(canvas, runId) {

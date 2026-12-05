@@ -5,7 +5,7 @@ import { S } from '../core/state.js';
 import { debounceSearch } from '../util/search.js';
 import { _isRestartStatus, _requeueLabel, _pageSize, tab } from '../core/nav.js';
 import { projStyle } from '../util/projcolor.js';
-import { escHtml, taskKey, qrowId, domIdPart, fmt, dur, isMobileLayout, onLayoutChange, progressHealthHtml } from '../util/format.js';
+import { etaText, escHtml, taskKey, qrowId, domIdPart, fmt, dur, isMobileLayout, onLayoutChange, progressHealthHtml } from '../util/format.js';
 import { _taskCopyIconBtn, badge, waitReasonHtml, res, _updateSortTh } from '../util/labels.js';
 import { showToast } from '../components/modals.js';
 import { _gpuBadgeHtml, _logChipsHtml, _etaRemainingSec, _usageHtml } from '../components/runmetrics.js';
@@ -433,7 +433,7 @@ export function _buildQueueRow(t, statusMap) {
                   : `${t.progress_pct.toFixed(0)}%`
               }</span>`
             + progressHealthHtml(t.progress_health)
-          : (_progressPct(t) != null ? _lastRunProgressHtml(t, _progressPct(t)) : '')
+          : (_progressPct(t) != null ? _lastRunProgressHtml(t, _progressPct(t)) : '') + _stopEtaHtml(t)
       }</td>
       <td class="mob-hide">${fmt(t.started_at)}</td>
       <td class="mob-hide">${t.finished_at ? fmt(t.finished_at) : (t.status==='running' ? '<span class="tq-muted">—</span>' : '')}</td>
@@ -450,6 +450,15 @@ export function _progressPct(t) {
   if (t.status === 'running') return pct;
   if (t.status === 'queued' || t.status === 'disabled') return pct > 0 && pct < 100 ? pct : null;
   return pct;
+}
+
+/** Time a run that ended early still needed to finish (server `eta` block, `at_stop`). */
+export function _stopEtaHtml(t) {
+  // Not for failed rows: a failure is not a pause, so "time left" would mislead.
+  const eta = ['running', 'completed', 'failed'].includes(t.status) ? null : t.eta;
+  if (!eta || !eta.at_stop || !(eta.remaining_sec > 0)) return '';
+  const tip = [etaText(eta), eta.basis ? i18n.t('eta.basis.' + eta.basis) : ''].filter(Boolean).join(' · ');
+  return `<div class="tq-xs-muted" title="${escHtml(tip)}">${escHtml(i18n.t('eta.leftNoAt', { left: dur(eta.remaining_sec) }))}</div>`;
 }
 
 export function _lastRunProgressHtml(t, pct) {
@@ -575,6 +584,7 @@ export function _buildQueueCard(t, liveMap, statusMap) {
       <span class="tq-ml-auto">${badge(t.status, t.last_error_code, t.block_reason)}${waitReasonHtml(t)}</span>
     </div>
     <div class="pbar-wrap"><div class="pbar" data-style="width:${Math.min(pct,100)}%"></div></div>
+    ${_stopEtaHtml(t)}
     ${lastLine ? `<div class="run-log">${escHtml(lastLine)}</div>` : ''}
     ${t.description ? `<div class="desc-cell" data-style="font-size:11px;color:var(--text2);margin-top:3px">${escHtml(t.description)}</div>` : ''}
     ${res(t.resources, t.peak_ram_gib, t.peak_vram_gib) ? `<div class="tq-sm-muted tq-mt2">${res(t.resources, t.peak_ram_gib, t.peak_vram_gib)}</div>` : ''}

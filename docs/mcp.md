@@ -133,8 +133,8 @@ the table below is a quick reference.
 Use this map to choose a tool. Full schemas and examples follow below.
 
 - **Submit:** `submit_task`, `submit_matrix`, `list_projects`, `sync_project`, `validate_task_yaml`, `validate_queue`
-- **Admit:** `capacity`, `why_not_running`
-- **Run:** `enqueue_task`, `retry_task`, `retry_tasks`, `patch_task`, `stop_task`, `hold_task`, `unhold_task`
+- **Admit:** `capacity`, `why_not_running`, `queue_plan`
+- **Run:** `enqueue_task`, `retry_task`, `retry_tasks`, `patch_task`, `stop_task`, `hold_task`, `unhold_task`, `archive_tasks`
 - **Wait / notify:** `wait_for_task`, `drain_notifications`, `drain_messages`, `ack_message`
 - **Diagnose:** `diagnose`, `explain_error`, `task_result`, `report`, `hint_show`, `hint_reset`
 - **Observe:** `my_tasks`, `attention_list`, `task_health`, `queue_status`,
@@ -218,7 +218,22 @@ Why a task is (not) running: the scheduler's last `block_reason` / `last_error_c
 | `project` | **yes** |
 | `task_id` | **yes** |
 
-→ `{"ok": true, "status": "queued", "reasons": ["waiting on dependency p/up"], "plan": {"verdict": "blocked", "reason": "..."}}`.
+→ `{"ok": true, "status": "queued", "reasons": ["waiting on dependency p/up"], "plan": {"verdict": "blocked", "reason": "...", "score_text": "priority 50 +short 6 -spread 5"}}`.
+
+`plan.score_text` (when present) is the automatic ordering applied on top of the task's own priority; see
+[scheduler.md](scheduler.md) § Automatic ordering. A task stopped because a running-task limit was lowered
+shows `status: "stopped"`, `last_error_code: "tq.stop.limit"`: it restarts by itself when there is room.
+
+### `queue_plan`
+
+Dry run of the next scheduler tick (same as `tq plan --json`): queued tasks in admit order with `verdict`,
+`reason`, and `score` / `score_text` (the automatic ordering breakdown). Approximate in the same ways as
+`why_not_running`.
+
+| Arg | Required | Notes |
+|-----|----------|-------|
+| `project` | no | keep only this project's entries; each keeps its global `position` |
+| `limit` | no | queue entries to plan, default `20`, max `200` |
 
 ### `diagnose`
 
@@ -422,6 +437,23 @@ overlay was applied.
 ## Write tools
 
 These tools mutate queue state. Use with the same care as the CLI equivalents.
+
+### `archive_tasks` — clear old finished tasks
+
+Same as `tq archive <project> --task-glob <ids>`: exports the tasks to JSONL, moves their YAML to `archive/`
+and drops the DB rows, so a later sync does not add them back (unlike removing the DB row only). Use it to
+act on a `project.triage_failed` message. Tasks that unfinished tasks depend on are kept
+(`kept_as_dependency`). Runs through the daemon; with the daemon down it writes the DB directly.
+
+| Arg | Required | Notes |
+|-----|----------|-------|
+| `project` | **yes** | one project |
+| `task_ids` | **yes** | exact task ids (no glob characters) |
+| `statuses` | no | default `failed`, `cancelled`, `unknown`, `interrupted`, `completed`; `queued` / `running` / `suspended` are never archived |
+| `older_than_days` | no | default `0` (any age) |
+| `dry_run` | no | **default `true`**: call once to see the list, then again with `false` |
+
+→ `{"ok": true, "archived": 2, "tasks": [{"project": "p", "task_id": "t"}, ...], "dry_run": true}`.
 
 ### `submit_task` — create a new task (preferred MCP path)
 

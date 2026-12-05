@@ -10,11 +10,17 @@ reaped as an orphan.
 
 from __future__ import annotations
 
+import logging
 import sys
 import time
 from pathlib import Path
 
 import psutil
+
+from tqdaemon.platform_proc import open_run_job, terminate_job
+from tqdaemon.reap import kill_process_tree
+
+_log = logging.getLogger(__name__)
 
 WRAPPER_MODULE = "tqdaemon.run_wrapper"
 # Runs started before/after the tqdaemon -> tqdaemon rename carry either module name on their cmdline.
@@ -86,11 +92,30 @@ class AdoptedProc:
 
     stdout = None
 
-    def __init__(self, pid: int, create_time: float | None, exit_file: Path) -> None:
+    def __init__(
+        self,
+        pid: int,
+        create_time: float | None,
+        exit_file: Path,
+        *,
+        run_id: int | None = None,
+        guard: object | None = None,
+    ) -> None:
         self.pid = int(pid)
         self._create_time = create_time
         self._exit_file = exit_file
         self.returncode: int | None = None
+        self._run_id = run_id
+        # Named jobs can be reopened only while some handle still exists (same daemon).
+        # After a full process exit Windows destroys the job object; stop then relies on
+        # kill_process_tree while the wrapper is still alive (boss 2026-12-01).
+        if guard is not None:
+            self._guard = guard
+        else:
+            try:
+                self._guard = open_run_job(run_id)
+            except Exception:  # noqa: BLE001 - adopt must not fail because of a job reopen
+                self._guard = None
 
     def poll(self) -> int | None:
         if self.returncode is not None:
@@ -112,12 +137,27 @@ class AdoptedProc:
         return self.returncode if self.returncode is not None else -1
 
     def _signal(self, kill: bool) -> None:
+        # Job Object first (covers orphans whose parent link is already gone), then psutil tree.
+        guard = self._guard
+        self._guard = None
+        if guard is not None:
+            try:
+                terminate_job(guard)
+            except Exception:  # noqa: BLE001 - fall through to tree kill
+                _log.debug("terminate_job failed for pid %s; using tree kill", self.pid, exc_info=True)
         try:
-            proc = psutil.Process(self.pid)
-            if _same_process(proc, self._create_time):
-                proc.kill() if kill else proc.terminate()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            pass
+            kill_process_tree(
+                self.pid,
+                create_time=self._create_time,
+                graceful_sec=0.0 if kill else 2.0,
+            )
+        except Exception:  # noqa: BLE001 - last-ditch: signal the wrapper PID alone
+            try:
+                proc = psutil.Process(self.pid)
+                if _same_process(proc, self._create_time):
+                    proc.kill() if kill else proc.terminate()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
 
     def terminate(self) -> None:
         self._signal(False)

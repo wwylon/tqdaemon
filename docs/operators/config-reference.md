@@ -41,6 +41,7 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 | `notify_on_attention` | int | Deprecated, no effect: failed/interrupted tasks already notify through notify_url and project messages. |
 | `notify_url` | str | Webhook URL called when a task finishes. |
 | `toast_notifications` | int | Desktop toasts for finished tasks. |
+| `triage_failed_after_days` | int | Weekly ask projects to triage failed tasks older than this, days (0 = off). |
 
 ## retention
 
@@ -59,7 +60,7 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 
 | Key | Type | Meaning |
 |---|---|---|
-| `admission_drain` | int | Drain mode: running tasks finish, nothing new starts (also for remote workers). `tq drain on/off`. |
+| `admission_drain` | int | Drain mode: running tasks finish, nothing new starts (also for remote workers). `tq drain on/off`; daemon start turns it off. |
 | `admission_shadow_mode` | int | Log what resource gates would block but admit anyway (testing). |
 | `admit_candidate_window` | int | How many queued tasks are considered per tick. |
 | `admit_max_per_tick` | int | Max tasks started per scheduler tick (0 = no cap). |
@@ -68,7 +69,7 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 | `default_task_ram_gib` | float | RAM assumed for a task with no declaration or history, GiB. |
 | `fairshare_halflife_days` | float | Half-life of past usage in fair-share ordering, days. |
 | `fairshare_weight` | float | How much fair share moves priority (0 = off, 1 = strong). |
-| `gpu_first` | int | Start equal-priority GPU tasks before CPU tasks while the GPU is idle. |
+| `gpu_first` | int | Start GPU tasks before CPU tasks (whatever their priority) while no GPU task runs. |
 | `max_concurrent_tasks` | int | Legacy cap overlapping max_running_tasks; keep 0. |
 | `max_concurrent_unknown` | int | Max running tasks with no RAM estimate yet (0 = no cap). |
 | `max_queued_tasks_per_project` | int | Max queued tasks per project; extra YAMLs are skipped. |
@@ -80,6 +81,11 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 | `reservation_max_ticks` | int | Ticks RAM/VRAM is held for the top waiting task (0 = no holds). |
 | `resource_predict_runs` | int | Past runs used to predict a task's RAM/VRAM. |
 | `scavenger_preempt_cooldown_sec` | int | Min seconds between scavenger preemptions. |
+| `sched_short_ref_sec` | float | Expected run time that gets half of sched_w_short, seconds. |
+| `sched_w_cpu_share` | float | Max priority points taken from projects with a large recent CPU share (0 = off). |
+| `sched_w_nearly_done` | float | Priority points for a resumed task, times its progress fraction (0 = off). |
+| `sched_w_short` | float | Max priority points for tasks expected to finish soon (0 = off). |
+| `sched_w_spread` | float | Priority points taken per running task of the same project, max 2 (0 = off). |
 | `settle_window_sec` | int | Seconds a new task's estimate is held until its usage is measured. |
 | `submit_key_ttl_sec` | int | How long idempotent submit keys are remembered, s. |
 | `task_cpu_priority` | str | OS priority of task processes: normal, below_normal (default; keeps the UI responsive) or idle. |

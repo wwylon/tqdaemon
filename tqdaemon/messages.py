@@ -34,6 +34,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from tqdaemon import errors as tqerr
 from tqdaemon.config import cfg_bool
 from tqdaemon.jsonutil import parse_json_obj
 
@@ -67,6 +68,8 @@ KINDS: dict[str, KindInfo] = {
     "task.started": KindInfo("task", "info", "Task started"),
     "hint.ram_outlier": KindInfo("advice", "warn", "RAM hint looks like an outlier"),
     "hint.ram_declared_off": KindInfo("advice", "warn", "Declared RAM differs a lot from measured peaks"),
+    "advice.no_progress": KindInfo("advice", "warn", "Long run reported no progress"),
+    "advice.not_restartable": KindInfo("advice", "warn", "Long run may have lost its work"),
     "spec.warning": KindInfo("advice", "warn", "Task YAML warning"),
     "spec.invalid": KindInfo("advice", "action", "Task YAML rejected"),
     "dep.broken": KindInfo("advice", "warn", "Dependency target missing"),
@@ -77,6 +80,7 @@ KINDS: dict[str, KindInfo] = {
     "project.frozen": KindInfo("project", "info", "Project frozen"),
     "project.limit_hit": KindInfo("project", "warn", "Project limit reached"),
     "project.idle": KindInfo("project", "info", "Project queue is idle"),
+    "project.triage_failed": KindInfo("project", "action", "Old failed tasks need triage"),
     "platform.deprecation": KindInfo("platform", "warn", "tqdaemon deprecation"),
     "platform.contract_change": KindInfo("platform", "action", "tqdaemon contract change"),
     "platform.drain": KindInfo("platform", "info", "Daemon is draining"),
@@ -886,6 +890,8 @@ def _emit(
         window = _duration_sec(
             eff.limits.get("dedupe_window"), 7 * 86400.0 if kind_group(kind) == "advice" else 86400.0
         )  # advice repeats after a daemon restart re-parses every YAML
+        if kind in _WEEKLY_KINDS:
+            window = max(window, 7 * 86400.0)  # script advice: at most weekly per task, whatever the project window
         cutoff = (datetime.now(UTC) - timedelta(seconds=window)).isoformat()
         # F-372: a borrowed connection that is already inside the caller's transaction gets a SAVEPOINT - the
         # emit never commits or rolls back the caller's own pending writes.
@@ -959,16 +965,83 @@ def _emit(
         raise
 
 
-def emit_ram_hint_advice(home: Path, project: str, task_id: str) -> None:
-    """After a run ends: if the RAM hint for this task discarded an outlier peak, tell the project (once per value)."""
+def _open_home_ro(home: Path) -> Any:
+    """Read-only connection to the home's queue DB, or None when there is none."""
     from tqdaemon import config as cfgmod
     from tqdaemon.db import open_ro
-    from tqdaemon.estimate import explain_ram_hint
 
     path = cfgmod.db_path(Path(home))
-    if not path.is_file():
+    return open_ro(path, timeout=2.0) if path.is_file() else None
+
+
+#: Runs shorter than this get no advice about progress or restarts: little is at stake.
+LONG_RUN_SEC = 1800
+_WEEKLY_KINDS = frozenset({"advice.no_progress", "advice.not_restartable"})
+_SUSPEND_FIRST_REASONS = frozenset({"wall_clock_cap", "evicted", "over_limit", "scavenger_preempt"})
+_COOKBOOK = "Cookbook: docs/agents/task-script-cookbook.md in the tqdaemon repository (clients: tq_client)."
+
+
+def emit_script_advice(home: Path, project: str, task_id: str, run_id: int) -> None:
+    """After a long run ends: ask the project for progress reporting and restartable task scripts."""
+    conn = _open_home_ro(home)
+    if conn is None:
         return
-    conn = open_ro(path, timeout=2.0)
+    try:
+        run = conn.execute(
+            "SELECT exit_code, progress_pct, wall_sec, last_error_code, stopped_by, stop_reason FROM runs "
+            "WHERE run_id = ? AND finished_at IS NOT NULL",
+            (run_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if run is None or int(run["wall_sec"] or 0) < LONG_RUN_SEC:
+        return
+    minutes = int(run["wall_sec"]) // 60
+    year, week, _ = datetime.now(UTC).isocalendar()
+    this_week = f"{year}-W{week:02d}"  # in the key: repeats refresh a message's age, so a fixed key would never resend
+    common: dict[str, Any] = {"task_id": task_id, "run_id": run_id, "refs": [f"run:{run_id}"]}
+    if run["progress_pct"] is None:
+        emit(
+            home,
+            "advice.no_progress",
+            project,
+            title=f"{task_id}: {minutes} min without any progress report",
+            summary="nobody could tell how far the run was or when it would end",
+            body=f"Report progress from the task script (percent done), so ETA and stall detection work. {_COOKBOOK}",
+            dedupe_key=f"advice.no_progress:{task_id}:{this_week}",
+            **common,
+        )
+    # Blame only stops that first asked the task to suspend: an operator stop, the wall-clock cap, a lowered limit, eviction and
+    # scavenger preemption. Not hard kills, RAM stops, orphans, host sleep or a plain failure.
+    # Exit 75 = cooperative suspend, 0 = finished.
+    asked = run["stop_reason"] in _SUSPEND_FIRST_REASONS or (
+        run["stopped_by"] == "user" and run["last_error_code"] != tqerr.STOP_KILLED
+    )
+    if not asked or run["exit_code"] in (None, 0, 75):
+        return
+    emit(
+        home,
+        "advice.not_restartable",
+        project,
+        title=f"{task_id}: {minutes} min of work at risk",
+        summary="the run was asked to suspend and did not exit cooperatively (exit 75)",
+        body=(
+            "Make the script restartable: handle the suspend request and exit 75, checkpoint every ~10 minutes, "
+            "and resume from the checkpoint (resume_args in the task YAML, or automatically on re-run). "
+            f"If it already resumes on re-run, only the suspend handling is missing. {_COOKBOOK}"
+        ),
+        dedupe_key=f"advice.not_restartable:{task_id}:{this_week}",
+        **common,
+    )
+
+
+def emit_ram_hint_advice(home: Path, project: str, task_id: str) -> None:
+    """After a run ends: if the RAM hint for this task discarded an outlier peak, tell the project (once per value)."""
+    from tqdaemon.estimate import explain_ram_hint
+
+    conn = _open_home_ro(home)
+    if conn is None:
+        return
     try:
         row = conn.execute(
             "SELECT resources FROM tasks WHERE project = ? AND task_id = ?", (project, task_id)

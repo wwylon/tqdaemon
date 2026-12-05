@@ -21,8 +21,8 @@ export function _populateProjectSelect(projects) {
     try { localStorage.setItem('tq_project', 'all'); } catch(e) {}
     if (!S.applyingUrl) _syncUrl({ replace: true });
   }
-  sel.innerHTML = '<option value="">all</option>' +
-    '<option value="active" data-i18n="filter.active">active</option>' +
+  sel.innerHTML = `<option value="">${i18n.t('filter.all')}</option>` +
+    `<option value="active" data-i18n="filter.active">${i18n.t('filter.active')}</option>` +
     _groupedProjectOptionsHtml(list);
   _syncProjSelect();
 }
@@ -86,7 +86,7 @@ export function _populateWorkerSelect(workers) {
   if (!sel) return;
   const prev = sel.value;
   const ids = (Array.isArray(workers) ? workers : []).map(w => w.worker_id);
-  sel.innerHTML = '<option value="">all</option>' +
+  sel.innerHTML = `<option value="">${i18n.t('filter.all')}</option>` +
     `<option value="master"${prev === 'master' ? ' selected' : ''}>master</option>` +
     ids.map(id => `<option value="${escHtml(id)}"${id===prev?' selected':''}>${escHtml(id)}</option>`).join('');
 }

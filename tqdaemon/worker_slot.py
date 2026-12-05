@@ -619,8 +619,9 @@ class WorkerSlot:
                 }
                 if os.name == "nt":
                     popen_kwargs = apply_hide_console_popen_kwargs(popen_kwargs)
-                # Same OS priority policy as master-local tasks (TQ_TASK_CPU_PRIORITY overrides).
-                _prio = os.environ.get("TQ_TASK_CPU_PRIORITY", "below_normal")
+                # Same OS priority policy as master-local tasks: the task's cpu_priority
+                # (task env), then the worker's TQ_TASK_CPU_PRIORITY, then below_normal.
+                _prio = env.get("TQ_TASK_CPU_PRIORITY") or os.environ.get("TQ_TASK_CPU_PRIORITY", "below_normal")
                 apply_task_priority(popen_kwargs, _prio)
                 proc = subprocess.Popen(**popen_kwargs)
                 lower_priority_after_spawn(proc.pid, _prio)

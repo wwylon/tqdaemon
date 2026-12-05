@@ -34,7 +34,7 @@ STATUS = {
 def test_load_resources_renders_cluster_usage_limits_and_hardware():
     out = run_js(
         f"""
-const {{ g, doc, S }} = await setup({{ app: true, routes: {{ '/api/capacity': {CAP!r}, '/api/hardware': {HW!r} }} }});
+const {{ g, doc, S }} = await setup({{ app: true, catalog: true, routes: {{ '/api/capacity': {CAP!r}, '/api/hardware': {HW!r} }} }});
 await g.flush();
 S.status = {STATUS!r}; S.cfg = {{ cpu_limit_pct: 40, ram_limit_pct: 70, max_running_tasks: 3 }};
 await g.loadResources(); await g.flush();

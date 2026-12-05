@@ -1,6 +1,7 @@
 """Periodic detectors that turn queue state into project messages (throttled; called from the daemon tick).
 
-Kinds produced here: ``run.progress_stalled``, ``task.blocked_long``, ``project.limit_hit``, ``project.idle``.
+Kinds produced here: ``run.progress_stalled``, ``task.blocked_long``, ``project.limit_hit``, ``project.idle``,
+``project.triage_failed``.
 Event-driven kinds (task.*, spec.*, hint.*, project.renamed ...) are emitted where the event happens.
 """
 
@@ -14,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from tqdaemon.config import load_projects
+from tqdaemon.db import get_config
 from tqdaemon.jsonutil import parse_json_obj
+from tqdaemon.messages import emit as emit_message
 from tqdaemon.messages import reconcile_inbox_acks
 from tqdaemon.project_limits import get_all_effective_project_limits, set_paths_from_projects
 
@@ -34,7 +37,7 @@ def evaluate(conn: Any, home: Path, *, now: float | None = None, force: bool = F
         return 0
     _last_run = gate
     total = 0
-    for fn in (_stalled_runs, _blocked_long, _limit_hit, _project_idle):
+    for fn in (_stalled_runs, _blocked_long, _limit_hit, _project_idle, _failed_triage):
         try:
             total += fn(conn, home, t)
         except Exception:
@@ -108,6 +111,66 @@ def _blocked_long(conn: Any, home: Path, now: float) -> int:
         )
         n += 1
     return n
+
+
+TRIAGE_STATUSES = ("failed", "cancelled", "unknown")
+TRIAGE_LIST_MAX = 30
+
+
+def _failed_triage(conn: Any, home: Path, now: float) -> int:
+    """Once per ISO week per project: ask it to triage failed/cancelled tasks older than ``triage_failed_after_days``."""
+    emit = functools.partial(emit_message, conn=conn)  # the tick's own connection: no extra writers
+    days = int(float(get_config(conn).get("triage_failed_after_days", 7) or 0))
+    if days <= 0:
+        return 0
+    stamp = datetime.fromtimestamp(now, UTC)
+    cutoff = (stamp - timedelta(days=days)).isoformat()
+    year, week, _ = stamp.isocalendar()
+    marks = ",".join("?" for _ in TRIAGE_STATUSES)
+    rows = conn.execute(
+        "SELECT project, task_id, status, last_error_code, COALESCE(finished_at, updated_at) AS ended FROM tasks "  # noqa: S608
+        f"WHERE status IN ({marks}) AND enabled = 1 AND COALESCE(finished_at, updated_at) < ? "
+        "ORDER BY project, ended",
+        (*TRIAGE_STATUSES, cutoff),
+    ).fetchall()
+    by_project: dict[str, list[Any]] = {}
+    for r in rows:
+        by_project.setdefault(r["project"], []).append(r)
+    for project, tasks in by_project.items():
+        lines = [
+            f"- `{project}/{r['task_id']}` {r['status']}"
+            + (f" ({r['last_error_code']})" if r["last_error_code"] else "")
+            + f", ended {str(r['ended'])[:10]}"
+            for r in tasks[:TRIAGE_LIST_MAX]
+        ]
+        if len(tasks) > TRIAGE_LIST_MAX:
+            lines.append(
+                f"- ... and {len(tasks) - TRIAGE_LIST_MAX} more (`tq list --project {project} --status failed`)"
+            )
+        listed = ",".join(str(r["task_id"]) for r in tasks[:TRIAGE_LIST_MAX])
+        body = (
+            f"These tasks ended without success more than {days} days ago and are still in the queue:\n\n"
+            + "\n".join(lines)
+            + "\n\nFor each one, decide:\n"
+            f"- **Archive** (no longer needed): `tq archive {project} --status {','.join(TRIAGE_STATUSES)} "
+            f"--older-than {days}d --task-glob {listed} --dry-run` (drop the ids you keep), then the same without "
+            "`--dry-run` (MCP: `archive_tasks`). This moves the YAML to `archive/` as well; a task that archive keeps (shared YAML, still a "
+            "dependency) can be parked instead.\n"
+            "- **Park** (keep for later): `tq patch <project/task_id> enabled=0`.\n"
+            "- **Fix and rerun**: fix the cause, then `tq retry <project/task_id>`.\n\n"
+            "`tq remove` alone is not enough: the YAML in the queue folder adds the task again on a later sync."
+        )
+        emit(
+            home,
+            "project.triage_failed",
+            project,
+            title=f"{project}: {len(tasks)} failed task(s) older than {days} days need triage",
+            summary="archive, park or fix and retry each one",
+            body=body,
+            needs_reply=True,
+            dedupe_key=f"project.triage_failed:{project}:{year}-W{week:02d}",
+        )
+    return len(by_project)
 
 
 def _limit_hit(conn: Any, home: Path, now: float) -> int:

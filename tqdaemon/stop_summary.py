@@ -18,6 +18,7 @@ _STOP_REASON_LABELS: dict[str, str] = {
     "deps_invalidated": "dependency invalidated while running",
     "scavenger_preempt": "scavenger preempted for other work",
     "evicted": "evicted (limit decrease)",
+    "over_limit": "running-task limit lowered (restarts when there is room)",
     "daemon_shutdown": "daemon shutdown",
     "host-sleep": "host sleep / clock jump",
     "stop_requested": "stop requested",

@@ -84,6 +84,45 @@ TOOLS = [
         },
     },
     {
+        "name": "queue_plan",
+        "description": (
+            "Dry run of the scheduler's next tick: queued tasks in admit order with verdict, reason and the "
+            "automatic ordering breakdown (score / score_text: priority plus nearly_done, short, spread, cpu_share). "
+            "Same as `tq plan --json`. `project` keeps only that project's entries (positions stay global)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "limit": {"type": "integer", "description": "queue entries to plan (default 20, max 200)"},
+            },
+        },
+    },
+    {
+        "name": "archive_tasks",
+        "description": (
+            "Archive listed finished tasks of one project (e.g. after a project.triage_failed message): JSONL "
+            "export, YAML moved to archive/, DB rows dropped, so a sync does not add them back. Defaults to "
+            "dry_run=true: call once to see what would go, then again with dry_run=false. Tasks other unfinished "
+            "tasks depend on are kept. Returns {ok, archived, tasks, dry_run, kept_as_dependency}."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "task_ids": {"type": "array", "items": {"type": "string"}, "description": "exact task ids"},
+                "statuses": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "default failed, cancelled, unknown, interrupted, completed",
+                },
+                "older_than_days": {"type": "number", "description": "default 0 (any age)"},
+                "dry_run": {"type": "boolean", "description": "default true"},
+            },
+            "required": ["project", "task_ids"],
+        },
+    },
+    {
         "name": "diagnose",
         "description": "Deep bundle for one task (runs, log tail, worker/slave).",
         "inputSchema": {
@@ -643,6 +682,48 @@ def _why_not_running(home: Path, args: dict[str, Any]) -> Any:
         return explain_task(conn, str(args["project"]), str(args["task_id"]))
     finally:
         conn.close()
+
+
+def _queue_plan(home: Path, args: dict[str, Any]) -> Any:
+    from tqdaemon.plan import build_plan
+
+    limit = max(1, min(200, int(args.get("limit") or 20)))
+    conn = _conn(home)
+    try:
+        plan = build_plan(conn, limit=limit)
+    finally:
+        conn.close()
+    project = args.get("project")
+    if project:
+        for i, entry in enumerate(plan.get("tasks") or []):
+            entry.setdefault("position", i + 1)
+        plan["tasks"] = [e for e in plan.get("tasks") or [] if e.get("project") == project]
+    return plan
+
+
+ARCHIVE_STATUSES_DEFAULT = ("failed", "cancelled", "unknown", "interrupted", "completed")
+
+
+def _archive_tasks(home: Path, args: dict[str, Any]) -> Any:
+    from tqdaemon._cli_project import archive_request
+
+    project = str(args.get("project") or "")
+    ids = [str(t).strip() for t in (args.get("task_ids") or []) if str(t).strip()]
+    if not project or not ids:
+        raise ValueError("project and a non-empty task_ids list are required")
+    bad = [t for t in ids if any(c in t for c in "*?[],")]
+    if bad:
+        raise ValueError(f"task_ids must be exact ids (no glob characters or commas): {bad}")
+    statuses = [str(s) for s in (args.get("statuses") or ARCHIVE_STATUSES_DEFAULT)]
+    return archive_request(
+        home,
+        projects=[project],
+        older_than_days=float(args.get("older_than_days") or 0.0),
+        statuses=statuses,
+        dry_run=bool(args.get("dry_run", True)),
+        task_glob=",".join(ids),
+        quiet=True,
+    )
 
 
 def _diagnose(home: Path, args: dict[str, Any]) -> Any:
@@ -1694,6 +1775,8 @@ _HANDLERS: dict[str, Any] = {
     "diagnose": _diagnose,
     "explain_error": _explain_error,
     "why_not_running": _why_not_running,
+    "queue_plan": _queue_plan,
+    "archive_tasks": _archive_tasks,
     "report": _report,
     "queue_status": _queue_status,
     "drain_notifications": _drain_notifications,

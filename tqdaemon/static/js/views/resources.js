@@ -60,7 +60,7 @@ export async function loadResources() {
     renderResourceBars(cap, hw);
     renderHardware(hw);
     const ts = document.getElementById('hw-refresh-ts');
-    if (ts) ts.textContent = 'updated ' + new Date().toLocaleTimeString();
+    if (ts) ts.textContent = i18n.t('resources.updatedAt', { time: new Date().toLocaleTimeString() });
   } catch(e) {
     const el = document.getElementById('res-bars');
     if (el) el.innerHTML = `<div class="empty">${escHtml(i18n.t('resources.loadError', {error: String(e)}))}</div>`;
@@ -72,7 +72,7 @@ export async function loadHardware() {
     const hw = await fetch('/api/hardware').then(r => r.json());
     renderHardware(hw);
     const ts = document.getElementById('hw-refresh-ts');
-    if (ts) ts.textContent = 'updated ' + new Date().toLocaleTimeString();
+    if (ts) ts.textContent = i18n.t('resources.updatedAt', { time: new Date().toLocaleTimeString() });
   } catch(e) { /* ignore */ }
 }
 
@@ -217,7 +217,7 @@ export function renderHardware(hw) {
   }
   html += '<div class="hw-row">';
   if (hw.cpu_physical_cores != null) {
-    html += chip(i18n.t('hardware.chip.cores'), `${hw.cpu_physical_cores}P / ${hw.cpu_logical_cores}L`);
+    html += chip(i18n.t('hardware.chip.cores'), i18n.t('res.coresPhysicalLogical', {p: hw.cpu_physical_cores, l: hw.cpu_logical_cores}));
   }
   if (hw.cpu_freq_mhz != null) {
     const freqMax = hw.cpu_freq_max_mhz ? ` / ${hw.cpu_freq_max_mhz}` : '';
@@ -277,7 +277,7 @@ export function renderHardware(hw) {
         g.driver_version ? 'Driver ' + escHtml(g.driver_version) : null,
         g.cuda_version ? 'CUDA ' + escHtml(g.cuda_version) : null,
         g.compute_capability ? 'CC ' + escHtml(g.compute_capability) : null,
-        g.pcie_gen ? `PCIe Gen${g.pcie_gen}×${g.pcie_width}` : null,
+        g.pcie_gen ? i18n.t('res.pcieMeta', {gen: g.pcie_gen, width: g.pcie_width}) : null,
       ].filter(Boolean).join(' · ');
       if (meta) html += `<div data-style="font-size:10px;color:var(--muted);margin-bottom:6px">${meta}</div>`;
 

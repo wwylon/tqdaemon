@@ -20,6 +20,7 @@ from tqdaemon._cli_helpers import (
     _ui_url,
     emit_json,
 )
+from tqdaemon._cli_task import cmd_stop_project
 from tqdaemon._db_tasks import get_task_status
 from tqdaemon._fmt import fmt_bytes as _fmt_bytes
 from tqdaemon._fmt import fmt_duration as _fmt_dur  # H1: shared helpers
@@ -133,11 +134,41 @@ def _tell_projects(home: Path, kind: str, title: str, summary: str) -> None:
         print(f"warn: could not notify projects: {exc}", file=sys.stderr)
 
 
-def cmd_stop_daemon(home: Path, *, force: bool = False, keep_runs: bool = False) -> int:
+def _stop_all_tasks(home: Path, *, timeout_sec: float) -> bool:
+    """Gracefully stop every running task and wait. True once nothing is running (they stay interrupted)."""
+    running = _running_runs(home)
+    for project in sorted({key.split("/", 1)[0] for key in running}):
+        if cmd_stop_project(home, project):
+            return False
+    deadline = time.monotonic() + timeout_sec
+    while running and time.monotonic() < deadline:
+        time.sleep(1.0)
+        running = _running_runs(home)
+    if running:
+        print(f"Still running after {timeout_sec:.0f}s: {', '.join(running)}")
+    return not running
+
+
+def _stop_tasks_and_daemon(home: Path, *, timeout_sec: float = 180.0) -> int:
+    """``tq stop-daemon --stop-tasks``: drain, stop all tasks, then shut down (the next start ends the drain)."""
+    if cmd_config_set(home, ["admission_drain=1"]):  # nothing new may start while the others stop
+        return 1
+    if not _stop_all_tasks(home, timeout_sec=timeout_sec):
+        print("Daemon left running with drain on. `tq stop <task> --now` kills a stuck task.")
+        return 1
+    return cmd_stop_daemon(home)
+
+
+def cmd_stop_daemon(home: Path, *, force: bool = False, keep_runs: bool = False, stop_tasks: bool = False) -> int:
     pid = _daemon_running(home)
     if not pid:
         print("Daemon not running.")
+        if stop_tasks and (running := _running_runs(home)):
+            print(f"Tasks may still be alive: {', '.join(running)}. `tq start`, then retry.")
+            return 1
         return 0
+    if stop_tasks:
+        return _stop_tasks_and_daemon(home)
     if not force and _refuse_if_running(home, "stop the daemon", skip_adoptable=keep_runs):
         return 1
     if keep_runs:
@@ -196,7 +227,7 @@ def cmd_drain(home: Path, mode: str) -> int:
         _tell_projects(home, "platform.drain", "tqdaemon is draining", f"{running} task(s) finish, nothing new starts.")
     if draining:
         print(
-            "Restart when it reaches 0 running, or `tq restart` / `tq stop-daemon --keep-runs` to hand running tasks over."
+            "Restart (which ends the drain) when it reaches 0 running, or `tq restart` / `tq stop-daemon --keep-runs` to hand running tasks over."
         )
     return 0
 
@@ -1237,7 +1268,8 @@ def _doctor_processes(pid: int | None) -> None:
             total_stray = sum(r["rss_gib"] for r in stray)
             print(f"top_ram_consumers: {total_stray:.1f} GiB across {len(stray)} non-tq process(es){partial}:")
             for r in stray:
-                print(f"  pid={r['pid']:6d}  {r['rss_gib']:5.1f} GiB  {r['cmdline_short']}")
+                priv = float(r.get("private_gib") or 0.0)
+                print(f"  pid={r['pid']:6d}  ws={r['rss_gib']:5.1f} GiB  priv={priv:5.1f} GiB  {r['cmdline_short']}")
         else:
             print("top_ram_consumers: none >0.1 GiB outside tq")
     except Exception as _stray_exc:  # noqa: BLE001 - one doctor section failing must not hide the rest

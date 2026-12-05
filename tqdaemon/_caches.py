@@ -49,7 +49,10 @@ CACHES: tuple[tuple[str, str], ...] = (
 )
 
 # Caches that need more than .clear(): (module, function to call).
-CLEAR_FUNCS: tuple[tuple[str, str], ...] = (("tqdaemon.web.change_tracker", "clear_trackers"),)
+CLEAR_FUNCS: tuple[tuple[str, str], ...] = (
+    ("tqdaemon.web.change_tracker", "clear_trackers"),
+    ("tqdaemon.resources", "reset_ram_ws_cache"),
+)
 
 # Caches kept as plain values: (module, attribute, value after a reset).
 _SCALARS: tuple[tuple[str, str, Any], ...] = (
@@ -62,6 +65,7 @@ NOT_RESET: frozenset[tuple[str, str]] = frozenset(
     {
         ("tqdaemon.rows", "_admit_cols_cache"),  # schema-derived column list: constant for a process
         ("tqdaemon.resources", "_SYS_CACHE"),  # host measurements: a tuple, replaced wholesale
+        ("tqdaemon.resources", "_ws_cache"),  # working-set sample: reset via CLEAR_FUNCS
         ("tqdaemon.web.api_docs", "_api_docs_html_cache"),  # rendered once from static route tables
         ("tqdaemon.web.hardware", "_hw_cache"),
         ("tqdaemon.web.hardware", "_win_counter_cache"),

@@ -2,7 +2,7 @@
   "_doc": "Numbers that may only get better. tests/test_ratchets.py fails when one gets worse; when you improve one, lower/raise it here in the same commit.",
   "mypy_files_min": 44,
   "c901_noqa_max": 6,
-  "function_level_tqdaemon_imports_max": 1030,
+  "function_level_tqdaemon_imports_max": 1024,
   "inline_json_loads_row_max": 23,
   "ruff_max_complexity_max": 40,
   "functions_over_150_lines_max": 25,

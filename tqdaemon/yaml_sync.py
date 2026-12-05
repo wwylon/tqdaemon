@@ -373,9 +373,18 @@ def _note_db_error(s: _Sync, yaml_path: Path, exc: sqlite3.Error) -> None:
     """F-309: a database problem ("database is locked") is not a bad file. No spec.invalid message, no invalid_yaml
     note and no warn-once pin: keep this file's rows and let the next sync retry it."""
     print(
-        f"[queue] {_ts()} warn: {s.project.name}: database error while syncing {yaml_path.name}: {exc} (will retry)",
+        f"[queue] {_ts()} warn: {s.project.name}: database error while syncing {yaml_path.name}: {exc}"
+        f" [{getattr(exc, 'sqlite_errorname', '')}] (will retry)",
         file=sys.stderr,
     )
+    if not s.dirty and s.conn.in_transaction:
+        # A write that failed on a lock leaves a deferred transaction open. Once it reads, its snapshot goes stale
+        # and every later write on this connection fails at once (SQLITE_BUSY_SNAPSHOT), and the pinned snapshot
+        # stops WAL checkpoints. Nothing of ours is pending (not dirty), so roll back.
+        try:
+            s.conn.rollback()
+        except sqlite3.Error:
+            pass
     s.found.add(yaml_path.stem)
     try:
         _keep_registered(s, yaml_path)

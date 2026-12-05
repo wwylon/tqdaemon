@@ -19,7 +19,7 @@ from tqdaemon.lease import (  # noqa: F401  (re-exported for callers/tests)
 from tqdaemon.models import (
     task_key,
 )
-from tqdaemon.resources import ram_used_gib
+from tqdaemon.resources import last_ram_holders, ram_used_gib
 from tqdaemon.victim import pick_victim
 from tqdaemon.yaml_sync import (  # noqa: F401
     _YAML_CACHE_MAX,
@@ -29,6 +29,20 @@ from tqdaemon.yaml_sync import (  # noqa: F401
     clear_yaml_mtime_cache,
     iter_queue_files,
 )
+
+
+def _ram_holders_suffix() -> str:
+    """Append top working-set / private holders when a complete sample exists."""
+    holders = last_ram_holders(3)
+    if not holders:
+        return ""
+    parts = []
+    for h in holders:
+        name = h.get("name") or "?"
+        parts.append(
+            f"{name}:{h['pid']} ws={float(h.get('rss_gib') or 0):.1f} priv={float(h.get('private_gib') or 0):.1f}"
+        )
+    return "; top: " + "; ".join(parts)
 
 
 def _split_dying(active_runs: dict, attr: str) -> tuple[dict, float]:
@@ -111,16 +125,19 @@ def _stop_pressure_victims(
             f"score={scored[0][1]:.2f}{runner_up})",
             flush=True,
         )
+        reason = (
+            f"{spec.block_prefix} {used:.1f} > hard {hard_limit:.1f} "
+            f"(soft {soft_limit:.1f}, total {total:.1f}); "
+            f"victim {spec.held_word} {held:.2f} GiB"
+        )
+        if spec is RAM_PRESSURE:
+            reason += _ram_holders_suffix()
         set_task_error(
             conn,
             victim_key[0],
             victim_key[1],
             spec.err_code,
-            block_reason=(
-                f"{spec.block_prefix} {used:.1f} > hard {hard_limit:.1f} "
-                f"(soft {soft_limit:.1f}, total {total:.1f}); "
-                f"victim {spec.held_word} {held:.2f} GiB"
-            ),
+            block_reason=reason,
         )
         victim.stop()
         projected -= held

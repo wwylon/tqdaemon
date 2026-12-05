@@ -67,6 +67,12 @@ _CORE_CONFIG_KEYS = (
     "max_ram_gib",
     "fairshare_halflife_days",
     "fairshare_weight",
+    "sched_w_nearly_done",
+    "sched_w_short",
+    "sched_w_spread",
+    "sched_w_cpu_share",
+    "sched_short_ref_sec",
+    "triage_failed_after_days",
     "max_queued_tasks_per_project",
     "hung_task_k",
     # F-034: these were missing and got pruned on every restart
@@ -421,7 +427,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "bind_host": "127.0.0.1",
     "auth_token": "",
     "prevent_sleep": 1,
-    # Start GPU tasks before equal-priority CPU tasks while the GPU is idle (no GPU task running).
+    # Start GPU tasks before CPU tasks (whatever their priority) while no GPU task runs.
     "gpu_first": 1,
     # `tq drain on`: no new starts; running tasks finish.
     "admission_drain": 0,
@@ -452,6 +458,14 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "fairshare_halflife_days": 7,
     # Weight multiplier applied to accumulated gpu_seconds when sorting queued tasks
     "fairshare_weight": 1e-6,
+    # Automatic queue ordering (sched_score.py): priority points added to each task's own priority.
+    "sched_w_nearly_done": 10,
+    "sched_w_short": 10,
+    "sched_w_spread": 5,
+    "sched_w_cpu_share": 5,
+    "sched_short_ref_sec": 1800,
+    # Weekly project.triage_failed message for failed tasks older than this many days (0 = off).
+    "triage_failed_after_days": 7,
     # W4.11: warn when a project's YAML queue exceeds this count (0 = disabled)
     "max_queued_tasks_per_project": 500,
     # F-034: keys in VALID_CONFIG_KEYS that need defaults to survive restart
@@ -764,6 +778,7 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
             conn.execute("ALTER TABLE tasks ADD COLUMN args_override TEXT")
         _ensure_col(conn, task_columns, "tasks", "processed_at", "TEXT")
         _ensure_col(conn, task_columns, "tasks", "hung_task_k", "INTEGER")
+        _ensure_col(conn, task_columns, "tasks", "expected_duration_sec", "INTEGER")
         _ensure_col(conn, task_columns, "tasks", "finished_at", "TEXT")
         _ensure_col(conn, task_columns, "tasks", "schedule", "TEXT")
         _ensure_col(conn, task_columns, "tasks", "rearm_on", "TEXT NOT NULL DEFAULT ''")

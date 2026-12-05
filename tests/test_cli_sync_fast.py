@@ -141,6 +141,35 @@ def test_sync_reloads_projects_yaml_for_new_name(tmp_path: Path) -> None:
     db.close()
 
 
+def test_sync_reload_does_not_import_daemon(tmp_path: Path, monkeypatch) -> None:
+    """nnlab 2026-12-01: reload must not `import tqdaemon.daemon` (HostSleepState ImportError)."""
+    clear_yaml_mtime_cache()
+    a = _project(tmp_path, "a", 1)
+    b = _project(tmp_path, "b", 1)
+    live = {"a": a}
+    HandlerClass, db, home = make_handler_env(tmp_path, projects=live)
+    (home / "projects.yaml").write_text(
+        "projects:\n"
+        f"  a:\n    root: {a.root.as_posix()}\n    queue_dir: {a.queue_dir.as_posix()}\n"
+        f"  b:\n    root: {b.root.as_posix()}\n    queue_dir: {b.queue_dir.as_posix()}\n",
+        encoding="utf-8",
+    )
+
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _block_daemon(name, globals=None, locals=None, fromlist=(), level=0):  # noqa: A002
+        if name == "tqdaemon.daemon" or (name == "tqdaemon" and fromlist and "daemon" in fromlist):
+            raise ImportError("cannot import name 'HostSleepState' from 'tqdaemon.power'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _block_daemon)
+    code, data = http_request(HandlerClass, "POST", "/api/cli/sync", {"projects": ["b"]})
+    assert code == 200 and data["ok"] is True and "b" in live
+    db.close()
+
+
 def test_cli_sync_passes_projects_and_force(tmp_path: Path, monkeypatch) -> None:
     from tqdaemon import _cli_project
 

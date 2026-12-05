@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from tqdaemon._db_tasks import prior_run_seconds
 from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.rows import has_col
 
@@ -206,6 +207,9 @@ def build_run_metrics(
         finished_at=run["finished_at"] if run else None,
         wall_sec=run["wall_sec"] if run else None,
         predicted_sec=task["predicted_duration_sec"] if task else None,
+        prior_elapsed_sec=(
+            prior_run_seconds(conn, project, task_id, run["run_id"]) if run and run["status"] != "completed" else 0.0
+        ),
     )
 
     out: dict[str, Any] = {

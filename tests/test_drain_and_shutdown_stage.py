@@ -101,3 +101,54 @@ def test_cli_drain_toggles_config_and_stop_daemon_keep_runs(tmp_path: Path, monk
     )
     assert _cli_admin.cmd_stop_daemon(home, keep_runs=True) == 0
     assert seen_skip == [True] and adopt.peek_keep_runs(home) is True and sent
+
+
+def test_stop_daemon_stop_tasks_stops_all_then_signals(tmp_path: Path, monkeypatch) -> None:
+    from tqdaemon import _cli_admin
+    from tqdaemon.db import open_db
+
+    home = tmp_path / "h"
+    home.mkdir()
+    open_db(home / "queue.db").close()
+    running = ["p/a", "q/b"]
+    pids = [4242]
+    stopped: list = []
+
+    def stop_project(h, project, **_k):
+        stopped.append(project)
+        running[:] = [r for r in running if not r.startswith(project + "/")]
+        return 0
+
+    monkeypatch.setattr(_cli_admin, "_running_runs", lambda *a, **k: list(running))
+    monkeypatch.setattr(_cli_admin, "cmd_stop_project", stop_project)
+    monkeypatch.setattr(_cli_admin, "_daemon_running", lambda h: pids[0] if pids else None)
+    monkeypatch.setattr(_cli_admin, "_tell_projects", lambda *a: None)
+    monkeypatch.setattr("os.kill", lambda pid, sig: pids.clear())
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    assert _cli_admin.cmd_stop_daemon(home, stop_tasks=True) == 0
+    assert stopped == ["p", "q"] and not pids
+
+
+def test_daemon_start_turns_drain_off(tmp_path: Path) -> None:
+    from tqdaemon import daemon
+    from tqdaemon.db import get_config, open_db, set_config
+
+    conn = open_db(tmp_path / "queue.db")
+    set_config(conn, "admission_drain", 1)
+    daemon._recover_previous_session(conn, tmp_path, {}, {}, instance_id="i", lease_epoch=None)
+    assert get_config(conn)["admission_drain"] == 0
+    conn.close()
+
+
+def test_stop_daemon_stop_tasks_keeps_daemon_when_a_task_is_stuck(tmp_path: Path, monkeypatch) -> None:
+    from tqdaemon import _cli_admin
+
+    sent: list = []
+    monkeypatch.setattr(_cli_admin, "_daemon_running", lambda h: 4242)
+    monkeypatch.setattr(_cli_admin, "cmd_config_set", lambda h, kv: 0)
+    monkeypatch.setattr(_cli_admin, "_stop_all_tasks", lambda h, timeout_sec: False)
+    monkeypatch.setattr("os.kill", lambda pid, sig: sent.append(pid))
+    assert _cli_admin.cmd_stop_daemon(tmp_path, stop_tasks=True) == 1
+    assert not sent

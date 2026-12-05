@@ -470,9 +470,9 @@ class WriteRoutes:
             self._json({"ok": False, "error": str(exc)}, status=400)
             return
         try:
-            from tqdaemon.daemon import _replace_registry
+            from tqdaemon.config import replace_registry
 
-            _replace_registry(self._projects_ref(), load_projects(home))
+            replace_registry(self._projects_ref(), load_projects(home))
         except Exception as exc:  # noqa: BLE001 - keep write; report reload failure
             self._json({"ok": True, "project": project, "set": path_n, "previous": prev, "reload_error": str(exc)})
             return
@@ -1420,9 +1420,9 @@ class WriteRoutes:
         home = Path(self._db_path).parent
         if registry_path(home).is_file():
             try:
-                from tqdaemon.daemon import _replace_registry
+                from tqdaemon.config import replace_registry
 
-                _replace_registry(known, load_projects(home))  # never empty while other threads read it
+                replace_registry(known, load_projects(home))  # never empty while other threads read it
             except Exception as exc:  # noqa: BLE001 - keep previous registry on bad yaml
                 if wanted:
                     unknown = [n for n in wanted if n not in known]

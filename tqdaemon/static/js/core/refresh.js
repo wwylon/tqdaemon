@@ -243,7 +243,7 @@ export function _updateHealth(h) {
   pill.hidden = false;
   pill.className = 'health-pill health-' + h.level;
   pill.textContent = (icons.level[h.level] || '') + ' ' + (parts.length
-    ? parts.map(p => (icons.parts[p.kind] || '') + (p.kind === 'daemon_down' ? '' : p.count)).join(' ')
+    ? parts.map(p => (icons.parts[p.kind] || '') + (p.kind === 'daemon_down' || p.kind === 'http_down' ? '' : p.count)).join(' ')
     : i18n.t('health.ok'));
   const lines = parts.map(p => (icons.parts[p.kind] || '') + ' ' + i18n.t('health.part.' + p.kind, {n: p.count}));
   const keys = [].concat(h.new_failed || [], h.interrupted || []);

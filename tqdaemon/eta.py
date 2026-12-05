@@ -177,7 +177,7 @@ def task_eta(conn: sqlite3.Connection, project: str, task_id: str, *, now: float
         (project, task_id),
     ).fetchone()
     rid = int(run_id_row["rid"]) if run_id_row and run_id_row["rid"] is not None else None
-    if rid is not None and r["run_status"] == "running":
+    if rid is not None and r["run_status"] != "completed":
         from tqdaemon._db_tasks import prior_run_seconds
 
         prior = prior_run_seconds(conn, project, task_id, rid)

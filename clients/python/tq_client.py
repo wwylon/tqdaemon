@@ -204,6 +204,8 @@ def save_checkpoint(path: str | Path, payload: dict) -> None:
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
+    # Tell the daemon: work up to now survives a stop, so this run is cheap to stop for a while.
+    print("TQ_CHECKPOINT", flush=True)
 
 
 def _replace_with_retry(src: str, dst: Path, attempts: int = 10) -> None:

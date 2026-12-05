@@ -96,6 +96,12 @@ VALID_CONFIG_KEYS = {
     # F-046: these were in _DEFAULT_CONFIG but missing here — couldn't be set via `tq config set`
     "fairshare_halflife_days": (float, 0.1, 365.0),
     "fairshare_weight": (float, 0.0, 1.0),
+    "sched_w_nearly_done": (float, 0.0, 100.0),
+    "sched_w_short": (float, 0.0, 100.0),
+    "sched_w_spread": (float, 0.0, 100.0),
+    "sched_w_cpu_share": (float, 0.0, 100.0),
+    "sched_short_ref_sec": (float, 1.0, 604800.0),
+    "triage_failed_after_days": (int, 0, 365),
     "hung_task_k": (int, 0, 100),
     # scheduler_resources.md — admission control
     "default_task_ram_gib": (float, 0.0, 1000.0),
@@ -282,6 +288,18 @@ def control_path(home: Path, project: str, task_id: str) -> Path:
 
 def registry_path(home: Path) -> Path:
     return home / "projects.yaml"
+
+
+def replace_registry(current: dict, fresh: dict) -> None:
+    """Swap project-registry contents in place (web/daemon share this dict by reference).
+
+    Lives here (not ``daemon``) so HTTP reload paths never import the daemon package —
+    that import pulled ``HostSleepState`` through ``daemon`` → ``power`` and broke
+    ``tq sync`` of newly registered projects on a dirty/stale boot (nnlab 2026-12-01).
+    """
+    current.update(fresh)
+    for name in [k for k in current if k not in fresh]:
+        current.pop(name, None)
 
 
 @dataclass(frozen=True)

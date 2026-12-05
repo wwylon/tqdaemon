@@ -19,7 +19,9 @@ export function badge(status, lastErrorCode, blockReason) {
     else if (kind === 'bad') cls += ' badge-waiting-bad';
     else cls += ' badge-waiting-attn';
   }
-  return `<span class="badge ${cls}">${escHtml(label)}</span>`;
+  const key = `filter.${label}`;
+  const shown = globalThis.i18n ? globalThis.i18n.t(key) : key;
+  return `<span class="badge ${cls}">${escHtml(shown === key ? label : shown)}</span>`;
 }
 
 /** Prefer human block_reason; never show a bare tq.* code as primary text.

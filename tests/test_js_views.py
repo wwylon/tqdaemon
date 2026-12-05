@@ -477,3 +477,16 @@ def test_history_search_all_logs_renders_matches():
     assert out["urls"] == ["/api/log-search?q=oom"] and out["shown"]
     assert "t&lt;1&gt;" in out["html"] and "CUDA &lt;oom&gt;" in out["html"] and "openLogSearchRun" in out["html"]
     assert out["q"] == "#7"
+
+
+def test_queue_stop_eta_only_for_runs_that_ended_early() -> None:
+    out = _run(
+        f"""globalThis.i18n = {{ t: (k, v) => k + (v ? JSON.stringify(v) : '') }};
+    const m = await import({_imp("views/queue.js")});
+    const eta = {{ at_stop: true, remaining_sec: 90, progress_pct: 50, basis: 'average' }};
+    console.log(JSON.stringify([m._stopEtaHtml({{ status: 'interrupted', eta }}),
+      m._stopEtaHtml({{ status: 'running', eta }}), m._stopEtaHtml({{ status: 'completed', eta }}),
+      m._stopEtaHtml({{ status: 'stopped' }}), m._stopEtaHtml({{ status: 'failed', eta }})]));"""
+    )
+    assert "eta.leftNoAt" in out[0] and "1m30s" in out[0] and "eta.basis.average" in out[0]
+    assert out[1:] == ["", "", "", ""]

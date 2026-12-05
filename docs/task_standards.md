@@ -29,7 +29,7 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 | [Identity](#01-identity) | `task_id`, `command`, `args`, `description`, `env`, `metadata`, `tags`, `enabled`, `priority`, `dry_run`, `site_hooks`, `ledger_subdir` |
 | [Resources & exclusivity](#02-resources--exclusivity) | `resources.*`, `exclusive`, `exclusive_project`, `class`, `requires_services`, `requires_paths` |
 | [Dependencies](#03-dependencies) | `depends_on`, `depends_on_any`, `on_dependency_failure`, `on_dependency_negative`, `negative_exit_codes` |
-| [Execution & resume](#04-execution--resume) | `resume_args`, `wall_clock_cap_sec`, `execution_semantics`, `idempotent`, `auto_retry_on_cap`, `max_auto_retries`, `retry_backoff_sec`, `max_attempts`, `hung_task_k`, `overridable_args` |
+| [Execution & resume](#04-execution--resume) | `resume_args`, `wall_clock_cap_sec`, `expected_duration_sec`, `cpu_priority`, `execution_semantics`, `idempotent`, `auto_retry_on_cap`, `max_auto_retries`, `retry_backoff_sec`, `max_attempts`, `hung_task_k`, `overridable_args` |
 | [Dispatch & remote](#05-dispatch--remote) | `dispatch`, `requires`, `code.provider`, `bundle` / `bundle_hash`, `transfer` |
 | [Schedule & grouping](#06-schedule--grouping) | `schedule`, `suite`, `group` |
 | [Notify & artifacts](#07-notify--artifacts) | `notify_url`, `artifacts`, `artifacts_required` |
@@ -84,6 +84,8 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 |-------|---------|-------|
 | `resume_args` | unset | Used on retry after interrupt; mandatory when the tool supports `--resume`. Pair with [`tq_client`](../clients/README.md) checkpoints. |
 | `wall_clock_cap_sec` | unset | Mandatory for hang-prone jobs. Pilots ~3600; full runs ~86400. |
+| `cpu_priority` | config `task_cpu_priority` (`below_normal`) | OS priority of the task's processes: `normal`, `below_normal` or `idle`. Use `normal` for short timing-sensitive gates (on hybrid CPUs Windows tends to put below-normal work on E-cores). |
+| `expected_duration_sec` | unset | Your estimate of one full run, s. Used as the predicted duration until a run completes (history then replaces it): short-first ordering, ETA, and the scheduler's choice of which task to stop (a task about to finish is kept). |
 | `idempotent` | `false` | When `true`, the task is safe to re-run from scratch. Shorthand for `execution_semantics: idempotent`. Enables automatic re-queue when the daemon detects a hung remote run, and when a remote lease expires. |
 | `execution_semantics` | from `idempotent` | One of `idempotent`, `checkpointable`, `non_idempotent`, `at_most_once`. Controls what happens when an attempt is lost (lease expiry, hung remote). `idempotent` / `checkpointable` re-queue; `non_idempotent` / `at_most_once` set status **`unknown`** (operator must `tq retry` — never auto-restart). Default is `non_idempotent` unless `idempotent: true`. If both fields are set, `execution_semantics` wins. |
 | `auto_retry_on_cap` | `false` | When `true` and `execution_semantics` is `checkpointable` or `idempotent`, a wall-clock cap hit (`interrupted` / `tq.run.cap`) automatically re-queues the task (preferring `resume_args` on the next start). Requires a cooperative/checkpointing script. |
@@ -306,7 +308,7 @@ If a task's exact iteration count is unknown, the script must calculate a best-e
 
 ## 2. Checkpointing and Resume Protocol
 
-**Standard:** use [`tq_client.CheckpointCadence`](../clients/README.md) + `save_checkpoint` / `load_checkpoint` (or the C++ twins). Full pattern: [task-script-cookbook.md](agents/task-script-cookbook.md) and [`examples/checkpointable/`](../examples/checkpointable/).
+**Standard:** use [`tq_client.CheckpointCadence`](../clients/README.md) + `save_checkpoint` / `load_checkpoint` (or the C++ twins). `save_checkpoint` also prints a `TQ_CHECKPOINT` line; the daemon then counts only the work since that line as lost when it has to stop a task, so a task that checkpoints often is stopped before one that would lose hours. Scripts that write checkpoints another way can print `TQ_CHECKPOINT` themselves. Full pattern: [task-script-cookbook.md](agents/task-script-cookbook.md) and [`examples/checkpointable/`](../examples/checkpointable/).
 
 Long-running tasks (>10 minutes) are susceptible to interrupts from machine reboots, daemon restarts, power loss, or wall-clock caps. Therefore, **they must be restartable from the last saved state**.
 
@@ -429,7 +431,7 @@ The script exits 0 even when not elevated (advisory only). On Linux it writes `3
 
 **Host RAM gates (config):** full detail in [`scheduler.md`](scheduler.md).
 * `ram_limit_pct` (**soft**): the master does not start a task whose estimate would push host used RAM above this fraction of total. The gate is **additive** — it asks whether admitting *this* task would exceed the limit, not whether the host is already over.
-* `ram_hard_limit_pct` (**hard**, default 95, must be ≥ soft): while above hard, the master gracefully stops tasks → status `stopped` / `tq.stop.ram`, until the projection falls under soft (at most `stop_max_per_tick` per tick). The victim is chosen by cost-of-killing — progress, priority, elapsed time and **restartability** (`idempotent`, `resume_args`) all count, not just RSS. Admission then freezes for `recovery_cooldown_sec`. When soft clears, the scheduler may restart it unless anti-flap predicts another hard hit (`live_used + max(hint, last_peak) > hard`). Use `tq force` to bypass.
+* `ram_hard_limit_pct` (**hard**, default 95, must be ≥ soft): while above hard, the master gracefully stops tasks → status `stopped` / `tq.stop.ram`, until the projection falls under soft (at most `stop_max_per_tick` per tick). The victim is chosen by cost-of-killing — progress, priority, work lost (time since the last `TQ_CHECKPOINT`, else since start), time left (`expected_duration_sec` or history) and **restartability** (`idempotent`, `execution_semantics: checkpointable`, `resume_args`) all count, not just RSS. Admission then freezes for `recovery_cooldown_sec`. When soft clears, the scheduler may restart it unless anti-flap predicts another hard hit (`live_used + max(hint, last_peak) > hard`). Use `tq force` to bypass.
 
 * **Avoid Over-specifying CPU/GPU**: still blocks packing.
 * **RAM hints**: keep them near real peaks. Under-declaring is not rewarded (history and the `default_task_ram_gib` floor override it) but over-declaring does hold back admission.

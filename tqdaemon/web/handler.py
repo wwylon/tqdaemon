@@ -325,6 +325,25 @@ class Handler(
             if conn is not None and conn.in_transaction:
                 conn.rollback()
 
+    def _end_request_txns(self) -> None:
+        """Roll back a transaction a request left open on this thread's reused connections.
+
+        Pool threads keep their connections between requests. A route that wrote and then failed (or returned)
+        without commit kept the write lock until this thread happened to serve another request, which on a quiet
+        pool can be minutes; every other writer (scheduler tick, lease renewal, `tq add`) got "database is locked".
+        """
+        tls = type(self)._tls
+        for attr in ("conn", "wconn"):
+            conn = getattr(tls, attr, None)
+            if conn is None or not getattr(conn, "in_transaction", False):
+                continue
+            if attr == "wconn":
+                _log.warning("%s %s left a write transaction open; rolled back", self.command, self.path)
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                _log.debug("end-of-request rollback failed", exc_info=True)
+
     def _open_write_conn(self, timeout: float = 10.0) -> sqlite3.Connection:
         """W5.4: short-lived write connection that applies the same pragmas as open_db."""
         from tqdaemon.db import open_write_conn as _owc
@@ -1216,6 +1235,7 @@ def _instrument_handler() -> None:
                             pass
                 finally:
                     _record_request(self, t0)
+                    self._end_request_txns()
 
             wrapper.__name__ = orig.__name__
             return wrapper

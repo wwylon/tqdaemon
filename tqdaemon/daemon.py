@@ -30,6 +30,7 @@ from tqdaemon._time import (
     _ts,
 )
 from tqdaemon.config import Project, load_projects
+from tqdaemon.config import replace_registry as _replace_registry
 from tqdaemon.cron import check_cron_schedule as _check_cron_schedule
 from tqdaemon.db import (
     DAEMON_EVENT_CLEAN_SHUTDOWN,
@@ -42,6 +43,7 @@ from tqdaemon.db import (
     open_db,
     prune_daemon_events,
     release_master_lease,
+    set_config,
     set_master_instance_id,
 )
 from tqdaemon.gpu_lock import holders_from_active_runs, sync_from_holders
@@ -108,19 +110,6 @@ def _control_requester(home: Path, project: str, task_id: str) -> str | None:
         return str(val) if val else None
     except (OSError, ValueError, TypeError):
         return None
-
-
-def _replace_registry(current: dict, fresh: dict) -> None:
-    """Swap the project registry contents in place: the web server holds a reference to this
-    dict (projects_ref), so a new projects.yaml entry reaches `tq add` / `tq sync` / worker
-    claims without a daemon restart.
-
-    Update first, then drop stale keys: HTTP threads read this dict concurrently and must
-    never observe it empty (clear() + update() made every project "unknown" for a moment).
-    """
-    current.update(fresh)
-    for name in [k for k in current if k not in fresh]:
-        current.pop(name, None)
 
 
 DAEMON_LOG_MAX_BYTES = 50 * 1024 * 1024
@@ -409,7 +398,7 @@ def _detect_hung_remote(
 
 
 from tqdaemon.stop_reasons import FORCED_STOP_REASONS as _FORCED_STOP_REASONS
-from tqdaemon.stop_reasons import PRESSURE_STOP_REASONS, stopped_by_for
+from tqdaemon.stop_reasons import LIMIT_STOP_REASONS, PRESSURE_STOP_REASONS, stopped_by_for
 
 
 def _recover_after_tick_failure(conn, active_runs: dict, home: Path | None, frozen_alerted=None) -> None:
@@ -451,7 +440,11 @@ def decide_terminal_status(
         # that is not auto-restarted; ``stopped`` is, once capacity is idle.
         status = STATUS_STOPPED
         err_code = tqerr.STOP_SCAVENGER
-    elif reader_crashed and (code in (0, -1) or negative_exit) and stop_reason not in _FORCED_STOP_REASONS:
+    elif (
+        reader_crashed
+        and (code in (0, -1) or negative_exit)
+        and stop_reason not in _FORCED_STOP_REASONS | LIMIT_STOP_REASONS
+    ):
         # A crashed reader means we never saw the run finish: never "completed".
         # F-237: that includes a declared negative exit — on Windows the reader's own
         # terminate() exits 1, which a task may list in negative_exit_codes.
@@ -463,6 +456,11 @@ def decide_terminal_status(
         # after a checkpoint. ``suspended`` / ``interrupted`` would need an operator.
         status = STATUS_STOPPED
         err_code = tqerr.STOP_VRAM if stop_reason == "vram_hard" else tqerr.STOP_RAM
+    elif stop_reason in LIMIT_STOP_REASONS:
+        # A lowered running-task limit only makes room: auto-restartable whatever the exit
+        # (0 after a graceful handler, 75 after a checkpoint, or killed after the grace).
+        status = STATUS_STOPPED
+        err_code = tqerr.STOP_LIMIT
     elif stop_reason == "wall_clock_cap":
         # F-219: before EXIT_SUSPENDED — the exit-75 checkpoint window exists so that
         # auto_retry_on_cap can re-queue (F-087); ``suspended`` skipped that retry.
@@ -474,10 +472,6 @@ def decide_terminal_status(
         status = STATUS_INTERRUPTED
     elif code == 0:
         status = STATUS_COMPLETED
-    elif stop_reason == "evicted":
-        # F-219: limit_decrease_policy=evict is a tq-initiated suspend; land
-        # auto-restartable (like scavenger preemption), not operator-only suspended.
-        status = STATUS_STOPPED
     elif code == EXIT_SUSPENDED:
         status = STATUS_SUSPENDED
     elif stop_reason in ("frozen", "frozen_restart"):
@@ -1809,6 +1803,9 @@ def _recover_previous_session(
     # Also SIGTERM/SIGKILL any local orphan PIDs recorded on those runs.
     cfg0 = get_config(conn)
     grace0 = float(cfg0.get("graceful_stop_sec", 30))
+    if int(cfg0.get("admission_drain", 0) or 0):  # drain lasts until the next daemon start
+        set_config(conn, "admission_drain", 0)
+        print(f"[queue] {_ts()} startup: drain mode turned off", flush=True)
     # Wave 7: wrapper-started runs left by the previous daemon are adopted, not reaped. A keep-runs
     # marker the previous daemon never consumed (killed rather than signalled) is cleared here, so a
     # later `tq stop-daemon` still stops tasks.

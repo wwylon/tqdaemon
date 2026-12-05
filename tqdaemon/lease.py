@@ -226,7 +226,8 @@ def _start_lease_renew_thread(
                     wconn.close()
             except Exception as exc:  # noqa: BLE001 - lease renew thread guard; the next attempt retries
                 print(
-                    f"[queue] {_ts()} warn: master lease renew thread error: {exc}",
+                    f"[queue] {_ts()} warn: master lease renew thread error: {exc}"
+                    f" [{getattr(exc, 'sqlite_errorname', '')}]",
                     file=sys.stderr,
                 )
 

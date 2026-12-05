@@ -693,17 +693,120 @@ def _detect_system_uncached(*, apply_last_good: bool = True) -> dict[str, Any]:
     return dict(live)
 
 
-def ram_used_gib() -> float:
-    """Current system RAM used in GiB.
+# Working-set gate (T-ram-avail): when process RSS sums to less than Windows'
+# physical-used figure, admit/stop against the working-set sum so a large
+# untouched private commit does not block the queue. Incomplete scans fail
+# closed to physical used. TTL matches the default scheduler tick.
+_WS_CACHE_TTL_SEC = 5.0
+_WS_SCAN_BUDGET_SEC = 1.0
+_WS_HOLDER_KEEP = 8
+_ws_lock = threading.Lock()
+# Slot avoids `global` on assign: (monotonic_at, complete, physical_gib, ws_sum_gib, holders).
+_ws_cache: list[tuple[float, bool, float, float, list[dict[str, Any]]] | None] = [None]
 
-    Raises RuntimeError if psutil cannot read memory. Callers must treat that
-    as "no headroom" (fail closed) rather than "no usage" — see
-    ResourceBudget.measurement_failed.
+
+def reset_ram_ws_cache() -> None:
+    """Drop the working-set sample (tests / cache registry)."""
+    with _ws_lock:
+        _ws_cache[0] = None
+
+
+def last_ram_holders(n: int = 3) -> list[dict[str, Any]]:
+    """Top holders from the last *complete* working-set sample (empty if none)."""
+    with _ws_lock:
+        cached = _ws_cache[0]
+        if not cached or not cached[1]:
+            return []
+        return [dict(h) for h in cached[4][: max(0, int(n))]]
+
+
+def _proc_private_bytes(mem: Any) -> int:
+    """Private/commit bytes when available (Windows ``private``); else ``vms``."""
+    priv = getattr(mem, "private", None)
+    if priv is None:
+        priv = getattr(mem, "vms", 0) or 0
+    return int(priv)
+
+
+def _scan_working_sets(*, budget_sec: float) -> tuple[bool, float, list[dict[str, Any]]]:
+    """Walk processes for RSS (+ private). Return (complete, ws_sum_gib, holders).
+
+    Holders are sorted by ``max(rss, private)`` descending. No command lines —
+    names only — so the scan stays cheap on Windows.
+    """
+    deadline = time.monotonic() + budget_sec
+    ws_sum = 0.0
+    rows: list[tuple[float, float, float, int, Any]] = []  # sort_key, rss, priv, pid, proc
+    complete = True
+    try:
+        for proc in psutil.process_iter(["pid", "name", "memory_info"]):
+            if time.monotonic() > deadline:
+                complete = False
+                break
+            try:
+                info = proc.info
+                mem = info.get("memory_info")
+                if not mem:
+                    continue
+                rss = float(mem.rss) / (1024**3)
+                priv = _proc_private_bytes(mem) / (1024**3)
+                ws_sum += rss
+                if rss >= 0.05 or priv >= 0.05:
+                    rows.append((max(rss, priv), rss, priv, int(info["pid"]), proc))
+            except (psutil.NoSuchProcess, psutil.AccessDenied, TypeError, ValueError, KeyError):
+                pass
+    except (psutil.Error, OSError):
+        return False, 0.0, []
+    rows.sort(key=lambda t: t[0], reverse=True)
+    holders: list[dict[str, Any]] = []
+    for _key, rss, priv, pid, proc in rows[:_WS_HOLDER_KEEP]:
+        try:
+            name = proc.info.get("name") or ""
+        except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError, TypeError):
+            name = ""
+        if not name:
+            try:
+                name = proc.name()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                name = ""
+        holders.append(
+            {
+                "pid": pid,
+                "name": name,
+                "rss_gib": round(rss, 2),
+                "private_gib": round(priv, 2),
+            }
+        )
+    return complete, ws_sum, holders
+
+
+def ram_used_gib() -> float:
+    """Current system RAM used in GiB for admission and hard-stop.
+
+    Uses ``min(physical_used, working_set_sum)`` when a process walk finishes
+    within budget — a large private commit with a small working set must not
+    look like a full host. An incomplete or failed walk returns physical used
+    (fail closed). Raises RuntimeError if physical memory cannot be read.
     """
     try:
-        return psutil.virtual_memory().used / (1024**3)
+        physical = psutil.virtual_memory().used / (1024**3)
     except Exception as exc:  # pragma: no cover - platform dependent
         raise RuntimeError(f"cannot read host RAM: {exc}") from exc
+
+    now = time.monotonic()
+    with _ws_lock:
+        cached = _ws_cache[0]
+        if cached is not None and now - cached[0] < _WS_CACHE_TTL_SEC:
+            if cached[1]:
+                return min(physical, cached[3])
+            return physical
+
+    complete, ws_sum, holders = _scan_working_sets(budget_sec=_WS_SCAN_BUDGET_SEC)
+    with _ws_lock:
+        _ws_cache[0] = (now, complete, physical, ws_sum, holders)
+    if complete:
+        return min(physical, ws_sum)
+    return physical
 
 
 def top_ram_consumers(
@@ -712,18 +815,18 @@ def top_ram_consumers(
     """Return the top-N processes by RSS, excluding tq-owned PIDs.
 
     Used by `tq doctor` to identify stray processes that block admission.
-    Each entry: {pid, name, rss_gib, cmdline_short}. ``budget_sec`` stops the scan early
-    (protected system processes make psutil slow on Windows); ``stats["partial"]`` then says so.
+    Each entry: {pid, name, rss_gib, private_gib, cmdline_short}. ``budget_sec``
+    stops the scan early (protected system processes make psutil slow on
+    Windows); ``stats["partial"]`` then says so. Sorted by RSS; ``private_gib``
+    is diagnostic (Windows private / else vms).
     """
-    import time as _t
-
-    deadline = _t.monotonic() + budget_sec if budget_sec else None
+    deadline = time.monotonic() + budget_sec if budget_sec else None
     exclude = exclude_pids or set()
-    rows: list[tuple[float, Any]] = []
+    rows: list[tuple[float, float, Any]] = []  # rss, private, proc
     try:
         # Pass 1: memory only (cheap). Command lines are expensive on Windows: fetch them for the top N only.
         for proc in psutil.process_iter(["pid", "memory_info"]):
-            if deadline is not None and _t.monotonic() > deadline:
+            if deadline is not None and time.monotonic() > deadline:
                 if stats is not None:
                     stats["partial"] = True
                 break
@@ -731,16 +834,18 @@ def top_ram_consumers(
                 info = proc.info
                 if int(info["pid"]) in exclude or not info["memory_info"]:
                     continue
-                rss = info["memory_info"].rss / (1024**3)
+                mem = info["memory_info"]
+                rss = mem.rss / (1024**3)
+                priv = _proc_private_bytes(mem) / (1024**3)
                 if rss >= 0.1:
-                    rows.append((rss, proc))
+                    rows.append((rss, priv, proc))
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
     except (psutil.Error, OSError):
         pass
     rows.sort(key=lambda t: t[0], reverse=True)
     out: list[dict[str, Any]] = []
-    for rss, proc in rows[:n]:
+    for rss, priv, proc in rows[:n]:
         try:
             name = proc.name()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -750,7 +855,15 @@ def top_ram_consumers(
         except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
             cmd = []
         cmdline_short = " ".join(str(c) for c in cmd)[-120:] if cmd else name
-        out.append({"pid": proc.pid, "name": name, "rss_gib": round(rss, 2), "cmdline_short": cmdline_short})
+        out.append(
+            {
+                "pid": proc.pid,
+                "name": name,
+                "rss_gib": round(rss, 2),
+                "private_gib": round(priv, 2),
+                "cmdline_short": cmdline_short,
+            }
+        )
     return out
 
 
@@ -861,6 +974,12 @@ def remote_worker_gpu_fits(gpus: list[dict[str, Any]], request_vram: float) -> b
     return pack_gpu(normalized, request_vram) is not None
 
 
+def gpu_first_active(cfg: dict[str, Any], occupancy: dict[str, Any]) -> bool:
+    """``gpu_first`` is on and no GPU task is running, so a GPU task should start before CPU work."""
+    gpu_idle = sum(int(v or 0) for v in (occupancy.get("gpu_running_by_proj") or {}).values()) == 0
+    return bool(int(cfg.get("gpu_first", 1) or 0)) and gpu_idle
+
+
 def sort_queued_fairshare(
     queued: list[Any],
     gpu_running_by_proj: dict[str, int],
@@ -868,18 +987,22 @@ def sort_queued_fairshare(
     fairshare_weight: float = 1e-6,
     *,
     gpu_first: bool = False,
+    bonus_by_key: dict[tuple[str, str], float] | None = None,
 ) -> list[Any]:
-    """Higher priority first, then decayed GPU usage (lower = higher priority),
+    """GPU rank first (see ``gpu_first``), then higher priority, then decayed GPU usage (lower = higher priority),
     then fewer currently running GPU tasks, then age.
 
-    ``gpu_first``: among equal effective priority, tasks that need a GPU go first so the GPU
-    is not left idle behind CPU-only work. Callers enable it only while no GPU task runs, so
-    it never fragments VRAM or holds back CPU work while the GPU is busy.
+    ``gpu_first``: tasks that need a GPU go before CPU-only tasks whatever their priority, so the
+    GPU is not left idle behind CPU-only work; priority still orders each of the two groups.
+    Callers enable it only while no GPU task runs (see ``gpu_first_active``).
+
+    ``bonus_by_key``: automatic adjustments added to the effective priority (``sched_score``).
 
     E4: Effective priority includes a starvation-prevention age term so
     lower-priority tasks don't wait forever behind high-priority projects.
     """
     usage = usage_by_proj or {}
+    bonus = bonus_by_key or {}
     from datetime import datetime
 
     now_utc = datetime.now(UTC)
@@ -901,11 +1024,11 @@ def sort_queued_fairshare(
                 age_bonus = float(min(20, int(waiting_sec // 300)))
             except (TypeError, ValueError):
                 pass
-        eff_priority = base_priority + age_bonus
+        eff_priority = base_priority + age_bonus + (bonus.get((r["project"], r["task_id"]), 0.0) if bonus else 0.0)
         gpu_rank = 0 if (gpu_first and task_requires_gpu(r["resources"] if has_col(r, "resources") else None)) else 1
         return (
-            -eff_priority,
             gpu_rank,
+            -eff_priority,
             usage.get(r["project"], 0.0) * fairshare_weight,
             gpu_running_by_proj.get(r["project"], 0),
             enqueued,

@@ -27,6 +27,8 @@ Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`h
 | `task` | `task.started` | info | A run started (stored; not in the default mask) |
 | `advice` | `hint.ram_outlier` | warn | The scheduler ignored one wild RAM peak when hinting the next run |
 | `advice` | `hint.ram_declared_off` | warn | Declared `ram_gib` is far from the typical peak (3+ runs) |
+| `advice` | `advice.no_progress` | warn | A run of 30+ minutes never reported progress (once per task per ISO week) |
+| `advice` | `advice.not_restartable` | warn | A 30+ minute run was asked to suspend (operator stop, wall-clock cap, lowered limit, eviction, scavenger preemption) and did not exit 75 (once per task per ISO week) |
 | `advice` | `spec.warning` | warn | A task YAML parsed but something was ignored (unknown `resources` key, absolute Windows path …) |
 | `advice` | `spec.invalid` | action | A task YAML was rejected and the task is disabled |
 | `advice` | `dep.broken` | warn | A queued task depends on a task that does not exist |
@@ -36,6 +38,7 @@ Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`h
 | `project` | `project.paused` | info | `tq pause` / the pause button |
 | `project` | `project.frozen` | info | `tq freeze` / the freeze button |
 | `project` | `project.limit_hit` | warn | `max_tasks` reached while tasks are queued |
+| `project` | `project.triage_failed` | action | Once a week while the project has enabled `failed` / `cancelled` / `unknown` tasks older than `triage_failed_after_days` (default 7; 0 = off): lists them and asks to archive, park (`enabled=0`) or fix and retry each one |
 | `project` | `project.idle` | info | Nothing queued or running after recent runs finished (not in the default mask) |
 | `platform` | `platform.deprecation` | warn | Sent by the operator: `tq messages broadcast platform.deprecation --title ...` |
 | `platform` | `platform.contract_change` | action | Sent by the operator with `tq messages broadcast` |

@@ -11,6 +11,7 @@ from typing import Any
 
 from tqdaemon.backoff import backoff_left_sec as _backoff_left
 from tqdaemon.rows import has_col, row_resources, row_value
+from tqdaemon.sched_score import order_queued
 
 
 class AdmitProjectCaches:
@@ -142,7 +143,6 @@ def load_fairshare_candidates(
     """
     from tqdaemon._db_tasks import get_queued_tasks, get_queued_window, get_running_tasks
     from tqdaemon.db import blocked_projects, get_config
-    from tqdaemon.resources import sort_queued_fairshare
     from tqdaemon.scheduler import build_task_status_map, occupancy_from_running_rows
 
     cfg = get_config(conn)
@@ -155,18 +155,7 @@ def load_fairshare_candidates(
         status_map = build_task_status_map(conn, queued) if queued else {}
     running = get_running_tasks(conn)
     occ = occupancy_from_running_rows(running)
-    usage_rows = conn.execute("SELECT project, gpu_seconds FROM project_usage").fetchall()
-    usage_by_proj = {r["project"]: float(r["gpu_seconds"]) for r in usage_rows}
-    fairshare_weight = float(cfg.get("fairshare_weight", 1e-6))
-    # GPU-first only while the GPU is idle: then a GPU task should take it before CPU work.
-    gpu_idle = sum(int(v or 0) for v in (occ.get("gpu_running_by_proj") or {}).values()) == 0
-    queued = sort_queued_fairshare(
-        queued,
-        occ["gpu_running_by_proj"],
-        usage_by_proj,
-        fairshare_weight,
-        gpu_first=bool(int(cfg.get("gpu_first", 1) or 0)) and gpu_idle,
-    )
+    queued, usage_by_proj, _scores = order_queued(conn, queued, occ, cfg)
     return queued, occ, usage_by_proj, status_map, running
 
 

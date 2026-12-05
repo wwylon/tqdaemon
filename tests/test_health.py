@@ -102,6 +102,7 @@ def test_tq_health_cli_exit_codes(conn, tmp_path: Path, capsys, monkeypatch) -> 
     from tqdaemon.cli import _cmd_health
 
     monkeypatch.setattr(cli, "_daemon_running", lambda _home: 4242)
+    monkeypatch.setattr("tqdaemon.health.http_answers", lambda _home: True)
     _task(conn, "boom", "failed")
     assert _cmd_health(tmp_path, ["--plain"]) == 2
     assert "New failures: p/boom" in capsys.readouterr().out

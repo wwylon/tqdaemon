@@ -255,9 +255,15 @@ inline void save_checkpoint(const std::string& path, const std::string& payload_
   // destination open makes it fail transiently on Windows (same policy as the Python client).
   for (int i = 0; i < 10; ++i) {
 #if defined(_WIN32)
-    if (MoveFileExA(tmp.c_str(), path.c_str(), 0x1 /* MOVEFILE_REPLACE_EXISTING */) != 0) return;
+    if (MoveFileExA(tmp.c_str(), path.c_str(), 0x1 /* MOVEFILE_REPLACE_EXISTING */) != 0) {
+      std::cout << "TQ_CHECKPOINT" << std::endl;  // daemon: work so far survives a stop
+      return;
+    }
 #else
-    if (std::rename(tmp.c_str(), path.c_str()) == 0) return;
+    if (std::rename(tmp.c_str(), path.c_str()) == 0) {
+      std::cout << "TQ_CHECKPOINT" << std::endl;  // daemon: work so far survives a stop
+      return;
+    }
 #endif
     std::this_thread::sleep_for(std::chrono::milliseconds(50 * (i + 1)));
   }

@@ -58,6 +58,7 @@ class QueueTask:
     requires_services: tuple[dict, ...] = field(default_factory=tuple)  # R1: [{name, health_url, timeout_sec}]
     overridable_args: tuple[str, ...] = field(default_factory=tuple)  # R2: flags the caller may override per-run
     hung_task_k: int | None = None  # S8: per-task override for global hung_task_k
+    expected_duration_sec: int | None = None  # project hint; used as predicted duration until a run completes
     schedule: dict | None = None  # S3: {cron: "0 2 * * *"} recurring re-queue
     rearm_on: str = ""  # S4: "upstream_success" — re-queue when depends_on peer completes
     teardown: dict | None = None  # S5: {command, args, best_effort, timeout_sec}

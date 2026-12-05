@@ -6,6 +6,28 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-05
+
+### Added
+
+- Task YAML field `expected_duration_sec`: a duration hint used until the task has run history (ordering, ETA, stop choice).
+- `save_checkpoint` (Python and C++ clients) prints `TQ_CHECKPOINT`; the daemon uses the time since the last one as the work a stop would lose.
+- Task YAML field `cpu_priority` (`normal` / `below_normal` / `idle`) overrides the global `task_cpu_priority` for one task.
+- MCP tools `queue_plan` (scheduler order with score breakdown) and `archive_tasks` (dry-run by default).
+- Automatic queue ordering on top of project priorities: nearly-done and short tasks first, fewer slots per busy project, CPU fair share; weights `sched_w_*` in Settings, breakdown in `tq why` / `tq plan`.
+- Weekly `project.triage_failed` message asking projects to archive, park or retry failed tasks older than `triage_failed_after_days` (default 7).
+- Project messages `advice.no_progress` and `advice.not_restartable` for long runs.
+- `tq stop-daemon --stop-tasks`: stop all running tasks (no re-queue), then shut the daemon down.
+
+### Changed
+
+- Stops after a lowered running-task limit (global, project, set) now pick the task cheapest to stop, as RAM stops do, instead of the newest run. The cost also counts `execution_semantics: checkpointable` as restartable, the work lost since the last checkpoint, and how close the task is to finishing.
+- A task whose `command` or `requires_paths` file is missing (for example mid-rebuild) now stays queued with `tq.block.command_missing` / `tq.block.requires_paths` and starts when the file appears, instead of failing (local runs).
+- A lock error no longer leaves a long-lived connection inside an open transaction: YAML sync rolls back, and every HTTP request rolls back what it left open (logged with the route). Lock warnings show the SQLite error name. `tq health` is red (`daemon not answering`) when the daemon lives but its HTTP API does not answer.
+- Tasks stopped because a running-task limit was lowered (or by `limit_decrease_policy=evict`) now end `stopped` / `tq.stop.limit` and restart automatically when there is room (before: `interrupted`, never restarted).
+- `gpu_first`: while no GPU task runs, GPU tasks now start before CPU tasks regardless of priority (before: only at equal priority).
+- Drain mode ends on the next daemon start (it used to survive restarts).
+
 ## [0.11.4] - 2026-12-01
 
 ### Fixed

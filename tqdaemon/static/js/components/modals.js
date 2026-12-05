@@ -332,7 +332,7 @@ export async function compareRun(runId) {
       if (k === 'metrics') {
         Object.keys(c).forEach(m => rows.push([`metrics.${m}`, c[m].a, c[m].b]));
       } else if (k === 'env_keys') {
-        rows.push([k, `${i18n.t('compare.only')} A: ${c.only_a.join(', ') || '-'}`, `${i18n.t('compare.only')} B: ${c.only_b.join(', ') || '-'}`]);
+        rows.push([k, i18n.t('compare.envOnlyA', {list: c.only_a.join(', ') || '-'}), i18n.t('compare.envOnlyB', {list: c.only_b.join(', ') || '-'})]);
       } else {
         rows.push([k, c.a, c.b]);
       }

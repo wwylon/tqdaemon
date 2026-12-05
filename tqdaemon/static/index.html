@@ -262,7 +262,7 @@
   <div id="queue-set-bulk" class="filter-bar" hidden data-style="gap:6px;align-items:center"></div>
   <div class="filter-bar" id="queue-proj-bar">
     <span class="filter-label" data-i18n="filter.labelProject">project:</span>
-    <button class="filter-chip active" data-project="all" data-click='[["setProject","all"]]'>all</button>
+    <button class="filter-chip active" data-project="all" data-click='[["setProject","all"]]' data-i18n="limits.all">all</button>
         <button class="filter-chip" data-queue-view="active" data-click='[["setQueueActive"]]' title="All projects, without blocked tasks" data-i18n="filter.active" data-i18n-title="filter.activeTitle">active</button>
   </div>
   <div id="queue-filter-summary" class="filter-summary" hidden role="status" aria-live="polite"></div>
@@ -333,7 +333,7 @@
   </div>
   <div class="filter-bar" id="history-proj-bar">
     <span class="filter-label" data-i18n="filter.labelProject">project:</span>
-    <button class="filter-chip active" data-project="all" data-click='[["setProject","all"]]'>all</button>
+    <button class="filter-chip active" data-project="all" data-click='[["setProject","all"]]' data-i18n="limits.all">all</button>
     <button class="filter-chip" data-history-view="active" data-click='[["setQueueActive"]]' title="All projects, without blocked tasks" data-i18n="filter.active" data-i18n-title="filter.activeTitle">active</button>
   </div>
   <div class="card">
@@ -398,7 +398,7 @@
   <div class="filter-bar" id="groups-set-bar" data-style="display:none;flex-wrap:wrap;gap:4px;align-items:center"></div>
   <div class="filter-bar" id="groups-proj-bar">
     <span class="filter-label" data-i18n="filter.labelProject">project:</span>
-    <button class="filter-chip active" data-project="all" data-click='[["setProject","all"]]'>all</button>
+    <button class="filter-chip active" data-project="all" data-click='[["setProject","all"]]' data-i18n="limits.all">all</button>
     <button class="filter-chip" data-groups-view="active" data-click='[["setQueueActive"]]' title="All projects, without blocked tasks" data-i18n="filter.active" data-i18n-title="filter.activeTitle">active</button>
   </div>
   <div class="card">
@@ -735,7 +735,7 @@
     <div class="card-header"><h2 data-i18n="api.title">API tokens</h2></div>
     <div class="api-help">
       <p data-i18n="api.help">Scoped tokens are for this HTTP API. Workers and the master lease keep using the daemon auth token. The secret is shown once.</p>
-      <pre id="api-curl">curl -H "Authorization: Bearer tq_live_…" http://127.0.0.1:8766/api/status</pre>
+      <pre id="api-curl" data-i18n="api.curlExample">curl -H "Authorization: Bearer tq_live_…" http://127.0.0.1:8766/api/status</pre>
       <p><a href="/api/docs" data-i18n="api.docs">API reference</a></p>
     </div>
     <form class="op-form" data-submit='[["tqCreateToken",{"$":"event"}]]'>
@@ -743,10 +743,10 @@
       <input id="token-name" required maxlength="80">
       <label data-i18n="api.scope">Scope</label>
       <select id="token-scope">
-        <option value="read">read</option>
-        <option value="write">write</option>
-        <option value="admin">admin</option>
-        <option value="feed">feed (Atom message feed only)</option>
+        <option value="read" data-i18n="api.scope.read">read</option>
+        <option value="write" data-i18n="api.scope.write">write</option>
+        <option value="admin" data-i18n="api.scope.admin">admin</option>
+        <option value="feed" data-i18n="api.scope.feed">feed (Atom message feed only)</option>
       </select>
       <label data-i18n="api.projects">Projects (optional, comma separated)</label>
       <input id="token-projects" maxlength="300">
@@ -827,7 +827,7 @@
       <label data-i18n="newtask.taskId">task_id</label>
       <input id="new-task-id" type="text" value="new-task" data-style="width:10rem">
     </div>
-    <div class="filter-bar" data-style="margin:0 0 8px;gap:4px;flex-wrap:wrap" role="group" aria-label="Presets">
+    <div class="filter-bar" data-style="margin:0 0 8px;gap:4px;flex-wrap:wrap" role="group" aria-label="Presets" data-i18n-aria-label="newtask.presetsGroup">
       <button type="button" class="cfg-btn" data-new-task-preset="cpu" data-click='[["newTaskApplyPreset","cpu"]]' data-i18n="newtask.presetCpu">CPU sweep</button>
       <button type="button" class="cfg-btn" data-new-task-preset="regression" data-click='[["newTaskApplyPreset","regression"]]' data-i18n="newtask.presetRegression">Regression</button>
       <button type="button" class="cfg-btn" data-new-task-preset="pytorch" data-click='[["newTaskApplyPreset","pytorch"]]' data-i18n="newtask.presetPytorch">PyTorch GPU</button>

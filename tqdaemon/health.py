@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from tqdaemon.db import blocked_projects
+from tqdaemon.master_client import via_master
 
 ACK_FILE = "health_ack.json"
 FAILED_STATUSES = ("failed", "unknown")
@@ -27,6 +28,7 @@ _SAMPLE = 5
 LEVEL_ICONS = {"red": "\U0001f534", "amber": "\U0001f7e0", "green": "\U0001f7e2"}  # 🔴 🟠 🟢
 PART_ICONS = {
     "daemon_down": "\U0001f480",  # 💀
+    "http_down": "\U0001f50c",  # 🔌
     "new_failed": "❌",  # ❌
     "failed": "⚠️",  # ⚠️
     "frozen": "\U0001f9ca",  # 🧊
@@ -37,6 +39,14 @@ PART_ICONS = {
 _PLAIN_LEVEL = {"red": "[!!]", "amber": "[! ]", "green": "[ok]"}
 _ANSI = {"red": "\033[31m", "amber": "\033[33m", "green": "\033[32m"}
 _RESET = "\033[0m"
+
+
+def http_answers(home: Path, timeout: float = 3.0) -> bool:
+    """The running daemon answers ``GET /api/health`` within ``timeout`` (a live pid alone is not enough)."""
+    try:
+        return via_master(home, "GET", "/api/health", timeout=timeout) is not None
+    except Exception:  # noqa: BLE001 - any failure to answer counts as not answering
+        return False
 
 
 def read_ack(home: Path) -> str | None:
@@ -61,8 +71,12 @@ def compute_health(
     *,
     ack_at: str | None = None,
     daemon_up: bool | None = None,
+    http_up: bool | None = None,
 ) -> dict[str, Any]:
     """Health verdict from the tasks table. ``daemon_up=None`` means "not checked".
+
+    ``http_up=False`` with the daemon up: the process lives but its HTTP API does not answer, so no one can add
+    tasks. Red, like a dead daemon.
 
     Frozen or paused projects are left out entirely: their tasks are parked on purpose.
     """
@@ -99,12 +113,16 @@ def compute_health(
         elif status == "queued":
             queued += 1
 
-    level = "red" if daemon_up is False or new_failed else "amber" if failed or interrupted or frozen else "green"
+    hung = daemon_up is not False and http_up is False
+    level = (
+        "red" if daemon_up is False or hung or new_failed else "amber" if failed or interrupted or frozen else "green"
+    )
     acked = len(failed) - len(new_failed)
     parts = [
         {"kind": kind, "count": n, "text": text}
         for kind, n, text in (
             ("daemon_down", int(daemon_up is False), "daemon down"),
+            ("http_down", int(hung), "daemon not answering"),
             ("new_failed", len(new_failed), f"{len(new_failed)} new failed"),
             ("failed", acked, f"{acked} failed (acknowledged)"),
             ("frozen", len(frozen), f"{len(frozen)} frozen"),
@@ -130,6 +148,7 @@ def compute_health(
         "frozen": frozen[:_SAMPLE],
         "ack_at": ack_at,
         "daemon_up": daemon_up,
+        "http_up": http_up,
         "icons": {"level": LEVEL_ICONS, "parts": PART_ICONS},
     }
 
@@ -146,7 +165,8 @@ def format_line(health: dict[str, Any], *, icons: bool = True, color: bool = Fal
     live = [("running", c["running"]), ("queued", c["queued"])]
     if icons:
         problems = " ".join(
-            PART_ICONS[p["kind"]] + ("" if p["kind"] == "daemon_down" else str(p["count"])) for p in health["parts"]
+            PART_ICONS[p["kind"]] + ("" if p["kind"] in ("daemon_down", "http_down") else str(p["count"]))
+            for p in health["parts"]
         )
         activity = " ".join(f"{PART_ICONS[k]}{n}" for k, n in live if n)
         sep = "·" if problems and activity else ""

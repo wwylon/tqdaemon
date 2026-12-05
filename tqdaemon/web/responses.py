@@ -25,6 +25,7 @@ from tqdaemon.db import (
     blocked_projects,
     get_config,
 )
+from tqdaemon.eta import build_eta
 from tqdaemon.jsonutil import json_list
 from tqdaemon.migrations import STATUS_RANK_SQL
 from tqdaemon.resources import task_requires_gpu
@@ -225,6 +226,7 @@ def _queue_row_dict(d: dict[str, Any]) -> dict[str, Any]:
         "last_log_line",
         "lock_waiting_on",
         "progress_health",
+        "eta",
         "dep_status",
         "missing_deps",
     )
@@ -595,7 +597,9 @@ def _get_queue_response(
         "lr.run_id AS lr_run_id, lr.started_at AS lr_started_at, "
         "lr.peak_ram_gib AS lr_peak_ram_gib, lr.peak_vram_gib AS lr_peak_vram_gib, "
         "lr.peak_cpu_pct AS lr_peak_cpu_pct, lr.worker_id AS lr_worker_id, "
-        "lr.metrics_json AS lr_metrics_json, lr.progress_pct AS lr_progress_pct"
+        "lr.metrics_json AS lr_metrics_json, lr.progress_pct AS lr_progress_pct, "
+        "lr.status AS lr_status, lr.finished_at AS lr_finished_at, lr.wall_sec AS lr_wall_sec, "
+        "t.predicted_duration_sec AS lr_predicted_sec"
     )
     # Count does not need last-run columns unless filtering by worker (lr.worker_id).
     if worker:
@@ -703,6 +707,9 @@ def _get_queue_response(
         run = ar.get((row["project"], row["task_id"]))
         if run is not None:
             open_for_prior[(row["project"], row["task_id"])] = {"run_id": run.run_id}
+        elif row["lr_status"] not in (None, "running", "completed") and row["status"] != "completed":
+            # Ended early: its ETA also counts the earlier runs it resumed.
+            open_for_prior[(row["project"], row["task_id"])] = {"run_id": row["lr_run_id"]}
     priors = bulk_prior_run_seconds(conn, open_for_prior) if open_for_prior else {}
     for row in rows:
         d = _task_dict(row, strip_secrets=True)
@@ -715,6 +722,10 @@ def _get_queue_response(
             "lr_worker_id",
             "lr_metrics_json",
             "lr_progress_pct",
+            "lr_status",
+            "lr_finished_at",
+            "lr_wall_sec",
+            "lr_predicted_sec",
         ):
             d.pop(_k, None)
         run = ar.get((row["project"], row["task_id"]))
@@ -747,6 +758,22 @@ def _get_queue_response(
             # Last run's progress for failed / interrupted / requeued rows (UI decides when to show it).
             d["progress_pct"] = row_get(row, "lr_progress_pct")
             _attach_log_field(d, metrics_json=row_get(row, "lr_metrics_json"))
+            key = (row["project"], row["task_id"])
+            if key in open_for_prior:
+                # Frozen at the moment the run ended, so it does not depend on the clock (ETag-safe).
+                eta = build_eta(
+                    task_status=row["status"],
+                    run_status=row["lr_status"],
+                    progress_pct=row["lr_progress_pct"],
+                    metrics_json=row["lr_metrics_json"],
+                    started_at=row["lr_started_at"],
+                    finished_at=row["lr_finished_at"],
+                    wall_sec=row["lr_wall_sec"],
+                    predicted_sec=row["lr_predicted_sec"],
+                    prior_elapsed_sec=priors.get(key, 0.0),
+                )
+                if eta and eta.get("at_stop"):
+                    d["eta"] = eta
         result.append(d)
     if any(d.get("last_error_code") == "tq.block.mutex" for d in result):
         _attach_lock_waiting_on(result, lock_occupancy(conn))

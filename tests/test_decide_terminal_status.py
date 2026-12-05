@@ -41,9 +41,12 @@ def _d(code, reason=None, *, crashed=False, stop_req=False, neg=False):
         ((0, "vram_hard"), {}, (STATUS_STOPPED, tqerr.STOP_VRAM, "tq")),
         # F-219: exit 75 under a cap is a cap (auto_retry_on_cap), not a manual suspend.
         ((SUSP, "wall_clock_cap"), {}, (STATUS_INTERRUPTED, tqerr.RUN_CAP, "tq")),
-        # F-219: limit_decrease_policy=evict lands auto-restartable.
-        ((SUSP, "evicted"), {}, (STATUS_STOPPED, None, "tq")),
-        ((0, "evicted"), {}, (STATUS_INTERRUPTED, None, "tq")),
+        # Limit stops (lowered cap, limit_decrease_policy=evict) land auto-restartable whatever the exit.
+        ((SUSP, "evicted"), {}, (STATUS_STOPPED, tqerr.STOP_LIMIT, "tq")),
+        ((0, "evicted"), {}, (STATUS_STOPPED, tqerr.STOP_LIMIT, "tq")),
+        ((0, "over_limit"), {"stop_req": True}, (STATUS_STOPPED, tqerr.STOP_LIMIT, "tq")),
+        ((SUSP, "over_limit"), {"stop_req": True}, (STATUS_STOPPED, tqerr.STOP_LIMIT, "tq")),
+        ((-1, "over_limit"), {"stop_req": True}, (STATUS_STOPPED, tqerr.STOP_LIMIT, "tq")),
         ((0, "wall_clock_cap"), {}, (STATUS_INTERRUPTED, tqerr.RUN_CAP, "tq")),
         ((1, "ram_hard"), {}, (STATUS_STOPPED, tqerr.STOP_RAM, "tq")),
         ((SUSP, "vram_hard"), {}, (STATUS_STOPPED, tqerr.STOP_VRAM, "tq")),
@@ -51,7 +54,7 @@ def _d(code, reason=None, *, crashed=False, stop_req=False, neg=False):
         ((SUSP,), {"stop_req": True}, (STATUS_SUSPENDED, None, None)),
         ((1, "frozen"), {}, (STATUS_INTERRUPTED, tqerr.RUN_FROZEN, "tq")),
         ((1, "wall_clock_cap"), {}, (STATUS_INTERRUPTED, tqerr.RUN_CAP, "tq")),
-        ((1, "evicted"), {}, (STATUS_STOPPED, None, "tq")),
+        ((1, "evicted"), {}, (STATUS_STOPPED, tqerr.STOP_LIMIT, "tq")),
         ((1,), {"stop_req": True}, (STATUS_INTERRUPTED, None, "user")),
         ((1, "host-sleep"), {"stop_req": True}, (STATUS_INTERRUPTED, None, "host-sleep")),
         ((3,), {"neg": True}, (STATUS_COMPLETED, tqerr.RUN_NEGATIVE, None)),

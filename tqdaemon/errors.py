@@ -8,6 +8,7 @@ BLOCK_RESOURCES = "tq.block.resources"
 BLOCK_EXCLUSIVE = "tq.block.exclusive"
 BLOCK_EXCLUSIVE_PROJECT = "tq.block.exclusive_project"
 BLOCK_REQUIRES_PATHS = "tq.block.requires_paths"
+BLOCK_COMMAND_MISSING = "tq.block.command_missing"  # command file missing (e.g. mid-rebuild); waits
 BLOCK_VRAM_EXCEEDS_SYSTEM = "tq.block.vram_exceeds_system"
 BLOCK_SERVICE = "tq.block.service_down"  # R1: requires_services health check failed
 BLOCK_SERVICE_VRAM = "tq.block.service_vram"  # S1: service up but VRAM headroom insufficient
@@ -27,6 +28,7 @@ STOP_VRAM = "tq.stop.vram"  # GPU over hard VRAM limit; status=stopped
 DEP_CANCELLED = "tq.dep.cancelled"  # T-206: cancelled because a dependency failed (on_dependency_failure: cancel)
 STOP_SCAVENGER = "tq.stop.scavenger"  # T-204: preempted for higher-priority work; status=stopped (auto-restart)
 STOP_KILLED = "tq.stop.killed"  # operator hard stop (`tq stop --now` / UI Kill now): tree killed, no grace
+STOP_LIMIT = "tq.stop.limit"  # a lowered running-task limit stopped the run; status=stopped (auto-restart)
 STOP_DEPS = "tq.stop.deps"  # depends_on peer no longer completed while running; status=stopped
 
 RUN_ARTIFACTS_MISSING = "tq.run.artifacts_missing"
@@ -48,6 +50,7 @@ _DESCRIPTIONS: dict[str, str] = {
     BLOCK_EXCLUSIVE: "Blocked by exclusive task gating",
     BLOCK_EXCLUSIVE_PROJECT: "Blocked by per-project exclusive task gating",
     BLOCK_REQUIRES_PATHS: "required_paths missing on the execution host",
+    BLOCK_COMMAND_MISSING: "Command file missing (for example while it is rebuilt) — the task waits and starts when it appears",
     BLOCK_VRAM_EXCEEDS_SYSTEM: "Task requests more VRAM than the system's GPU total — YAML must be corrected",
     BLOCK_SERVICE: "A declared requires_services health check failed — service is down, unreachable, or a probe timed out",
     BLOCK_SERVICE_VRAM: "Service is up but GPU VRAM headroom is insufficient — resident model weights still loaded",
@@ -68,6 +71,7 @@ _DESCRIPTIONS: dict[str, str] = {
     STOP_KILLED: "Killed by operator (hard stop — no checkpoint grace)",
     DEP_CANCELLED: "Cancelled because a dependency failed (on_dependency_failure: cancel) — tq retry <root> --downstream revives it",
     STOP_SCAVENGER: "Scavenger task cooperatively suspended to free capacity for other work; resumes when idle",
+    STOP_LIMIT: "Stopped because a running-task limit was lowered; restarts automatically when there is room",
     STOP_DEPS: (
         "Stopped because a depends_on peer is no longer completed "
         "(upstream retried or otherwise invalidated while this task was running)"
@@ -116,6 +120,7 @@ _CODE_TO_CATEGORY: dict[str, str] = {
     STOP_VRAM: _CATEGORY_OOM,
     STOP_DEPS: _CATEGORY_CANCELLED,
     STOP_SCAVENGER: _CATEGORY_CANCELLED,
+    STOP_LIMIT: _CATEGORY_CANCELLED,
     STOP_KILLED: _CATEGORY_CANCELLED,
     DEP_CANCELLED: _CATEGORY_CANCELLED,
     INFRA_WORKER_LOST: _CATEGORY_INFRA,
@@ -135,6 +140,7 @@ _BLOCK_KIND_MAP: dict[str, str] = {
     BLOCK_EXCLUSIVE: "exclusive",
     BLOCK_EXCLUSIVE_PROJECT: "exclusive",
     BLOCK_REQUIRES_PATHS: "resources",
+    BLOCK_COMMAND_MISSING: "resources",
     BLOCK_VRAM_EXCEEDS_SYSTEM: "resources",
     BLOCK_SERVICE: "service",
     BLOCK_SERVICE_VRAM: "service",

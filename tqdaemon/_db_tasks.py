@@ -307,9 +307,11 @@ _UPSERT_TASK_COLUMNS = (
     "on_dependency_failure",
     "negative_exit_codes",
     "on_dependency_negative",
+    "expected_duration_sec",
+    "predicted_duration_sec",
 )
 # Not refreshed from YAML on conflict: identity, live status (CASE below), first-enqueue time.
-_UPSERT_KEEP = frozenset({"project", "task_id", "status", "enqueued_at"})
+_UPSERT_KEEP = frozenset({"project", "task_id", "status", "enqueued_at", "predicted_duration_sec"})
 _UPSERT_SET = ",\n            ".join(f"{c} = excluded.{c}" for c in _UPSERT_TASK_COLUMNS if c not in _UPSERT_KEEP)
 _UPSERT_TASK_SQL = f"""
         INSERT INTO tasks ({", ".join(_UPSERT_TASK_COLUMNS)})
@@ -322,7 +324,14 @@ _UPSERT_TASK_SQL = f"""
                     THEN 'disabled'
                 ELSE tasks.status
             END,
-            args_override      = CASE WHEN excluded.args != tasks.args THEN NULL ELSE tasks.args_override END
+            args_override      = CASE WHEN excluded.args != tasks.args THEN NULL ELSE tasks.args_override END,
+            -- The YAML hint stands in for history until a run completes (history then overwrites it).
+            predicted_duration_sec = CASE
+                WHEN tasks.predicted_duration_sec IS NULL
+                    OR tasks.predicted_duration_sec IS tasks.expected_duration_sec
+                    THEN excluded.expected_duration_sec
+                ELSE tasks.predicted_duration_sec
+            END
         WHERE tasks.status NOT IN ('running')
         """  # noqa: S608
 
@@ -394,6 +403,8 @@ def _upsert_task_params(task: QueueTask) -> tuple:
         task.on_dependency_failure or "block",
         json.dumps(list(getattr(task, "negative_exit_codes", ()) or ())),
         getattr(task, "on_dependency_negative", "run") or "run",
+        task.expected_duration_sec,
+        float(task.expected_duration_sec) if task.expected_duration_sec else None,
     )
 
 

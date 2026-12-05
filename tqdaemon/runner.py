@@ -41,6 +41,8 @@ from tqdaemon.log_issues import (
     note_progress,
     record_metric_samples,
 )
+from tqdaemon.platform_proc import spawn_with_guard, terminate_guarded
+from tqdaemon.reap import kill_process_tree
 from tqdaemon.resources import (
     parse_json_list,
     parse_json_obj,
@@ -50,6 +52,7 @@ from tqdaemon.resources import (
 
 _PCT_RE = re.compile(r"\((\d+(?:\.\d+)?)%\)")
 _TQ_METRIC_RE = re.compile(r"^TQ_METRIC\s+(\{.+\})\s*$")
+TQ_CHECKPOINT_LINE = "TQ_CHECKPOINT"  # printed by the clients after a checkpoint write
 # W4.6: cpu_count never changes — cache it once at import time.
 _CPU_COUNT: int = psutil.cpu_count(logical=True) or 1
 
@@ -174,6 +177,7 @@ class ActiveRun:
         self._pid_create_time: float | None = None
         self._stop_in_progress: bool = False
         self.last_metrics: dict = {}  # R8: last seen TQ_METRIC values
+        self.last_checkpoint_at: float | None = None  # wall time of the last TQ_CHECKPOINT line
         self.metric_series: dict[str, list] = {}  # numeric TQ_METRIC samples for the drawer sparkline
         self.suspend_requested_at: float | None = None
         self._psutil_procs: dict[int, psutil.Process] = {}
@@ -238,7 +242,13 @@ class ActiveRun:
         run._tail_from_end = True
         ct = run_row["pid_create_time"]
         run._pid_create_time = float(ct) if ct is not None else None
-        run.proc = AdoptedProc(int(run_row["pid"]), run._pid_create_time, run._exit_file)  # type: ignore[assignment]
+        run.proc = AdoptedProc(  # type: ignore[assignment]
+            int(run_row["pid"]),
+            run._pid_create_time,
+            run._exit_file,
+            run_id=run.run_id,
+        )
+        run._guard_handle = getattr(run.proc, "_guard", None)
         try:
             started = datetime.fromisoformat(str(run_row["started_at"]).replace("Z", "+00:00"))
             run.started_at = time.monotonic() - max(0.0, time.time() - started.timestamp())
@@ -453,13 +463,12 @@ class ActiveRun:
         writes straight to the log file and the parent tails it. Also inject
         sitecustomize so nested Python->go/cmake spawns stay hidden.
         """
-        from tqdaemon.platform_proc import spawn_with_guard
         from tqdaemon.win_console import (
             apply_hide_console_popen_kwargs,
             maybe_inject_python_hide_console,
         )
 
-        prio = self._task_cpu_priority()
+        prio = self._task_cpu_priority(env)
 
         popen_kwargs: dict = {
             "args": argv,
@@ -484,7 +493,11 @@ class ActiveRun:
             _argv = popen_kwargs.pop("args")
             try:
                 self.proc, self._guard_handle = spawn_with_guard(
-                    _argv, kill_on_close=not self.adoptable, cpu_priority=prio, **popen_kwargs
+                    _argv,
+                    kill_on_close=not self.adoptable,
+                    cpu_priority=prio,
+                    run_id=self.run_id,
+                    **popen_kwargs,
                 )
             finally:
                 try:
@@ -500,11 +513,14 @@ class ActiveRun:
             popen_kwargs["errors"] = "replace"
             popen_kwargs["bufsize"] = 1
             _argv = popen_kwargs.pop("args")
-            self.proc, self._guard_handle = spawn_with_guard(_argv, cpu_priority=prio, **popen_kwargs)
+            self.proc, self._guard_handle = spawn_with_guard(
+                _argv, cpu_priority=prio, run_id=self.run_id, **popen_kwargs
+            )
 
-    def _task_cpu_priority(self) -> str:
-        """OS priority for task processes: TQ_TASK_CPU_PRIORITY, else config (default below_normal)."""
-        env = os.environ.get("TQ_TASK_CPU_PRIORITY")
+    def _task_cpu_priority(self, task_env: dict[str, str] | None = None) -> str:
+        """OS priority for task processes: the task's ``cpu_priority`` (YAML), then
+        TQ_TASK_CPU_PRIORITY, then config (default below_normal)."""
+        env = (task_env or {}).get("TQ_TASK_CPU_PRIORITY") or os.environ.get("TQ_TASK_CPU_PRIORITY")
         if env:
             return env
         try:
@@ -563,9 +579,12 @@ class ActiveRun:
         # A step after spawn raised: do not leave the child running unsupervised.
         if self.proc is not None:
             try:
-                from tqdaemon.reap import kill_process_tree
-
-                kill_process_tree(self.proc.pid, graceful_sec=1.0)
+                guard = getattr(self, "_guard_handle", None)
+                if guard is not None:
+                    terminate_guarded(self.proc, guard, graceful_sec=1.0)
+                    self._guard_handle = None
+                else:
+                    kill_process_tree(self.proc.pid, graceful_sec=1.0)
             except Exception:  # noqa: BLE001 - orphan reap is best-effort
                 _log.debug("orphan reap after a failed start", exc_info=True)
         # F-157: one atomic finalize so we never leave run terminal / task running.
@@ -676,6 +695,9 @@ class ActiveRun:
         kind = classify_log_line(line)
         if kind:
             self.log_counts[kind] = self.log_counts.get(kind, 0) + 1
+        if line.startswith(TQ_CHECKPOINT_LINE):
+            self.last_checkpoint_at = time.time()
+            return
         m = _TQ_METRIC_RE.match(line)
         if m:
             try:
@@ -820,14 +842,9 @@ class ActiveRun:
             guard = getattr(self, "_guard_handle", None)
             graceful = min(5.0, float(self.graceful_stop_sec))
             if guard is not None:
-                from tqdaemon.platform_proc import close_guard, terminate_guarded
-
                 terminate_guarded(self.proc, guard, graceful_sec=graceful)
-                close_guard(guard)
                 self._guard_handle = None
             else:
-                from tqdaemon.reap import kill_process_tree
-
                 kill_process_tree(
                     self.proc.pid,
                     create_time=getattr(self, "_pid_create_time", None),
@@ -1012,8 +1029,10 @@ class ActiveRun:
         self.stop_reason = "killed"
         proc = self.proc
         if self._stop_in_progress and proc is not None and proc.poll() is None:
-            from tqdaemon.reap import kill_process_tree
-
+            guard = getattr(self, "_guard_handle", None)
+            if guard is not None:
+                terminate_guarded(proc, guard, graceful_sec=0.0)
+                self._guard_handle = None
             kill_process_tree(proc.pid, create_time=getattr(self, "_pid_create_time", None), graceful_sec=0.0)
             return
         self.stop(background=True)
@@ -1051,7 +1070,6 @@ class ActiveRun:
             self._unblock_reader_if_stuck()
             return
         self._stop_in_progress = True
-        from tqdaemon.reap import kill_process_tree
 
         # Host RAM/VRAM eviction must free RSS quickly; a long graceful wait
         # leaves the machine thrashing while the victim still holds memory.
@@ -1062,7 +1080,19 @@ class ActiveRun:
 
         def _reap() -> None:
             try:
-                kill_process_tree(pid, create_time=create_time, graceful_sec=grace)
+                # Prefer Job Object / process-group terminate so grandchildren survive a
+                # wrapper that already exited (psutil parent links are gone then).
+                guard = getattr(self, "_guard_handle", None)
+                self._guard_handle = None
+                if self.proc is not None and getattr(self.proc, "_guard", None) is not None:
+                    self.proc._guard = None  # type: ignore[attr-defined]
+                if guard is not None and self.proc is not None:
+                    terminate_guarded(self.proc, guard, graceful_sec=grace)
+                kill_process_tree(
+                    pid,
+                    create_time=create_time,
+                    graceful_sec=0.0 if guard is not None else grace,
+                )
                 try:
                     if self.proc is not None:
                         self.proc.wait(timeout=30)

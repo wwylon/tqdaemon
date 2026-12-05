@@ -557,6 +557,8 @@ def _emit_task_message(
             dedupe_key=f"{kind}:{task_id}:{run_id}",
             refs=[f"run:{run_id}"] if run_id else [],
         )
+        if run_id and not str(error_code or "").startswith("tq.alert."):  # alerts cite runs that did not just end
+            messages.emit_script_advice(home, project, task_id, run_id)
         if status in ("completed", "failed"):
             messages.emit_ram_hint_advice(home, project, task_id)
     except Exception:  # noqa: BLE001 - messaging must never break task finalisation

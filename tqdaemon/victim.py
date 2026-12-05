@@ -20,7 +20,10 @@ from __future__ import annotations
 
 import math
 import sqlite3
+import time
 from typing import Any
+
+from tqdaemon.rows import row_get
 
 # Relief dominates so a critical host still recovers: freeing memory is the
 # point of the exercise. Among candidates that relieve comparable pressure,
@@ -31,7 +34,10 @@ DEFAULT_WEIGHTS = {
     "restart": 1.0,  # cheap to kill if it can just be re-run
     "priority": 1.0,  # operator-declared importance
     "elapsed": 0.5,  # long uncheckpointed runs are expensive to redo
+    "finishing": 0.5,  # about to finish (expected duration nearly used up): let it finish
 }
+
+_FINISHING_REF_SEC = 600.0  # 10 min left counts as half "finishing"
 
 # Resume-eligible tasks are cheaper to kill than one-shot tasks but more
 # expensive than fully idempotent ones: resuming still costs checkpoint reload.
@@ -46,6 +52,11 @@ def _restartability(task_row: sqlite3.Row | None) -> float:
     try:
         if int(task_row["idempotent"] or 0):
             return _RESTART_IDEMPOTENT
+        semantics = row_get(task_row, "execution_semantics") or ""
+        if semantics == "idempotent":
+            return _RESTART_IDEMPOTENT
+        if semantics == "checkpointable":
+            return _RESTART_RESUMABLE
         # A task declaring resume_args knows how to pick up from a checkpoint.
         if task_row["resume_args"] and task_row["resume_args"] != "[]":
             return _RESTART_RESUMABLE
@@ -63,8 +74,13 @@ def score_victim(
     elapsed_sec: float | None,
     restartability: float,
     weights: dict[str, float] | None = None,
+    remaining_sec: float | None = None,
 ) -> float:
-    """Cost of killing one task. Lower means cheaper to kill."""
+    """Cost of killing one task. Lower means cheaper to kill.
+
+    ``elapsed_sec`` is the work a stop destroys: time since the last checkpoint when the task
+    reported one (TQ_CHECKPOINT), else time since start. ``remaining_sec`` (expected duration
+    minus elapsed, when known) makes a task about to finish more expensive to stop."""
     w = {**DEFAULT_WEIGHTS, **(weights or {})}
     # G4: log1p relief so a task freeing 10× more than needed still gets
     # meaningful credit over one that just barely covers the need.
@@ -78,6 +94,8 @@ def score_victim(
         w["progress"] * (float(progress_pct or 0.0) / 100.0)
         + w["priority"] * (float(priority or 0) / 100.0)
         + w["elapsed"] * min(1.0, float(elapsed_sec or 0.0) / 3600.0)
+        + w["finishing"]
+        * (0.0 if remaining_sec is None else 1.0 / (1.0 + max(0.0, remaining_sec) / _FINISHING_REF_SEC))
         - w["restart"] * restartability
         - w["relief"] * relief
     )
@@ -94,7 +112,8 @@ def pick_victim(
     """Choose which running task to stop.
 
     *candidates* is [((project, task_id), ActiveRun), ...]. *resource* selects
-    which measurement counts as relief ("ram" or "vram").
+    which measurement counts as relief ("ram" or "vram"; "none" when the stop frees a slot,
+    not memory).
 
     Returns (chosen_key, scored) where *scored* is every candidate with its
     score, ascending — the caller should log the runner-up, since without it an
@@ -110,7 +129,9 @@ def pick_victim(
         except sqlite3.Error:
             task_row = None
 
-        if resource == "vram":
+        if resource == "none":
+            freed = 0.0
+        elif resource == "vram":
             freed = float(getattr(run, "current_vram_gib", 0.0) or 0.0)
         else:
             freed = float(getattr(run, "current_ram_gib", 0.0) or 0.0)
@@ -119,6 +140,12 @@ def pick_victim(
             elapsed = float(run.elapsed_sec())
         except (TypeError, ValueError, AttributeError):
             elapsed = 0.0
+        lost = elapsed
+        ckpt = getattr(run, "last_checkpoint_at", None)
+        if isinstance(ckpt, (int, float)) and ckpt > 0:
+            lost = min(elapsed, max(0.0, time.time() - ckpt))
+        predicted = row_get(task_row, "predicted_duration_sec") if task_row is not None else None
+        remaining = float(predicted) - elapsed if isinstance(predicted, (int, float)) and predicted > 0 else None
 
         scored.append(
             (
@@ -128,9 +155,10 @@ def pick_victim(
                     needed_gib=needed_gib,
                     progress_pct=getattr(run, "progress_pct", None),
                     priority=(task_row["priority"] if task_row is not None else None),
-                    elapsed_sec=elapsed,
+                    elapsed_sec=lost,
                     restartability=_restartability(task_row),
                     weights=weights,
+                    remaining_sec=remaining,
                 ),
             )
         )

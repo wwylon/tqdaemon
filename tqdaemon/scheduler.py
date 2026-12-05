@@ -30,6 +30,7 @@ from tqdaemon._db_tasks import (
     failed_attempt_counts_bulk,
     get_task,
     set_task_block,
+    set_task_error,
 )
 from tqdaemon.backoff import backoff_left_bulk as _backoff_left_bulk
 from tqdaemon.db import (
@@ -51,6 +52,7 @@ from tqdaemon.resources import (
 )
 from tqdaemon.rows import has_col, row_resources
 from tqdaemon.runner import ActiveRun
+from tqdaemon.victim import pick_victim
 
 RunKey = tuple[str, str]
 
@@ -940,6 +942,13 @@ def _stop_excess(conn, home: Path, candidates: list, excess: int, describe, warn
             stopped += 1
             continue
         try:
+            # The reason makes the run land `stopped` (auto-restart), not `interrupted` like an operator stop.
+            if conn is not None:
+                conn.execute(
+                    "UPDATE runs SET stop_reason = 'over_limit' WHERE project = ? AND task_id = ? "
+                    "AND status = 'running' AND stop_reason IS NULL",
+                    (proj, tid),
+                )
             request_stop_with_control(conn, home, proj, tid)
             print(f"[queue] {_ts()} info: {describe(proj, tid, excess - stopped)}", file=sys.stderr)
             stopped += 1
@@ -967,7 +976,7 @@ def _enforce_excess_running(
     *,
     set_paths: dict[str, str | None] | None = None,
 ) -> None:
-    """Stop the most recently started local tasks above the global / per-project caps."""
+    """Stop the cheapest-to-stop local tasks above the global / per-project caps (newest on ties)."""
     from tqdaemon.project_limits import get_all_set_limits, get_effective_project_limits
 
     # Only local tasks are stopped here (remote workers manage themselves).
@@ -977,7 +986,16 @@ def _enforce_excess_running(
     _latest_memo: dict[tuple[str, str], int] = {}
 
     def _recent(rows: list[Any]) -> list[Any]:
-        return _most_recent_first(conn, rows, _latest_memo)
+        # Cheapest to stop first (victim.py: progress, priority, lost work, restartability);
+        # the newest run breaks ties, as before.
+        ordered = _most_recent_first(conn, rows, _latest_memo)
+        if conn is None:
+            return ordered
+        keyed = [((r["project"], r["task_id"]), active_runs[(r["project"], r["task_id"])]) for r in ordered]
+        _, scored = pick_victim(conn, keyed, resource="none")
+        cost = dict(scored)
+        rank = {id(r): i for i, r in enumerate(ordered)}
+        return sorted(ordered, key=lambda r: (cost.get((r["project"], r["task_id"]), 0.0), rank[id(r)]))
 
     if max_tasks > 0 and n_running > max_tasks:
         _stop_excess(
@@ -1031,7 +1049,8 @@ def _enforce_excess_running(
 
 def _start_local_run(conn, home: Path, project, row, key, use_resume: bool, graceful_stop: float):
     """Start one admitted task locally. Returns the ActiveRun, or None when the claim was lost
-    ("already claimed") or preflight failed (task marked failed with its block code)."""
+    ("already claimed"), the command or a required path is missing (task stays queued with a block
+    code), or another preflight error failed the task."""
     # F-128 admit scans omit env/args_override/metadata. ActiveRun.start needs the
     # full row (args_override for `tq retry --set`, env for child env) — re-fetch.
     full = get_task(conn, row["project"], row["task_id"])
@@ -1052,7 +1071,25 @@ def _start_local_run(conn, home: Path, project, row, key, use_resume: bool, grac
     if "already claimed" in err or err.startswith("claim failed"):
         print(f"[queue] {_ts()} skip {task_key(*key)}: {err}", flush=True)
         return None
-    code = tqerr.BLOCK_REQUIRES_PATHS if "missing required path" in err else tqerr.RUN_PREFLIGHT
+    # A missing command or required path is usually temporary (a rebuild, an upstream task still
+    # writing): keep the task queued with a block code and re-check on later ticks (a stat, no spawn).
+    wait_code = (
+        tqerr.BLOCK_REQUIRES_PATHS
+        if "missing required path" in err
+        else tqerr.BLOCK_COMMAND_MISSING
+        if err.startswith("command not found")
+        else None
+    )
+    if wait_code is not None:
+        cur = conn.execute(
+            "SELECT status, last_error_code FROM tasks WHERE project = ? AND task_id = ?",
+            (row["project"], row["task_id"]),
+        ).fetchone()
+        if cur is not None and cur[0] in ("queued", "stopped") and cur[1] != wait_code:
+            set_task_error(conn, row["project"], row["task_id"], wait_code, block_reason=err)
+            print(f"[queue] {_ts()} .. {task_key(*key)} waits: {err} [{wait_code}]", flush=True)
+        return None
+    code = tqerr.RUN_PREFLIGHT
     # F-324: guarded - only a task that is still waiting may be failed here. Between the admit scan and this
     # point a remote worker may have claimed it, or the operator may have disabled it; the old unconditional
     # write overwrote that. (A failure after the claim was already finalized by the runner.)
@@ -1350,9 +1387,10 @@ def _seed_budget_from_running(
         # keeps admitting against memory that is about to disappear (F3).
         #
         # INVARIANT (do not break): budget.ram_reserved is seeded from
-        # whole-host ram_used_gib(), which ALREADY includes this task's
-        # current usage. Adding (est - current) tops it up to est exactly
-        # once. Reserving est here instead would double-count.
+        # ram_used_gib() (min of physical-used and process working-set sum
+        # when the walk finishes), which ALREADY includes this task's
+        # current working set. Adding (est - current) tops it up to est
+        # exactly once. Reserving est here instead would double-count.
         run = active_runs[key]
         est = estimate_task_resources(
             conn,

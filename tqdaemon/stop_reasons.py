@@ -9,7 +9,11 @@ from __future__ import annotations
 FORCED_STOP_REASONS = frozenset({"wall_clock_cap", "ram_hard", "vram_hard", "frozen", "frozen_restart", "evicted"})
 
 # Every stop tq itself initiated — finalize records ``stopped_by = "tq"``.
-TQ_STOP_REASONS = FORCED_STOP_REASONS | {"deps_invalidated", "scavenger_preempt"}
+# ``over_limit``: a lowered running-task cap (global, project or set) stopped the run; it restarts when there is room.
+TQ_STOP_REASONS = FORCED_STOP_REASONS | {"deps_invalidated", "scavenger_preempt", "over_limit"}
+
+# Stops that only make room: the run lands ``stopped`` (auto-restart) whatever it exited with.
+LIMIT_STOP_REASONS = frozenset({"over_limit", "evicted"})
 
 # Host memory pressure victims (land ``stopped``, auto-restart).
 PRESSURE_STOP_REASONS = frozenset({"ram_hard", "vram_hard"})

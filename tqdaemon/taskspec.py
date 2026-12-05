@@ -31,6 +31,7 @@ _KNOWN_YAML_KEYS = frozenset(
         "depends_on_any",
         "dispatch",
         "wall_clock_cap_sec",
+        "cpu_priority",
         "ledger_subdir",
         "bundle",
         "bundle_hash",
@@ -55,6 +56,7 @@ _KNOWN_YAML_KEYS = frozenset(
         "requires_services",
         "overridable_args",
         "hung_task_k",
+        "expected_duration_sec",
         "schedule",
         "rearm_on",
         "teardown",
@@ -344,6 +346,22 @@ def _parse_notify(raw: dict, path: Path) -> tuple[dict, ...] | None:
     return tuple(out)
 
 
+def _parse_expected_duration(raw: dict, path: Path) -> int | None:
+    val = raw.get("expected_duration_sec")
+    if val is None:
+        return None
+    try:
+        sec = int(val)
+    except (TypeError, ValueError):
+        raise ValueError(f"{path.name}: expected_duration_sec must be a whole number of seconds, got {val!r}") from None
+    if sec <= 0:
+        raise ValueError(f"{path.name}: expected_duration_sec must be > 0, got {sec}")
+    return sec
+
+
+_CPU_PRIORITIES = frozenset({"normal", "below_normal", "idle"})
+
+
 def _parse_class_and_trust(raw: dict, path: Path, execution_semantics: str) -> tuple[str, str]:
     """(task_class, min_trust) with the scavenger/at_most_once conflict check."""
     # T-204: scheduling class
@@ -459,6 +477,11 @@ def _parse_raw_task_dict(
     # Windows: skip PYTHONPATH sitecustomize (nested CREATE_NO_WINDOW) when false.
     if "site_hooks" in raw and not bool(raw.get("site_hooks")):
         env["TQ_SITE_HOOKS"] = "0"
+    raw_prio = raw.get("cpu_priority")
+    if raw_prio is not None:
+        if str(raw_prio) not in _CPU_PRIORITIES:
+            raise ValueError(f"{path.name}: cpu_priority must be one of {sorted(_CPU_PRIORITIES)}, got {raw_prio!r}")
+        env["TQ_TASK_CPU_PRIORITY"] = str(raw_prio)
 
     execution_semantics, idempotent_flag = _parse_semantics(raw, path)
 
@@ -516,6 +539,7 @@ def _parse_raw_task_dict(
         requires_services=tuple(_expand_service(s) for s in (raw.get("requires_services") or [])),
         overridable_args=tuple(str(a) for a in (raw.get("overridable_args") or [])),
         hung_task_k=int(raw["hung_task_k"]) if raw.get("hung_task_k") is not None else None,
+        expected_duration_sec=_parse_expected_duration(raw, path),
         schedule=dict(raw["schedule"]) if isinstance(raw.get("schedule"), dict) else None,
         rearm_on=str(raw.get("rearm_on") or ""),
         teardown=dict(raw["teardown"]) if isinstance(raw.get("teardown"), dict) else None,

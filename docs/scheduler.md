@@ -23,7 +23,10 @@ Actual order in `daemon_tick` (doc aligned to code, Round 11):
 4. **Hung / stops / reap** — hung-remote checks, stop requests and wall-clock caps, detect finished local subprocesses, finalize DB state.
 5. **Heartbeat** (every `heartbeat_sec`) — VRAM probe + peak updates when due.
 6. **Hard-RAM / VRAM relief** — if host RAM or device VRAM is above hard limits, stop tasks until the projection falls under the soft limit (§4).
-7. **Evict** — drop runs that no longer fit a lowered limit or an exceeded `max_concurrent_tasks`.
+7. **Evict** — drop runs that no longer fit a lowered limit or an exceeded `max_concurrent_tasks`. The runs
+   cheapest to stop above a lowered global / project / set limit get a cooperative suspend (same cost as the
+   RAM stop: progress, priority, work lost since the last checkpoint, restartability, time left; newest run on ties); they end `stopped` /
+   `tq.stop.limit` (not `interrupted`) and restart, with `resume_args`, when there is room again.
 8. **Cancel deps / scavenger / Admit** — cancel dead/negative dependents, preempt scavengers, then start queued tasks that fit (§3). Dependency peers must all be `completed` (`filter_deps`); resume from checkpoint uses the same gate.
 
 Admission is skipped entirely while a recovery cooldown is active (§4).
@@ -130,11 +133,34 @@ after those filters pass. Remote leftover RAM comes from running-on-this-worker
 reservations plus heartbeat `load` (R-008). Claim path also uses
 `estimate_task_resources` (same sources as local).
 
-**GPU first (`gpu_first`, default on).** Among tasks of equal effective priority, tasks that
-declare `gpu_vram_gib > 0` sort before CPU-only tasks — but only while no GPU task is running, so an
-idle GPU is taken first without fragmenting VRAM or holding CPU work back when the GPU is already busy.
-Priority still wins. The host CPU gate (`cpu_limit_pct`) and pressure cooldowns can still delay every
+**GPU first (`gpu_first`, default on).** While no GPU task is running, tasks that declare
+`gpu_vram_gib > 0` sort before CPU-only tasks **whatever their priority**; priority and aging still
+order each of the two groups. Once a GPU task runs, plain priority order returns. Concurrency limits
+still apply, scavenger tasks still go last, and a CPU dependency of a GPU task gets no precedence.
+A GPU task waiting on a dependency or in a paused project does not hold CPU tasks back. A runnable GPU
+task that does not fit yet (for example VRAM taken by a GPU lease or another process) is the top task:
+the RAM/VRAM reservation can hold capacity for it, and if it is `exclusive`, admission drains for it,
+even when CPU tasks have higher priority. The host CPU gate (`cpu_limit_pct`) and pressure cooldowns can still delay every
 admission, GPU tasks included. `tq config set gpu_first=0` turns it off.
+
+**Automatic ordering.** Within each GPU-first group the queue is ordered by an effective priority: the task's
+own `priority`, plus an age bonus (+1 per 5 minutes waiting, at most +20), plus automatic adjustments that
+projects cannot make because they do not see each other's queues (`sched_score.py`). Each is bounded by its
+weight in priority points; set a weight to 0 to turn the factor off (all 0 gives plain priority order):
+
+| Key (default) | Adjustment |
+|---|---|
+| `sched_w_nearly_done` (10) | A task resumed after a stop gets `w x` the progress fraction of its last run, so nearly finished work completes first. |
+| `sched_w_short` (10) | `w / (1 + T / sched_short_ref_sec)` for the estimated time to finish `T`: the remaining time of a resumed run (progress rate, else history), or the median of past completed runs. No estimate counts as `T = sched_short_ref_sec` (1800 s), half the bonus. |
+| `sched_w_spread` (5) | `-w` per running task of the same project (at most 2), so one project does not take every slot. |
+| `sched_w_cpu_share` (5) | `-w x` the project's share of recent CPU seconds across all projects (decayed with `fairshare_halflife_days`). |
+
+A close priority gap is reordered; a gap larger than the sum of the weights is not. `tq why` and `tq plan`
+show the breakdown (`queue order: priority 50 +short 6 -spread 5`). The candidate window is still picked by
+plain priority (§ candidate window), so the adjustments reorder tasks inside it. GPU fair share
+(`fairshare_weight`) is applied after all of this, as a tie-break.
+Because the adjustments are fractional, tasks with the same priority no longer start strictly in submission
+order; tasks that must run in sequence need `depends_on`.
 
 **GPU leases (`tq lease`, `tq gpu run`).** Interactive GPU work (a pytest GPU tier, a demo) can ask the scheduler for VRAM instead of racing it: `tq gpu run --vram 3 -- python demo.py` waits until the VRAM is free, runs the command and releases the lease. Active leases are held like a running task's declared `gpu_vram_gib` (`max(live host VRAM, declared tasks + leases)`, never the sum), waiting leases are granted in priority then FIFO order before queued tasks, and a lease ends on release, TTL (default 900 s) or when its holder process dies. They appear in `tq capacity`.
 
@@ -199,7 +225,7 @@ flowchart LR
   total -->|no| pack
 ```
 
-For each queued candidate, in priority order:
+For each queued candidate, in queue order (GPU first, then effective priority as above):
 
 - **Estimate** resources as above.
 - **Unknown cap** — if `max_concurrent_unknown` (default 1) tasks with unknown
@@ -246,7 +272,7 @@ A limit on a project set (`tq set limits bots max_tasks=4`, Config → project s
 whole subtree**: at most 4 running tasks across every project under `bots/`, and likewise for
 `max_cpu_cores`, `max_ram_gib`, `max_gpu_vram_gib` and `max_gpu_hours_day`. Every ancestor is checked, so a
 child set can be tighter than its parent. The root ("all") is the global config. Lowering a set total
-below what runs stops the newest local runs of that set. Only `min_tasks` is inherited per project.
+below what runs stops the cheapest-to-stop local runs of that set. Only `min_tasks` is inherited per project.
 Blocked tasks show `set <path> <field>=<cap> reached`.
 
 ### One limits tree
@@ -443,18 +469,26 @@ When a clock-jump flap triggers, the task gets `tq.infra.clock_jump_flap` — us
 
 ### Why everything is blocked even though no tq task is running
 
-`ram_live` is seeded from `psutil.virtual_memory().used` — **whole-host used RAM**,
-not just tq-owned processes. A process started outside tq (e.g. a manual training
-run, a Jupyter kernel, another project's training job) counts against the budget
-exactly as if tq had started it. This is by design: the host has one RAM pool.
+`ram_live` is seeded from `ram_used_gib()`: **min(physical used, sum of process
+working sets)** when a process walk finishes in time. Physical used is
+`psutil.virtual_memory().used` (installed RAM minus available). Available already
+includes the standby list, so idle standby pages do **not** inflate the gate.
+A process started outside tq (manual training, Jupyter, another project's job)
+still counts via its working set — the host has one RAM pool. A large *private
+commit* with a small working set (common with CUDA address-space reservation)
+does **not** count as used; `tq status` / the stop `block_reason` names the top
+holders (working set + private) when a hard RAM stop does fire. Commit charge
+is diagnostic only — it is not an admission block.
 
 **Diagnosis — which process is using the memory?**
 
 ```powershell
-# Windows: list processes >500 MB sorted by RSS
+# Windows: list processes >500 MB sorted by working set; also check PrivateMemorySize64
 Get-Process | Where-Object WorkingSet64 -gt 500MB |
   Sort-Object WorkingSet64 -Descending |
-  Select-Object Name, Id, @{N='RSS_GB';E={[math]::Round($_.WorkingSet64/1GB,2)}}
+  Select-Object Name, Id,
+    @{N='WS_GB';E={[math]::Round($_.WorkingSet64/1GB,2)}},
+    @{N='Priv_GB';E={[math]::Round($_.PrivateMemorySize64/1GB,2)}}
 
 # Then inspect a suspicious PID:
 (Get-WmiObject Win32_Process -Filter "ProcessId=<PID>").CommandLine
@@ -466,23 +500,23 @@ ps -eo pid,rss,comm --sort=-rss | head -20
 cat /proc/<PID>/cmdline | tr '\0' ' '
 ```
 
+Or run `tq doctor` (prints top consumers with working set and private bytes).
+
 Once you identify the process:
 - If it is a **stray tq task** (started by tq but not tracked): find it with `tq list`
   and kill via `tq stop project/task_id`.
 - If it is a **manual process** or one started outside tq: kill it directly
   (`Stop-Process -Id <PID>` / `kill <PID>`). tq unblocks on the next scheduler wake (fast path when a tq task exits; otherwise within one `scheduler_interval_sec` tick).
-- If it is an **mmap page-cache artifact** (process dead, standby pages remain):
-  run a project `scripts/flush_page_cache.py` (or equivalent) or wait — Windows reclaims standby
-  under pressure within a few minutes.
 
 ### Preventing stray processes from blocking the queue
 
 1. **Always run long training jobs via tq.** Never start a `>2 min` job manually;
    write a queue YAML instead. If you do start one manually, note the PID so you can
    kill it when the queue needs to run.
-2. **Use `teardown` hooks** to flush OS page cache after mmap-heavy training.
-   Example: `teardown: {command: cmd, args: [/c, scripts\py, python, scripts/flush_page_cache.py], best_effort: true}`.
-   Teardown runs in a background thread after finalize — it does not block the next task from starting, but standby pages may still count against `ram_live` until the flush completes or the OS reclaims them.
+2. **Use `teardown` hooks** when a job leaves large dirty/modified pages that keep
+   working sets high after exit. Example:
+   `teardown: {command: cmd, args: [/c, scripts\py, python, scripts/flush_page_cache.py], best_effort: true}`.
+   Teardown runs in a background thread after finalize — it does not block the next task from starting.
 3. **Declare `resources.ram_gib` accurately.** Under-declaration hides the true
    cost; the task's measured peak is persisted and used for the next run's estimate.
 4. **Declare `resources.gpu_vram_gib` and `exclusive: true`** for GPU tasks so the
@@ -491,9 +525,9 @@ Once you identify the process:
 ### Windows page-cache after mmap training
 
 Large `np.memmap` reads (e.g. 22 GB training cache) fill the Windows standby list.
-After the process exits, standby pages remain in memory — `psutil.virtual_memory().used`
-still counts them. They are reclaimed automatically as other tasks need RAM, but this
-can take several minutes and will block tq admission in the meantime.
+`psutil.virtual_memory().available` already treats standby as reclaimable, so those
+pages alone do not raise `ram_used_gib()`. Modified (dirty) pages that stay in a
+process working set still count until the process exits or the OS writes them out.
 
 ### GPU underutilization — pipeline bottleneck
 
@@ -575,7 +609,7 @@ Costs and limits: one small Python wrapper process per run (counted in the task'
 | Goal | Command | What happens |
 |---|---|---|
 | Restart now, keep adoptable runs | `tq restart` | Asks the stopping daemon to leave runs started with `adopt_on_restart=1` alive; the new daemon adopts them. Refuses for runs that cannot be adopted (use `--force` to stop those). |
-| Slow restart: let running tasks finish, start nothing new | `tq drain on`, wait until `tq drain status` says 0 running, `tq restart`, then `tq drain off` (it is a config key, `admission_drain`, so it survives the restart until you turn it off) | No local admission and no remote worker claim while draining; queued tasks show `admission drained`; Force / Start now from the UI still go through. |
+| Slow restart: let running tasks finish, start nothing new | `tq drain on`, wait until `tq drain status` says 0 running, `tq restart` (a daemon start turns drain off; config key `admission_drain`) | No local admission and no remote worker claim while draining; queued tasks show `admission drained`; Force / Start now from the UI still go through. |
 | Stop the daemon but keep runs | `tq stop-daemon --keep-runs` | Same hand-over as restart, without starting a new daemon. Plain `tq stop-daemon` stops and re-queues every running task, so it refuses while any run. |
 
 While the daemon is shutting down (signal received, runs being handed over or stopped) `GET /api/status` carries `lifecycle: {shutting_down, shutdown_since, keep_runs, draining}` and the web UI shows an amber banner: "shutting down — N task(s) keep running and are adopted by the next daemon" or "… are being stopped and re-queued"; in drain mode a "Drain mode" banner. The banner appears on the next poll after the signal; if the UI cannot reach the daemon at all it shows the red offline banner instead.

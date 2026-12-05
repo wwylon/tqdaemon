@@ -193,3 +193,22 @@ def test_ui_eta_text_and_task_detail_api(tmp_path: Path) -> None:
     code, body = http_request(H, "GET", "/api/tasks/p/t")
     assert code == 200 and body["task"]["eta"]["at_stop"] is True and body["task"]["eta"]["remaining_sec"] == 3000
     db.close()
+
+
+def test_stopped_eta_counts_earlier_interrupted_runs_in_detail_and_queue(tmp_path: Path) -> None:
+    H, db, _ = make_handler_env(tmp_path)
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.dump({"task_id": "t", "command": sys.executable, "args": ["-c", "pass"]}), encoding="utf-8")
+    upsert_task(db, parse_task_yaml(path, Project(name="p", root=tmp_path, queue_dir=tmp_path)))
+    db.execute("UPDATE tasks SET status = 'interrupted' WHERE task_id = 't'")
+    db.commit()
+    _add_run(db, status="interrupted", pct=40, rate=None, started=NOW - timedelta(hours=3), wall=900)
+    _add_run(db, status="interrupted", pct=50, rate=None, started=NOW - timedelta(hours=1), wall=100)
+    detail = task_eta(db, "p", "t")
+    assert detail is not None and detail["remaining_sec"] == 1000
+    for url in ("/api/queue", "/api/queue?slim=1"):
+        code, body = http_request(H, "GET", url)
+        assert code == 200 and body["tasks"][0]["eta"] == detail, url
+    code, body = http_request(H, "GET", "/api/status")
+    assert code == 200
+    db.close()

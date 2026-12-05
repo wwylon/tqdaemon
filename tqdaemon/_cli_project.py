@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from tqdaemon._cli_helpers import EXIT_UNREACHABLE, _daemon_running, _db, offline_sqlite_write_blocked
-from tqdaemon.config import cfg_bool
+from tqdaemon.config import cfg_bool, load_projects
 from tqdaemon.waiting import print_wait_hint
 
 
@@ -1120,13 +1120,16 @@ def cmd_resync(
     return 0 if ok == len(worker_ids) else 1
 
 
-def _poll_archive_job(home: Path, job_id: str, *, interval: float = 2.0, timeout: float = 3600.0) -> dict:
+def _poll_archive_job(
+    home: Path, job_id: str, *, interval: float = 2.0, timeout: float = 3600.0, quiet: bool = False
+) -> dict:
     """Poll ``GET /api/jobs/<id>`` until the archive job finishes; returns an archive-shaped response."""
     import time as _time
 
     from tqdaemon.master_client import via_master
 
-    print(f"Archive running as job {job_id} ...", flush=True)
+    if not quiet:
+        print(f"Archive running as job {job_id} ...", flush=True)
     deadline = _time.monotonic() + timeout
     while _time.monotonic() < deadline:
         job = via_master(home, "GET", f"/api/jobs/{job_id}", timeout=30.0)
@@ -1152,6 +1155,42 @@ def cmd_archive(
     task_glob: str | None = None,
 ) -> int:
     """Archive old finished tasks (JSONL export + YAML moved aside + DB rows dropped)."""
+    resp = archive_request(
+        home,
+        projects=projects,
+        older_than_days=older_than_days,
+        statuses=statuses,
+        dry_run=dry_run,
+        max_completed_runs=max_completed_runs,
+        task_glob=task_glob,
+    )
+    if not resp.get("ok"):
+        print(f"archive failed: {resp.get('error', resp)}")
+        return EXIT_UNREACHABLE if resp.get("unreachable") else 1
+    verb = "Would archive" if resp.get("dry_run") else "Archived"
+    for t in resp.get("tasks", [])[:50]:
+        print(f"  {t['project']}/{t['task_id']}")
+    extra = len(resp.get("tasks", [])) - 50
+    if extra > 0:
+        print(f"  ... and {extra} more")
+    print(f"{verb} {resp.get('archived', 0)} task(s).")
+    if resp.get("kept_as_dependency"):
+        print(f"Kept {resp['kept_as_dependency']} task(s) that unfinished tasks depend on.")
+    return 0
+
+
+def archive_request(
+    home: Path,
+    *,
+    projects: list[str] | None = None,
+    older_than_days: float = 30.0,
+    statuses: list[str] | None = None,
+    dry_run: bool = False,
+    max_completed_runs: int | None = None,
+    task_glob: str | None = None,
+    quiet: bool = False,
+) -> dict:
+    """Archive through the daemon (or directly when it is down); shared by `tq archive` and MCP. Never raises."""
     from tqdaemon.master_client import via_master
 
     body: dict = {"older_than_days": older_than_days, "dry_run": dry_run}
@@ -1167,20 +1206,21 @@ def cmd_archive(
         body["async"] = True  # C7: master runs it as a polled job; an older daemon answers inline
     resp = via_master(home, "POST", "/api/cli/archive", body=body, timeout=900.0)
     if resp is not None and resp.get("job"):
-        resp = _poll_archive_job(home, str(resp["job"]))
+        resp = _poll_archive_job(home, str(resp["job"]), quiet=quiet)
     if resp is None:
         if _daemon_running(home) is not None:
-            print("[ERROR] daemon is running but did not answer; refusing a direct SQLite write.", file=sys.stderr)
-            return EXIT_UNREACHABLE
+            return {
+                "ok": False,
+                "unreachable": True,
+                "error": "daemon is running but did not answer; refusing a direct SQLite write",
+            }
         from tqdaemon.archive import archive_tasks
-        from tqdaemon.config import load_projects
         from tqdaemon.db import open_db
 
         registered = load_projects(home)
         unknown = [n for n in (projects or []) if n not in registered]
         if unknown:
-            print(f"Unknown project(s): {', '.join(unknown)}", file=sys.stderr)
-            return 1
+            return {"ok": False, "error": f"Unknown project(s): {', '.join(unknown)}"}
         db = open_db(_db(home))
         try:
             resp = {
@@ -1199,19 +1239,7 @@ def cmd_archive(
             }
         finally:
             db.close()
-    if not resp.get("ok"):
-        print(f"archive failed: {resp.get('error', resp)}")
-        return 1
-    verb = "Would archive" if resp.get("dry_run") else "Archived"
-    for t in resp.get("tasks", [])[:50]:
-        print(f"  {t['project']}/{t['task_id']}")
-    extra = len(resp.get("tasks", [])) - 50
-    if extra > 0:
-        print(f"  ... and {extra} more")
-    print(f"{verb} {resp.get('archived', 0)} task(s).")
-    if resp.get("kept_as_dependency"):
-        print(f"Kept {resp['kept_as_dependency']} task(s) that unfinished tasks depend on.")
-    return 0
+    return resp
 
 
 def _limit_tree(home: Path) -> dict:

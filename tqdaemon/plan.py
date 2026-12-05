@@ -14,6 +14,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from tqdaemon.sched_score import format_breakdown, order_queued
+
 
 def _gpu_budgets(conn: sqlite3.Connection, limits: dict[str, dict[str, float]]) -> dict[str, dict]:
     """Per-project daily GPU-hour budget: ``{project: {limit_hours, used_hours, remaining_hours}}``.
@@ -51,7 +53,7 @@ def build_plan(
         get_running_tasks,
         unmet_dependency_label,
     )
-    from tqdaemon.resources import ResourceBudget, detect_system, sort_queued_fairshare
+    from tqdaemon.resources import ResourceBudget, detect_system
     from tqdaemon.scheduler import (
         build_task_status_map,
         declared_resources,
@@ -68,15 +70,11 @@ def build_plan(
         budget.reserve(cpu, gpu, ram)
     occ = occupancy_from_running_rows(running)
     headroom_now = budget.headroom()  # after running tasks, before any queued start
-    usage = {
-        r["project"]: float(r["gpu_seconds"])
-        for r in conn.execute("SELECT project, gpu_seconds FROM project_usage").fetchall()
-    }
-    queued = sort_queued_fairshare(
-        get_queued_tasks(conn, limit=max(limit * 4, 64), status_map=status_map, skip_projects=paused),
-        dict(occ["gpu_running_by_proj"]),
-        usage,
-        float(cfg.get("fairshare_weight", 1e-6)),
+    queued, _usage, scores = order_queued(
+        conn,
+        get_queued_tasks(conn, limit=max(limit * 4, 256), status_map=status_map, skip_projects=paused),
+        occ,
+        cfg,
     )
     limits = get_all_project_limits(conn)
     gpu_budget = _gpu_budgets(conn, limits)
@@ -85,6 +83,9 @@ def build_plan(
     for row in queued[: max(1, int(limit))]:
         proj, tid = row["project"], row["task_id"]
         entry: dict[str, Any] = {"project": proj, "task_id": tid, "priority": row["priority"]}
+        if (proj, tid) in scores:
+            entry["score"] = scores[(proj, tid)]
+            entry["score_text"] = format_breakdown(row["priority"], scores[(proj, tid)])
         dep = unmet_dependency_label(conn, proj, tid, status_map=status_map, row=row)
         cap = int(float((limits.get(proj) or {}).get("max_tasks", 0) or 0))
         running_n = sum(1 for r in running if r["project"] == proj) + started_by_proj.get(proj, 0)

@@ -59,8 +59,26 @@ if sys.platform == "win32":
             ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
-    def _create_job_object(kill_on_close: bool = True) -> wintypes.HANDLE:
-        handle = _kernel32.CreateJobObjectW(None, None)
+    _CREATE_SUSPENDED = 0x00000004
+    _TH32CS_SNAPTHREAD = 0x00000004
+    _THREAD_SUSPEND_RESUME = 0x0002
+    _JOB_OBJECT_TERMINATE = 0x0008
+    _JOB_OBJECT_QUERY = 0x0004
+    _JOB_OBJECT_ASSIGN_PROCESS = 0x0001
+
+    class THREADENTRY32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD),
+            ("tpBasePri", ctypes.c_long),
+            ("tpDeltaPri", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    def _create_job_object(kill_on_close: bool = True, name: str | None = None) -> wintypes.HANDLE:
+        handle = _kernel32.CreateJobObjectW(None, name)
         if not handle:
             raise OSError(f"CreateJobObjectW failed: {ctypes.get_last_error()}")
         if not kill_on_close:
@@ -79,19 +97,75 @@ if sys.platform == "win32":
             raise OSError(f"SetInformationJobObject failed: {ctypes.get_last_error()}")
         return handle
 
-    def _assign_to_job(job_handle: wintypes.HANDLE, proc: subprocess.Popen) -> None:
+    def _assign_to_job(job_handle: wintypes.HANDLE, proc: subprocess.Popen) -> bool:
         proc_handle = _kernel32.OpenProcess(0x1F0FFF, False, proc.pid)
         if not proc_handle:
-            return
+            return False
         try:
-            _kernel32.AssignProcessToJobObject(job_handle, proc_handle)
+            return bool(_kernel32.AssignProcessToJobObject(job_handle, proc_handle))
         finally:
             _kernel32.CloseHandle(proc_handle)
+
+    def _resume_process(pid: int) -> None:
+        """Resume every thread of a CREATE_SUSPENDED child after job assignment."""
+        snap = _kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
+        if snap in (0, -1, 0xFFFFFFFF):
+            return
+        try:
+            entry = THREADENTRY32()
+            entry.dwSize = ctypes.sizeof(THREADENTRY32)
+            if not _kernel32.Thread32First(snap, ctypes.byref(entry)):
+                return
+            while True:
+                if entry.th32OwnerProcessID == pid:
+                    th = _kernel32.OpenThread(_THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
+                    if th:
+                        try:
+                            _kernel32.ResumeThread(th)
+                        finally:
+                            _kernel32.CloseHandle(th)
+                if not _kernel32.Thread32Next(snap, ctypes.byref(entry)):
+                    break
+        finally:
+            _kernel32.CloseHandle(snap)
 
 
 _log = logging.getLogger(__name__)
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CTRL_BREAK_EVENT = 1
+
+
+def job_name_for_run(run_id: int | None) -> str | None:
+    """Stable Windows Job Object name so a restarted daemon can reopen the job."""
+    if run_id is None:
+        return None
+    return f"Local\\tqdaemon-run-{int(run_id)}"
+
+
+def open_run_job(run_id: int | None) -> Any:
+    """Re-open a named Job Object left by a previous daemon (Windows adoptable runs)."""
+    if sys.platform != "win32":
+        return None
+    name = job_name_for_run(run_id)
+    if not name:
+        return None
+    rights = _JOB_OBJECT_TERMINATE | _JOB_OBJECT_QUERY | _JOB_OBJECT_ASSIGN_PROCESS
+    handle = _kernel32.OpenJobObjectW(rights, False, name)
+    return handle or None
+
+
+def terminate_job(guard: Any) -> None:
+    """Terminate + close a Windows Job Object handle (no-op on POSIX / None)."""
+    if guard is None or sys.platform != "win32":
+        return
+    try:
+        _kernel32.TerminateJobObject(guard, 1)
+    except (AttributeError, OSError):
+        pass
+    try:
+        _kernel32.CloseHandle(guard)
+    except (AttributeError, OSError):
+        pass
 
 
 # Windows priority classes (inherited by every descendant the child starts).
@@ -128,25 +202,48 @@ def lower_priority_after_spawn(pid: int, level: str | None) -> None:
 
 
 def spawn_with_guard(
-    args: list[str], *, kill_on_close: bool = True, cpu_priority: str | None = None, **popen_kwargs: Any
+    args: list[str],
+    *,
+    kill_on_close: bool = True,
+    cpu_priority: str | None = None,
+    run_id: int | None = None,
+    **popen_kwargs: Any,
 ) -> tuple[subprocess.Popen, Any]:
     """Spawn a subprocess with OS-level containment.
 
     Returns (proc, guard_handle). Pass guard_handle to terminate_guarded().
     On Windows: guard_handle is a Job Object HANDLE (int); with ``kill_on_close`` (default) the
     tree dies when the daemon exits, without it the job only groups the tree for terminate_guarded.
+    Adoptable runs use a named job (``run_id``) so a restarted daemon can reopen it.
     On Linux/macOS: guard_handle is the process group id (int).
     """
     apply_task_priority(popen_kwargs, cpu_priority)
     if sys.platform == "win32":
-        job = _create_job_object(kill_on_close)
+        name = job_name_for_run(run_id)
+        job = _create_job_object(kill_on_close, name=name)
+        # Suspend until assigned so a fast grandchild cannot escape the job (boss 2026-12-01).
+        flags = int(popen_kwargs.get("creationflags", 0) or 0) | _CREATE_SUSPENDED
+        popen_kwargs["creationflags"] = flags
         proc = subprocess.Popen(args, **popen_kwargs)  # noqa: S603
         # Console ctrl events can only be aimed at a process *group*; remember whether the child leads one.
-        proc._tq_own_group = bool(int(popen_kwargs.get("creationflags", 0) or 0) & _CREATE_NEW_PROCESS_GROUP)  # type: ignore[attr-defined]
+        proc._tq_own_group = bool(flags & _CREATE_NEW_PROCESS_GROUP)  # type: ignore[attr-defined]
+        assigned = False
         try:
-            _assign_to_job(job, proc)
+            assigned = _assign_to_job(job, proc)
         except Exception:  # noqa: BLE001 - job assignment is best-effort; the child still runs
-            _log.debug("job assignment failed (best-effort; the child still runs)", exc_info=True)
+            _log.warning(
+                "job assignment failed for pid=%s run_id=%s (child still runs)", proc.pid, run_id, exc_info=True
+            )
+        if not assigned:
+            _log.warning(
+                "AssignProcessToJobObject failed for pid=%s run_id=%s; stop may miss grandchildren",
+                proc.pid,
+                run_id,
+            )
+        try:
+            _resume_process(proc.pid)
+        except Exception:  # noqa: BLE001 - must not leave the child suspended forever
+            _log.warning("resume after job assign failed for pid=%s", proc.pid, exc_info=True)
         return proc, job
     else:
         # New session → new pgid; kill(-pgid) reaches all descendants
@@ -184,15 +281,7 @@ def terminate_guarded(
                 break
             time.sleep(0.1)
         # Terminate the job (explicitly: a job without kill-on-close survives CloseHandle), then close it.
-        if guard:
-            try:
-                import ctypes as _ctypes
-
-                _k32 = _ctypes.WinDLL("kernel32")
-                _k32.TerminateJobObject(guard, 1)  # also reaches grandchildren the root left behind
-                _k32.CloseHandle(guard)
-            except (AttributeError, OSError):
-                pass
+        terminate_job(guard)
         # Final fallback
         if proc.poll() is None:
             try:
