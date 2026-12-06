@@ -4,6 +4,8 @@
   "tq.block.exclusive": "Waiting on exclusive gate",
   "tq.block.exclusive_project": "Waiting on project exclusive gate",
   "tq.block.requires_paths": "Required paths missing",
+  "tq.block.window": "Outside run window",
+  "tq.block.thermal": "GPU too hot",
   "tq.block.command_missing": "Command file missing",
   "tq.block.frozen": "Project blocked (frozen)",
   "tq.block.paused": "Project paused",

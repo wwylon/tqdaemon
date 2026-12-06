@@ -15,6 +15,8 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.block.exclusive` | Waiting on exclusive gate | Another task is running, or this `exclusive` task waits | Wait for running tasks to finish |
 | `tq.block.exclusive_project` | Waiting on project exclusive gate | Another same-project task running, or this `exclusive_project` task waits | Wait |
 | `tq.block.requires_paths` | Required paths missing | `requires_paths` missing; the task stays queued and starts when they appear (also used as preflight on workers) | Ensure upstream task produces the paths |
+| `tq.block.window` | Outside run window | The task has `run_window` and the current local time is outside it; it stays queued and starts when a window opens | Wait, widen `run_window`, or force-start it |
+| `tq.block.thermal` | GPU too hot | A GPU is at or above `gpu_temp_max_c`; new GPU tasks wait until it is 3 °C below the limit (CPU tasks still start) | Wait, improve cooling, or raise `gpu_temp_max_c` |
 | `tq.block.command_missing` | Command file missing | The `command` file does not exist yet (for example during a rebuild); the task stays queued and starts when it appears | Build the command, or fix the path in the YAML |
 | `tq.block.frozen` | Project blocked (frozen) | Project frozen via `tq freeze` / UI Block project — no new starts | `tq unfreeze <project>` |
 | `tq.block.paused` | Project paused | Project paused via `tq pause` | `tq resume <project>` |

@@ -1,0 +1,13 @@
+# <tq home>/messaging.yaml -- failures to a Telegram chat through a bot.
+# token_env names an environment variable holding the bot token (from @BotFather); it is read only when a
+# message is sent, so the token never sits in this file, the logs or the dead-letter table.
+# Telegram is a remote host: also set notify_allow_remote = 1 (Settings or `tq config set`).
+messages:
+  channels:
+    phone:
+      type: webhook
+      format: telegram
+      token_env: TQ_TELEGRAM_BOT_TOKEN
+      chat_id: "123456789"
+  subscribe:
+    - {channel: phone, mask: [task.failed, task.frozen, project.gpu_hot]}

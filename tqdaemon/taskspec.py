@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import itertools
+import json
 import re
 import warnings
 from dataclasses import replace as _dc_replace
 from pathlib import Path
 
 from tqdaemon.config import Project
+from tqdaemon.cron import parse_windows
 from tqdaemon.models import QueueTask, TaskResources
 
 # Top-level YAML keys a task may use (W6.12); anything else is rejected unless it starts with x-.
@@ -57,6 +59,7 @@ _KNOWN_YAML_KEYS = frozenset(
         "overridable_args",
         "hung_task_k",
         "expected_duration_sec",
+        "run_window",
         "schedule",
         "rearm_on",
         "teardown",
@@ -346,6 +349,18 @@ def _parse_notify(raw: dict, path: Path) -> tuple[dict, ...] | None:
     return tuple(out)
 
 
+def _parse_run_window(raw: dict, path: Path) -> str:
+    """``run_window``: "HH:MM-HH:MM" or a list; stored as a JSON list of strings ("" when unset)."""
+    val = raw.get("run_window")
+    if val is None:
+        return ""
+    try:
+        parse_windows(val)
+    except ValueError as exc:
+        raise ValueError(f"{path.name}: {exc}") from None
+    return json.dumps([val] if isinstance(val, str) else [str(v) for v in val])
+
+
 def _parse_expected_duration(raw: dict, path: Path) -> int | None:
     val = raw.get("expected_duration_sec")
     if val is None:
@@ -540,6 +555,7 @@ def _parse_raw_task_dict(
         overridable_args=tuple(str(a) for a in (raw.get("overridable_args") or [])),
         hung_task_k=int(raw["hung_task_k"]) if raw.get("hung_task_k") is not None else None,
         expected_duration_sec=_parse_expected_duration(raw, path),
+        run_window=_parse_run_window(raw, path),
         schedule=dict(raw["schedule"]) if isinstance(raw.get("schedule"), dict) else None,
         rearm_on=str(raw.get("rearm_on") or ""),
         teardown=dict(raw["teardown"]) if isinstance(raw.get("teardown"), dict) else None,

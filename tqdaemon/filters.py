@@ -10,9 +10,11 @@ import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from tqdaemon import errors as tqerr
+from tqdaemon.cron import parse_windows, window_wait_min
 from tqdaemon.db import (
     is_project_paused,
 )
@@ -170,6 +172,7 @@ class FilterContext:
     skip_node_capacity: bool = False
     running_locks: set[str] = field(default_factory=set)
     backoff_left_sec: float = 0.0  # retry_backoff_sec still to wait (tqdaemon.backoff)
+    gpu_temp_max_c: float = 0.0  # thermal guard: GPU tasks wait while a GPU is this hot (0 = off)
     # Subtree total reached in an ancestor project set (set_caps.SetCapChecker), else None.
     set_block: str | None = None
 
@@ -215,6 +218,7 @@ def build_filter_context(
         g_max_tasks=int(config.get("max_running_tasks") or 0),
         g_max_cpu=float(config.get("max_cpu_cores") or 0),
         g_max_ram=float(config.get("max_ram_gib") or 0),
+        gpu_temp_max_c=float(config.get("gpu_temp_max_c") or 0),
         online_workers=online_workers,
         svc_block=svc_block,
         svc_code=svc_code,
@@ -594,6 +598,52 @@ def filter_exclusive(row: Any, ctx: FilterContext) -> FilterResult:
     return FilterResult.accept()
 
 
+def filter_run_window(row: Any, now: datetime | None = None) -> FilterResult:
+    """``run_window``: a task waits (``tq.block.window``) outside its local-time windows. Bad stored JSON admits."""
+    raw = _row_get(row, "run_window", "") or ""
+    if not raw:
+        return FilterResult.accept()
+    try:
+        specs = json.loads(raw)
+        wait = window_wait_min(parse_windows(specs), now or datetime.now())
+    except (ValueError, TypeError):
+        return FilterResult.accept()
+    if wait <= 0:
+        return FilterResult.accept()
+    h, m = divmod(wait, 60)
+    return FilterResult.reject(f"outside run_window {', '.join(specs)}; opens in {h}h{m:02d}m", tqerr.BLOCK_WINDOW)
+
+
+# node_id -> True while the node is "hot" (thermal guard hysteresis: hot at >= limit, cool below limit - 3 °C).
+_THERMAL_HOT: dict[str, bool] = {}
+_THERMAL_HYSTERESIS_C = 3.0
+
+
+def node_max_gpu_temp(node: Node) -> float:
+    temps = [float(g.get("temperature_c") or g.get("temp_c") or 0) for g in node.gpus if isinstance(g, dict)]
+    return max(temps, default=0.0)
+
+
+def filter_thermal(node: Node, ctx: FilterContext, *, gpu: float) -> FilterResult:
+    """``gpu_temp_max_c``: GPU tasks wait (``tq.block.thermal``) while the node's hottest GPU is too hot."""
+    limit = ctx.gpu_temp_max_c
+    if limit <= 0 or gpu <= 0 or ctx.force:
+        return FilterResult.accept()
+    temp = node_max_gpu_temp(node)
+    hot = _THERMAL_HOT.get(node.node_id, False)
+    if temp >= limit:
+        hot = True
+    elif temp < limit - _THERMAL_HYSTERESIS_C:
+        hot = False
+    _THERMAL_HOT[node.node_id] = hot
+    if not hot:
+        return FilterResult.accept()
+    return FilterResult.reject(
+        f"GPU at {temp:.0f} °C (limit gpu_temp_max_c={limit:.0f}; starts below {limit - _THERMAL_HYSTERESIS_C:.0f} °C)",
+        tqerr.BLOCK_THERMAL,
+    )
+
+
 def filter_max_attempts(row: Any, attempt_count: int) -> FilterResult:
     max_a = int(_row_get(row, "max_attempts", 0) or 0)
     if max_a > 0 and attempt_count >= max_a:
@@ -899,6 +949,10 @@ def filter_task(
             f"retry backoff: {int(ctx.backoff_left_sec) + 1}s left after failed runs (tq retry starts it now)",
             tqerr.BLOCK_BACKOFF,
         )
+    if not ctx.force:
+        win = filter_run_window(row)
+        if not win.ok:
+            return win
     for step in (
         filter_exclusive(row, ctx),
         filter_global_limits(ctx, cpu=cpu, ram=ram),
@@ -908,6 +962,7 @@ def filter_task(
         filter_deps(row, ctx),
         filter_mutex(row, ctx),
         filter_node_capacity(node, ctx, cpu=cpu, ram=ram, gpu=gpu),
+        filter_thermal(node, ctx, gpu=gpu),
     ):
         if not step.ok:
             return step

@@ -53,6 +53,7 @@ _CORE_CONFIG_KEYS = (
     "auth_token",
     "prevent_sleep",
     "gpu_first",
+    "gpu_temp_max_c",
     "admission_drain",
     "ollama_unload_url",
     "require_token_local",
@@ -429,6 +430,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "prevent_sleep": 1,
     # Start GPU tasks before CPU tasks (whatever their priority) while no GPU task runs.
     "gpu_first": 1,
+    "gpu_temp_max_c": 0,
     # `tq drain on`: no new starts; running tasks finish.
     "admission_drain": 0,
     # T-209: empty = never unload Ollama models.
@@ -779,6 +781,7 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         _ensure_col(conn, task_columns, "tasks", "processed_at", "TEXT")
         _ensure_col(conn, task_columns, "tasks", "hung_task_k", "INTEGER")
         _ensure_col(conn, task_columns, "tasks", "expected_duration_sec", "INTEGER")
+        _ensure_col(conn, task_columns, "tasks", "run_window", "TEXT NOT NULL DEFAULT ''")
         _ensure_col(conn, task_columns, "tasks", "finished_at", "TEXT")
         _ensure_col(conn, task_columns, "tasks", "schedule", "TEXT")
         _ensure_col(conn, task_columns, "tasks", "rearm_on", "TEXT NOT NULL DEFAULT ''")

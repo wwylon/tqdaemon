@@ -38,6 +38,7 @@ Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`h
 | `project` | `project.paused` | info | `tq pause` / the pause button |
 | `project` | `project.frozen` | info | `tq freeze` / the freeze button |
 | `project` | `project.limit_hit` | warn | `max_tasks` reached while tasks are queued |
+| `project` | `project.gpu_hot` | warn | At most once an hour while the thermal guard (`gpu_temp_max_c`) holds the project's GPU tasks (`tq.block.thermal`); they start on their own once the GPU cools down |
 | `project` | `project.triage_failed` | action | Once a week while the project has enabled `failed` / `cancelled` / `unknown` tasks older than `triage_failed_after_days` (default 7; 0 = off): lists them and asks to archive, park (`enabled=0`) or fix and retry each one |
 | `project` | `project.idle` | info | Nothing queued or running after recent runs finished (not in the default mask) |
 | `platform` | `platform.deprecation` | warn | Sent by the operator: `tq messages broadcast platform.deprecation --title ...` |
@@ -61,7 +62,13 @@ outside tqdaemon's own home until a project or the operator subscribes a file or
 | `mcp` | pull | Built in. MCP `drain_messages` (cursor `since_id`, long-poll `wait_sec`) and `ack_message`. |
 | `dir` | push, one file per message | `path` (template), `format: markdown-fm` (default, the house inbox format) or `json`, `priority: {action: P1, warn: P2, info: P3}`, `to`, `from`, `domain`, `create` |
 | `jsonl` | push, append | `path` (default `{root}/.tqdaemon/messages.jsonl`) |
-| `webhook` | push, HTTP POST | `url`, `format: generic` (JSON `tqdaemon.message/1`) / `slack` / `discord`, `secret_env` (env var holding an HMAC key → `X-TQ-Signature: sha256=…`) |
+| `webhook` | push, HTTP POST | `url`, `format: generic` (JSON `tqdaemon.message/1`) / `slack` / `discord` / `telegram`, `secret_env` (env var holding an HMAC key → `X-TQ-Signature: sha256=…`) |
+
+**Telegram.** `format: telegram` needs `token_env` (the name of an environment variable that holds the bot token) and
+`chat_id`, and no `url`. The daemon posts to `https://api.telegram.org/bot{env:TOKEN_ENV}/sendMessage` and reads the
+token only when it sends, so the token never appears in config, logs or dead letters. Telegram is a remote host:
+define the channel in the operator config and set `notify_allow_remote = 1`. Example:
+[`examples/messaging/webhook-telegram.yaml`](../examples/messaging/webhook-telegram.yaml).
 | `toast` | push, local | Desktop toast on the daemon host (Windows, needs `winotify`); red/amber/green by severity |
 | `stdout` | push | One line in the daemon log |
 | `command` | push, operator only | `argv` (list), `timeout_sec`; the message JSON is written to stdin |

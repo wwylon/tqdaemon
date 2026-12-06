@@ -16,6 +16,7 @@ from typing import Any
 # (module, attribute). Containers are cleared in place; see _SCALARS for plain values.
 CACHES: tuple[tuple[str, str], ...] = (
     ("tqdaemon.yaml_sync", "_yaml_mtime_cache"),
+    ("tqdaemon.filters", "_THERMAL_HOT"),
     ("tqdaemon.yaml_sync", "_FAILED_YAML"),
     ("tqdaemon.yaml_sync", "_SYNC_ERRORS_SEEN"),
     ("tqdaemon.yaml_sync", "_RESOLVE_CACHE"),

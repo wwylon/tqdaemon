@@ -70,6 +70,7 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 | `fairshare_halflife_days` | float | Half-life of past usage in fair-share ordering, days. |
 | `fairshare_weight` | float | How much fair share moves priority (0 = off, 1 = strong). |
 | `gpu_first` | int | Start GPU tasks before CPU tasks (whatever their priority) while no GPU task runs. |
+| `gpu_temp_max_c` | int | Thermal guard: GPU tasks wait while a GPU is at or above this, °C; resume 3 °C below (0 = off). |
 | `max_concurrent_tasks` | int | Legacy cap overlapping max_running_tasks; keep 0. |
 | `max_concurrent_unknown` | int | Max running tasks with no RAM estimate yet (0 = no cap). |
 | `max_queued_tasks_per_project` | int | Max queued tasks per project; extra YAMLs are skipped. |

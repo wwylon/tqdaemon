@@ -37,7 +37,7 @@ def evaluate(conn: Any, home: Path, *, now: float | None = None, force: bool = F
         return 0
     _last_run = gate
     total = 0
-    for fn in (_stalled_runs, _blocked_long, _limit_hit, _project_idle, _failed_triage):
+    for fn in (_stalled_runs, _blocked_long, _limit_hit, _project_idle, _failed_triage, _gpu_hot):
         try:
             total += fn(conn, home, t)
         except Exception:
@@ -111,6 +111,27 @@ def _blocked_long(conn: Any, home: Path, now: float) -> int:
         )
         n += 1
     return n
+
+
+def _gpu_hot(conn: Any, home: Path, now: float) -> int:
+    """Projects with GPU tasks held by the thermal guard (``tq.block.thermal``): one message per project per hour."""
+    rows = conn.execute(
+        "SELECT project, COUNT(*) AS n, MAX(block_reason) AS reason FROM tasks "
+        "WHERE status = 'queued' AND last_error_code = 'tq.block.thermal' GROUP BY project"
+    ).fetchall()
+    hour = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%dT%H")
+    for r in rows:
+        emit_message(
+            home,
+            "project.gpu_hot",
+            r["project"],
+            conn=conn,
+            title=f"{r['project']}: {r['n']} GPU task(s) wait for the GPU to cool down",
+            summary=str(r["reason"] or "")[:200],
+            body="The thermal guard (`gpu_temp_max_c`) holds new GPU tasks while a GPU is too hot. They start on their own once it cools down.",
+            dedupe_key=f"project.gpu_hot:{r['project']}:{hour}",
+        )
+    return len(rows)
 
 
 TRIAGE_STATUSES = ("failed", "cancelled", "unknown")

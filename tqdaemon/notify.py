@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from pathlib import Path
@@ -263,13 +264,29 @@ def append_notify_event(home: Path, payload: dict[str, Any]) -> None:
         log.warning("notify.jsonl append failed: %s", exc)
 
 
+_ENV_REF = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def expand_env_url(url: str) -> str:
+    """Replace ``{env:NAME}`` with the environment value at send time, so a secret in the URL (a Telegram bot token)
+    is never stored, logged or dead-lettered. A missing variable raises ValueError."""
+
+    def _val(m: re.Match[str]) -> str:
+        v = os.environ.get(m.group(1), "")
+        if not v:
+            raise ValueError(f"environment variable {m.group(1)} is not set")
+        return v
+
+    return _ENV_REF.sub(_val, url)
+
+
 def _attempt_post(
     url: str, payload: dict[str, Any], *, allow_remote: bool = False, headers: dict[str, str] | None = None
 ) -> None:
     """One POST attempt; raises on any failure."""
     body = json.dumps(payload, default=str).encode("utf-8")
     req = Request(  # noqa: S310
-        url,
+        expand_env_url(url),
         data=body,
         headers={"Content-Type": "application/json", **(headers or {})},
         method="POST",

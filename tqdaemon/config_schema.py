@@ -46,6 +46,10 @@ SCHEMA: dict[str, tuple[str, str]] = {
         "scheduling",
         "Drain mode: running tasks finish, nothing new starts (also for remote workers). `tq drain on|off`; daemon start turns it off.",
     ),
+    "gpu_temp_max_c": (
+        "scheduling",
+        "Thermal guard: GPU tasks wait while a GPU is at or above this, °C; resume 3 °C below (0 = off).",
+    ),
     "gpu_first": ("scheduling", "Start GPU tasks before CPU tasks (whatever their priority) while no GPU task runs."),
     "reservation_max_ticks": ("scheduling", "Ticks RAM/VRAM is held for the top waiting task (0 = no holds)."),
     "admit_max_per_tick": ("scheduling", "Max tasks started per scheduler tick (0 = no cap)."),

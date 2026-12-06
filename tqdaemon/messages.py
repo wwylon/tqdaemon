@@ -45,7 +45,8 @@ _SEV_RANK = {s: i for i, s in enumerate(SEVERITIES)}
 PRIORITY_DEFAULT = {"action": "P1", "warn": "P2", "info": "P3"}
 CHANNEL_TYPES = ("jsonl", "dir", "webhook", "mcp", "ui", "command", "toast", "stdout")
 PROJECT_SAFE_TYPES = frozenset({"jsonl", "dir", "webhook", "mcp", "ui", "toast", "stdout"})  # from a project-owned file
-WEBHOOK_FORMATS = ("generic", "slack", "discord")
+WEBHOOK_FORMATS = ("generic", "slack", "discord", "telegram")
+TELEGRAM_URL = "https://api.telegram.org/bot{{env:{name}}}/sendMessage"
 DIR_FORMATS = ("markdown-fm", "json")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _MAX_BODY = 4000
@@ -80,6 +81,7 @@ KINDS: dict[str, KindInfo] = {
     "project.frozen": KindInfo("project", "info", "Project frozen"),
     "project.limit_hit": KindInfo("project", "warn", "Project limit reached"),
     "project.idle": KindInfo("project", "info", "Project queue is idle"),
+    "project.gpu_hot": KindInfo("project", "warn", "GPU tasks held: GPU too hot"),
     "project.triage_failed": KindInfo("project", "action", "Old failed tasks need triage"),
     "platform.deprecation": KindInfo("platform", "warn", "tqdaemon deprecation"),
     "platform.contract_change": KindInfo("platform", "action", "tqdaemon contract change"),
@@ -321,6 +323,13 @@ def validate_channel(
             return None, f"channel {name}: {exc}"
         if not trusted and not _inside(sample, root, home):
             return None, f"channel {name}: path {sample} is outside the project root (operator-only)"
+    elif ctype == "webhook" and str(cfg.get("format") or "") == "telegram":
+        token_env, chat_id = str(cfg.get("token_env") or ""), str(cfg.get("chat_id") or "")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token_env) or not chat_id:
+            return None, f"channel {name}: format telegram needs 'token_env' (env var with the bot token) and 'chat_id'"
+        if not (allow_remote or trusted):
+            return None, f"channel {name}: telegram posts to api.telegram.org, a remote host (operator-only)"
+        clean.update(format="telegram", chat_id=chat_id, token_env=token_env, url=TELEGRAM_URL.format(name=token_env))
     elif ctype == "webhook":
         from tqdaemon.notify import validate_notify_url
 
@@ -617,7 +626,7 @@ def render_markdown(msg: dict[str, Any], *, to: str, priority: str, sender: str,
     return "\n".join(lines)
 
 
-def _webhook_payload(msg: dict[str, Any], fmt: str) -> dict[str, Any]:
+def _webhook_payload(msg: dict[str, Any], fmt: str, ch: dict[str, Any] | None = None) -> dict[str, Any]:
     text = f"[{msg['severity']}] {msg['project']}: {msg['title']}" + (
         f" — {msg['summary']}" if msg.get("summary") else ""
     )
@@ -625,6 +634,8 @@ def _webhook_payload(msg: dict[str, Any], fmt: str) -> dict[str, Any]:
         return {"text": text}
     if fmt == "discord":
         return {"content": text[:1900]}
+    if fmt == "telegram":
+        return {"chat_id": (ch or {}).get("chat_id", ""), "text": text[:4000], "disable_web_page_preview": True}
     return {"schema": "tqdaemon.message/1", **{k: msg.get(k) for k in _PUBLIC_FIELDS}}
 
 
@@ -694,7 +705,7 @@ def _deliver_jsonl(home: Path, eff: Effective, ch: dict[str, Any], msg: dict[str
 def _deliver_webhook(home: Path, ch: dict[str, Any], msg: dict[str, Any], allow_remote: bool) -> str:
     from tqdaemon import notify
 
-    payload = _webhook_payload(msg, str(ch.get("format", "generic")))
+    payload = _webhook_payload(msg, str(ch.get("format", "generic")), ch)
     headers: dict[str, str] | None = None
     secret = os.environ.get(str(ch.get("secret_env") or ""), "") if ch.get("secret_env") else ""
     if secret:

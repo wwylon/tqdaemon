@@ -6,6 +6,18 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-06
+
+### Added
+
+- Task YAML field `run_window` (`"22:00-07:00"` or a list): the task starts only inside those local-time windows; outside them it waits with `tq.block.window`.
+- Thermal guard: config `gpu_temp_max_c` (0 = off) holds new GPU tasks with `tq.block.thermal` while a GPU is at or above the limit, until it is 3 °C cooler; projects get a `project.gpu_hot` message at most hourly.
+- Webhook format `telegram` (`token_env` + `chat_id`); the bot token is read from the environment at send time and never stored or logged. Webhook URLs may contain `{env:NAME}`.
+
+### Fixed
+
+- A task YAML deleted while a sync is reading it is now treated as removed, not reported as a `spec.invalid` message.
+
 ## [0.12.0] - 2026-12-05
 
 ### Added

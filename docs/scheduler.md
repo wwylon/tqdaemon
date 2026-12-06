@@ -287,6 +287,15 @@ Settings → Limits (project page: **⚖ Limits…**). API: `GET /api/limits/tre
 `{kind: root|set|project, path, fields}`. Storage is unchanged (global keys, `set_limit_*`,
 `project_limit_*`). Task groups, tags and suites are labels inside a project and carry no limits.
 
+### Run window and thermal guard
+
+A task with `run_window` is admitted only inside its local-time windows (`tq.block.window`, with the time until
+the next opening). With `gpu_temp_max_c` set (Settings → Scheduling; 0 = off), tasks that declare
+`gpu_vram_gib` wait with `tq.block.thermal` while the hottest GPU of the node is at or above the limit, and start
+again once it is 3 °C below it, so admission does not flap around the limit. CPU tasks are not held. Neither rule
+stops a task that is already running. Projects with held GPU tasks get a `project.gpu_hot` message, at most once
+an hour.
+
 ### Hard stop
 
 `tq stop <task>` is cooperative: a control file asks the task to checkpoint, and the tree is killed only

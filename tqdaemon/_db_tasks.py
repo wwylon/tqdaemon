@@ -309,6 +309,7 @@ _UPSERT_TASK_COLUMNS = (
     "on_dependency_negative",
     "expected_duration_sec",
     "predicted_duration_sec",
+    "run_window",
 )
 # Not refreshed from YAML on conflict: identity, live status (CASE below), first-enqueue time.
 _UPSERT_KEEP = frozenset({"project", "task_id", "status", "enqueued_at", "predicted_duration_sec"})
@@ -405,6 +406,7 @@ def _upsert_task_params(task: QueueTask) -> tuple:
         getattr(task, "on_dependency_negative", "run") or "run",
         task.expected_duration_sec,
         float(task.expected_duration_sec) if task.expected_duration_sec else None,
+        task.run_window or "",
     )
 
 

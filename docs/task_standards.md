@@ -111,6 +111,7 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 
 | Field | Default | Notes |
 |-------|---------|-------|
+| `run_window` | unset | `"HH:MM-HH:MM"` or a list of them, in the daemon's local time; a window may wrap past midnight (`22:00-07:00`). Outside every window the task stays queued with `tq.block.window` and starts when one opens. A running task is not stopped when its window closes. A forced start ignores it. |
 | `schedule` | unset | Optional `{cron: "MIN HOUR DOM MON DOW"}`. After a terminal status (`completed`, `failed`, `interrupted`, `suspended`, `stopped`), the daemon re-queues the task when a minute in the expression matches (UTC). The web **Schedule** page lists these rows and the next fire within 48 hours; it does not create a task. Pause sets `enabled: false`. See [`examples/scheduled/`](../examples/scheduled/). |
 | `suite` | `""` | Logical group name. Enables `tq suite enable <suite>` / `tq suite disable <suite>` / `tq suite retry <suite>` to act on all member tasks at once. **Suite retry re-queues completed tasks too** (same statuses as `tq retry`). |
 | `group` | `""` | Task group name. Multiple tasks can share a group for bulk operations: `tq group list`, `tq group stop <group>`, `tq group retry <group>`. Different from `suite` (which controls enable/disable); `group` is for operational grouping of related experiments. |

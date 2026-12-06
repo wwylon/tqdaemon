@@ -1,0 +1,10 @@
+task_id: nightly-window
+description: Run-window example. Queued at any time, starts only between 22:00 and 07:00 local time.
+command: python
+args: [scripts/nightly_ci.py]
+run_window: "22:00-07:00"
+enabled: false
+priority: 30
+resources:
+  cpu_cores: 1
+  ram_gib: 0.25

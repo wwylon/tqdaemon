@@ -78,6 +78,7 @@ VALID_CONFIG_KEYS = {
     "auth_token": (str, 0, 256),
     "prevent_sleep": (int, 0, 1),
     "gpu_first": (int, 0, 1),
+    "gpu_temp_max_c": (int, 0, 110),
     "admission_drain": (int, 0, 1),
     "ollama_unload_url": (str, 0, 253),
     "require_token_local": (int, 0, 1),

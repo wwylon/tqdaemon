@@ -126,3 +126,45 @@ def check_cron_schedule(conn: sqlite3.Connection, state: dict) -> None:
                     f"({cron_expr}) → re-queued",
                     flush=True,
                 )
+
+
+def parse_window(spec: object) -> tuple[int, int]:
+    """Parse ``"HH:MM-HH:MM"`` into (start, end) minutes of the day. The end is exclusive; a window may wrap
+    past midnight (``22:00-07:00``). Raises ValueError for bad input or start == end (ambiguous)."""
+    if not isinstance(spec, str):
+        raise ValueError(f"run_window entry must be a string 'HH:MM-HH:MM', got {spec!r}")
+    parts = spec.strip().split("-")
+    if len(parts) != 2:
+        raise ValueError(f"run_window entry must look like 'HH:MM-HH:MM', got {spec!r}")
+    mins = []
+    for p in parts:
+        hh, sep, mm = p.strip().partition(":")
+        if not sep or not hh.isdigit() or not mm.isdigit() or len(mm) != 2:
+            raise ValueError(f"run_window entry must look like 'HH:MM-HH:MM', got {spec!r}")
+        h, m = int(hh), int(mm)
+        if h > 23 or m > 59:
+            raise ValueError(f"run_window time out of range in {spec!r}")
+        mins.append(h * 60 + m)
+    if mins[0] == mins[1]:
+        raise ValueError(f"run_window {spec!r} is empty (start == end); omit run_window to run at any time")
+    return mins[0], mins[1]
+
+
+def parse_windows(raw: object) -> list[tuple[int, int]]:
+    """A string or a list of strings -> list of (start, end) minute pairs."""
+    items = [raw] if isinstance(raw, str) else raw
+    if not isinstance(items, list) or not items:
+        raise ValueError(f"run_window must be 'HH:MM-HH:MM' or a non-empty list of them, got {raw!r}")
+    return [parse_window(s) for s in items]
+
+
+def _in_one(start: int, end: int, minute: int) -> bool:
+    return start <= minute < end if start < end else minute >= start or minute < end
+
+
+def window_wait_min(windows: list[tuple[int, int]], dt: datetime) -> int:
+    """Minutes until one of the windows is open at local time ``dt``; 0 when one is open now."""
+    minute = dt.hour * 60 + dt.minute
+    if any(_in_one(s, e, minute) for s, e in windows):
+        return 0
+    return min((s - minute) % 1440 for s, _e in windows)

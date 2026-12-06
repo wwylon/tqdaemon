@@ -482,6 +482,10 @@ def _sync_one_file(s: _Sync, yaml_path: Path) -> None:
     except sqlite3.Error as exc:
         _note_db_error(s, yaml_path, exc)
     except Exception as exc:  # noqa: BLE001 - a bad YAML file is disabled, not the whole sync
+        if not yaml_path.exists():
+            # Deleted between listing and reading: treat it as removed (not in s.found, so its rows go with the
+            # deleted-file cleanup), not as an invalid spec.
+            return
         _note_invalid_file(s, yaml_path, exc)
 
 
