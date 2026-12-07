@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from tqdaemon import spec_blocks
 from tqdaemon._time import _now  # canonical ISO timestamp helper
 from tqdaemon.deprefs import row_dep_refs
 from tqdaemon.models import STATUS_QUEUED, QueueTask, TaskResources  # noqa: F401
@@ -421,6 +422,7 @@ def upsert_task(conn: sqlite3.Connection, task: QueueTask) -> None:
     its status from 'disabled' back to 'queued' so the scheduler picks it up.
     Already-completed tasks are NOT re-queued automatically.
     """
+    spec_blocks.unblock(conn, task.project, task.task_id)  # an explicit add overrides remove / stale holds
     _upsert_task_sql(conn, task)
     conn.commit()
 

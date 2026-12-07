@@ -5,6 +5,8 @@ the least surprising interface: `tq` for a human at a terminal, the web UI
 for interactive observation, and MCP for an AI coding agent. The machine
 readable version is [`surface_map.json`](surface_map.json).
 
+Looking for what tqdaemon can do rather than where to find it? See [features.md](features.md).
+
 ## Feature themes (YAML + scripts)
 
 When authoring a task, pick a theme in [task_standards §0](task_standards.md#0-yaml-field-reference) (Identity, Resources, Dependencies, Execution & resume, Dispatch, Schedule, Notify, Expansion). **Task scripts** go through [`tq_client`](../clients/README.md) — see [task-script-cookbook](agents/task-script-cookbook.md) and [`examples/`](../examples/).
@@ -15,7 +17,7 @@ Create work from a YAML document or submit it directly through MCP.
 
 - **MCP:** `submit_task` creates one task; `submit_matrix` creates variants;
   `list_projects` finds a registered project.
-- **CLI:** `tq add` / `tq submit` submit YAML, `tq run` one-off argv→YAML, `tq clone` copies a task as a
+- **CLI:** `tq init` registers a project folder, `tq add` / `tq submit` submit YAML, `tq run` one-off argv→YAML, `tq clone` copies a task as a
   template, `tq validate` checks YAML, and `tq sync` imports queue files.
 - **Reference:** [Task Standards](task_standards.md), [Task script cookbook](agents/task-script-cookbook.md), [Agent recipes](agents/recipes.md).
 

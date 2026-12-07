@@ -17,6 +17,10 @@ uv run pytest -q -n 6 -m "not stress and not slow and not nightly and not flaky"
 uv run python scripts/build_docs.py --check
 ```
 
+## Features list
+
+A user-visible capability gets an entry in [`docs/features.yaml`](docs/features.yaml) (title, one-line pitch, `since` version, link to the doc that explains it). Run `python scripts/build_docs.py` to regenerate `docs/features.md` and the README table; CI fails when they are stale or when the current version's CHANGELOG has an `Added` section but no entry. A change with nothing to advertise puts `features: none` in its CHANGELOG section.
+
 ## Pull requests
 
 - Open PRs against the public repository.

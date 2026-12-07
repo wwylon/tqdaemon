@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.wwylon/tqdaemon",
+  "description": "Queue long jobs from an agent: starts them only when RAM, VRAM and GPU temperature allow.",
+  "version": "0.13.1",
+  "repository": {
+    "url": "https://github.com/wwylon/tqdaemon",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registry_type": "pypi",
+      "identifier": "tqdaemon",
+      "version": "0.13.1",
+      "runtime_hint": "uvx",
+      "package_arguments": [{ "type": "positional", "value": "mcp" }],
+      "transport": { "type": "stdio" }
+    }
+  ]
+}

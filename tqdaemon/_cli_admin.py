@@ -25,7 +25,9 @@ from tqdaemon._db_tasks import get_task_status
 from tqdaemon._fmt import fmt_bytes as _fmt_bytes
 from tqdaemon._fmt import fmt_duration as _fmt_dur  # H1: shared helpers
 from tqdaemon._time import parse_iso as _parse_iso
+from tqdaemon.db import open_ro
 from tqdaemon.rows import has_col, row_get
+from tqdaemon.spec_blocks import list_blocks
 
 DAEMON_LOG_ROTATE_BYTES = 20 * 1024 * 1024
 
@@ -1039,6 +1041,27 @@ def _doctor_version(
     print(
         f"schema_version:    {schema_from_db if schema_from_db is not None else SCHEMA_VERSION} (code={SCHEMA_VERSION})"
     )
+    _doctor_spec_blocks(home)
+    if schema_from_db is not None and schema_from_db != SCHEMA_VERSION:
+        print("WARNING:           database schema differs from this code; restart the daemon (`tq restart`)")
+
+
+def _doctor_spec_blocks(home: Path) -> None:
+    """YAML files the scan will not queue on its own (removed tasks, old non_idempotent files)."""
+    dbp = _db(home)
+    if not dbp.exists():
+        return
+    try:
+        conn = open_ro(dbp)
+        try:
+            rows = list_blocks(conn)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return  # an older database has no table yet
+    if rows:
+        shown = ", ".join(f"{p}/{t} ({why})" for p, t, why in rows[:8])
+        print(f"not_auto_queued:   {len(rows)}: {shown}{' ...' if len(rows) > 8 else ''}  (tq add <yaml> to queue)")
 
 
 def _doctor_dirty_boot_explain(home: Path, events: list[dict], *, daemon_log: Path) -> None:

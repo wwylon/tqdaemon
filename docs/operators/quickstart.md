@@ -15,7 +15,13 @@ tq doctor
 
 ## Register a project
 
-Edit `~/.tqdaemon/projects.yaml`:
+From your project folder:
+
+```powershell
+tq init
+```
+
+This adds the folder to `~/.tqdaemon/projects.yaml` and creates its queue folder. To register by hand instead, edit that file:
 
 ```yaml
 projects:

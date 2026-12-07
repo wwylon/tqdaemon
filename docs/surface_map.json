@@ -3,7 +3,7 @@
   "capabilities": {
     "submit": {
       "mcp": ["submit_task", "submit_matrix", "list_projects", "sync_project", "validate_task_yaml", "validate_queue"],
-      "cli": ["add", "submit", "clone", "validate", "sync"]
+      "cli": ["init", "add", "submit", "clone", "validate", "sync"]
     },
     "admit": {
       "mcp": ["capacity", "why_not_running", "queue_plan"],

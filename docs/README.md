@@ -6,6 +6,7 @@ Single registry: [`manifest.json`](manifest.json). Help topics live in [`help/`]
 
 | Entry | Path |
 |-------|------|
+| **What it can do** (every feature, with the version that added it) | [features.md](features.md) |
 | Quickstart | [operators/quickstart.md](operators/quickstart.md) |
 | Web UI tour | [operators/web-ui.md](operators/web-ui.md) |
 | CLI reference | [operators/cli.md](operators/cli.md) |

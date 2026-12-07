@@ -106,8 +106,10 @@ def clear_trackers() -> None:
     connection per test database kept temp files open on Windows."""
     with _TRACKERS_LOCK:
         for t in _TRACKERS.values():
-            conn, t._conn = t._conn, None
-            if conn is not None:
-                with contextlib.suppress(sqlite3.Error):  # closing is best-effort
-                    conn.close()
+            # Under the tracker's lock: closing a connection another thread is querying crashes the process.
+            with t._lock:
+                conn, t._conn = t._conn, None
+                if conn is not None:
+                    with contextlib.suppress(sqlite3.Error):  # closing is best-effort
+                        conn.close()
         _TRACKERS.clear()

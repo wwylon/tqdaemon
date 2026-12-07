@@ -585,7 +585,7 @@ def cmd_projects(home: Path, validate: bool = False) -> int:
 
     projects = load_projects(home)
     if not projects:
-        print("No projects registered. Create ~/.tqdaemon/projects.yaml")
+        print("No projects registered. Run `tq init` in your project folder (or edit ~/.tqdaemon/projects.yaml)")
         return 1 if validate else 0
     db_path = _db(home)
     conn = open_db(db_path) if db_path.exists() else None

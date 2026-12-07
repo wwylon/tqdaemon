@@ -6,6 +6,18 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-06
+
+### Added
+
+- `tq init [NAME]` registers the current folder as a project and creates its queue folder.
+- Site: JSON-LD, FAQ, an OOM guide page, `llms-full.txt`; MCP registry `server.json`.
+
+### Fixed
+
+- **A removed task could come back and run.** `tq remove` left the YAML behind, and the next full scan (daemon restart, or a database upgrade that unblocked a backlog) registered it again. An unchanged YAML of a removed task is no longer registered, and a `non_idempotent` task first seen from a file older than 24 h is not queued until `tq add` or an edit. Schema is 42.
+- **Upgrading to 0.12.0 or 0.13.0 broke YAML sync** (`table tasks has no column named expected_duration_sec`): the new columns were added without a schema version bump, so existing databases never got them. Restart the daemon after upgrading.
+
 ## [0.13.0] - 2026-12-06
 
 ### Added

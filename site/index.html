@@ -52,9 +52,83 @@
     .cta h2 { margin: 0 0 28px; font-weight: 800; font-size: clamp(32px, 5vw, 44px); letter-spacing: -0.035em; }
     .cta a { display: inline-flex; align-items: center; min-height: 52px; padding: 0 28px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 700; font-size: 17px; text-decoration: none; }
     .cta a:hover { background: #c2410c; }
+    .faq { padding-block: 56px; }
+    .faq h2 { margin: 0 0 20px; font-weight: 800; font-size: clamp(26px, 4vw, 34px); letter-spacing: -0.03em; }
+    .faq details { border-top: 1px solid var(--soft); padding: 14px 0; }
+    .faq summary { cursor: pointer; font-weight: 700; font-size: 18px; }
+    .faq p { margin: 10px 0 0; color: var(--muted); font-size: 17px; }
     footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; padding-block: 28px; font-size: 14px; color: var(--soft); }
     footer nav { display: flex; gap: 20px; }
   </style>
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "name": "tqdaemon",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Windows, Linux",
+      "description": "Local job and agent queue that starts each job only when CPU, RAM, GPU memory and GPU temperature allow. CLI, web UI and MCP server.",
+      "url": "https://tqdaemon.dev/",
+      "downloadUrl": "https://pypi.org/project/tqdaemon/",
+      "license": "https://opensource.org/licenses/MIT",
+      "codeRepository": "https://github.com/wwylon/tqdaemon",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "featureList": [
+        "Starts jobs only when RAM and VRAM fit",
+        "GPU temperature limit",
+        "Night-only run windows",
+        "Checkpoint and restart",
+        "Automatic queue ordering",
+        "MCP server for coding agents",
+        "Alerts to Telegram, Slack and Discord"
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Do I need Redis, Celery or a cluster?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. tqdaemon is one local daemon with a SQLite file in your home folder. Jobs are YAML files or one-line tq run commands. There is no broker, no account and no network service to run."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does it work on Windows?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. It is developed on Windows 11 and also runs on Linux. macOS installs but the daemon has not been run there yet."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What does it do about GPU memory and heat?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "A job declares the RAM and GPU memory it needs and starts only when that fits what is actually free. Settings can also hold new GPU jobs while a GPU is above a temperature you choose."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can my coding agent use it?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. It has an MCP server: an agent such as Claude Code or Cursor can submit a long job, wait for it, and get a structured reason when it cannot start."
+          }
+        }
+      ]
+    }
+  ]
+}
+  </script>
 </head>
 <body>
   <header class="wrap">
@@ -90,6 +164,14 @@
         <h2>Never overloads</h2>
         <p>Each job waits until enough CPU, memory and GPU is free.</p>
       </div>
+    </section>
+
+    <section class="wrap faq">
+      <h2>Questions</h2>
+      <details><summary>Do I need Redis, Celery or a cluster?</summary><p>No. tqdaemon is one local daemon with a SQLite file in your home folder. Jobs are YAML files or one-line tq run commands. There is no broker, no account and no network service to run.</p></details>
+      <details><summary>Does it work on Windows?</summary><p>Yes. It is developed on Windows 11 and also runs on Linux. macOS installs but the daemon has not been run there yet.</p></details>
+      <details><summary>What does it do about GPU memory and heat?</summary><p>A job declares the RAM and GPU memory it needs and starts only when that fits what is actually free. Settings can also hold new GPU jobs while a GPU is above a temperature you choose.</p></details>
+      <details><summary>Can my coding agent use it?</summary><p>Yes. It has an MCP server: an agent such as Claude Code or Cursor can submit a long job, wait for it, and get a structured reason when it cannot start.</p></details>
     </section>
 
     <section class="cta">

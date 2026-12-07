@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from http.client import parse_headers
 from pathlib import Path
 
+import pytest
+
 from tqdaemon._db_tasks import get_task
 from tqdaemon.db import get_config, open_db
 from tqdaemon.web import make_handler
@@ -459,9 +461,12 @@ def test_get_hardware_200(tmp_path: Path):
 # tests/test_js_app.py::test_ui_deep_link_boot_popstate_and_sync.
 
 
-def test_dashboard_conditional_get_returns_304_without_changes(tmp_path: Path):
+def test_dashboard_conditional_get_returns_304_without_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from tqdaemon.web import change_tracker
     from tqdaemon.web import routes_read as rr
+
+    # The token also rolls over every DASHBOARD_MAX_AGE_SEC of wall time; keep both requests in one bucket.
+    monkeypatch.setattr(change_tracker, "DASHBOARD_MAX_AGE_SEC", 1e9)
 
     change_tracker._TRACKERS.clear()
     rr._dash_cache.clear()
@@ -652,3 +657,18 @@ def test_handler_home_follows_daemon_db_not_env(tmp_path, monkeypatch):
     daemon_home.mkdir()
     bound = make_handler(None, {}, {}, lambda: {}, daemon_home / "queue.db")
     assert object.__new__(bound)._home == daemon_home
+
+
+def test_clear_trackers_waits_for_a_query_in_progress(tmp_path: Path):
+    import threading
+
+    from tqdaemon.web import change_tracker
+
+    t = change_tracker.tracker_for(tmp_path / "q.db")
+    done = threading.Event()
+    with t._lock:  # a reader holds the tracker
+        th = threading.Thread(target=lambda: (change_tracker.clear_trackers(), done.set()))
+        th.start()
+        assert not done.wait(0.3), "closed the connection under a reader"
+    assert done.wait(5)
+    th.join()

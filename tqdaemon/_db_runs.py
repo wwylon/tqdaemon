@@ -12,6 +12,7 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+from tqdaemon import spec_blocks
 from tqdaemon._db_tasks import get_task_status
 from tqdaemon._time import _now  # canonical ISO timestamp helper
 from tqdaemon.rows import has_col
@@ -530,6 +531,9 @@ def remove_task(conn: sqlite3.Connection, project: str, task_id: str) -> str | N
     status = task["status"] if hasattr(task, "keys") else task[0]
     if status == "running":
         return "Cannot remove task because it is currently running. Stop it first."
+    cur = conn.execute("SELECT * FROM tasks WHERE project = ? AND task_id = ?", (project, task_id))
+    values = cur.fetchone()
+    yaml_source = dict(zip([c[0] for c in cur.description], values, strict=True)).get("yaml_source") if values else None
     # Guarded delete: a task claimed between the check above and here is kept.
     cur = conn.execute(
         "DELETE FROM tasks WHERE project = ? AND task_id = ? AND status != 'running'",
@@ -546,6 +550,9 @@ def remove_task(conn: sqlite3.Connection, project: str, task_id: str) -> str | N
         "DELETE FROM runs WHERE project = ? AND task_id = ?",
         (project, task_id),
     )
+    sha = spec_blocks.spec_sha(yaml_source) if yaml_source else ""
+    if sha:  # the YAML stays behind: do not let the next scan register (and run) it again
+        spec_blocks.block(conn, project, task_id, sha, "removed")
     conn.commit()
     return None
 

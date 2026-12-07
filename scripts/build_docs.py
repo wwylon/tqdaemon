@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "tqdaemon" / "static"
 sys.path.insert(0, str(ROOT))
 
+from tqdaemon import __version__  # noqa: E402
+from tqdaemon import features_catalogue as features  # noqa: E402
 from tqdaemon.docs_loader import (  # noqa: E402
     load_manifest,
     validate_manifest,
@@ -27,6 +29,25 @@ def main() -> int:
     check = "--check" in sys.argv[1:]
     targets = [STATIC / "help-bundle.en.json", STATIC / "error_labels.json"]
     before = {t: (t.read_bytes() if t.is_file() else None) for t in targets}
+    data = features.load()
+    bad = features.problems(data, current_version=__version__)
+    if bad:
+        for e in bad:
+            print(f"ERROR: docs/features.yaml: {e}", file=sys.stderr)
+        return 1
+    feature_files = features.outputs(__version__)
+    if check:
+        stale_features = [
+            p.name for p, text in feature_files.items() if p.read_text(encoding="utf-8") != text if p.exists()
+        ]
+        stale_features += [p.name for p in feature_files if not p.exists()]
+        if stale_features:
+            print(f"STALE: {', '.join(stale_features)} - run python scripts/build_docs.py and commit", file=sys.stderr)
+            return 1
+    else:
+        for p, text in feature_files.items():
+            p.write_text(text, encoding="utf-8", newline="")
+            print(f"Wrote {p}")
     paths = write_generated_artifacts(manifest)
     if check:
         # CI mode: fail when the committed bundle is stale, and leave the files as they were.

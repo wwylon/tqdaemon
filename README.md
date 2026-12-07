@@ -1,5 +1,7 @@
 # tqdaemon
 
+<!-- mcp-name: io.github.wwylon/tqdaemon -->
+
 [English](README.md) | [Polski](README.pl.md) | [中文](README.zh.md) | [العربية](README.ar.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -18,6 +20,20 @@ the **`tq`** CLI, or from an **AI coding agent** (MCP).
 Site: [tqdaemon.dev](https://tqdaemon.dev/). How it compares with cron, Celery, Slurm,
 Ray and others: [docs/comparison.md](docs/comparison.md).
 
+## First job in a minute
+
+```bash
+uv tool install tqdaemon          # or: pipx install tqdaemon
+cd path/to/your/project
+tq init                           # registers this folder as a project
+tq start                          # starts the daemon; web UI: http://127.0.0.1:8765
+tq run --ram 8 --vram 4 -- python train.py
+tq why <project>/<task>           # says what a waiting job is waiting for
+```
+
+From a coding agent (Claude Code): `claude mcp add tqdaemon --scope user -- tq mcp`, then ask it to queue long
+builds and tests with `submit_task` and `wait_for_task`. Details: [MCP setup](#best-start-ask-your-agent).
+
 ## Why use it
 
 - **VRAM & RAM guardrails** — live memory + historical peaks, settle windows for CUDA
@@ -26,6 +42,26 @@ Ray and others: [docs/comparison.md](docs/comparison.md).
 - **Workstation-native** — SQLite home, web dashboard, Windows & Linux process trees,
   sleep prevention, cooperative checkpointing (`exit 75`)
 - **Local-first** — no cloud SaaS account, no phone-home
+
+## What it can do
+
+<!-- features:start -->
+
+| Feature | What it does |
+|---|---|
+| [Starts a job only when it fits](docs/features.md#starts-a-job-only-when-it-fits) | Admits work on declared and measured CPU, RAM and GPU memory, so jobs wait instead of crashing the machine. |
+| [GPU temperature limit](docs/features.md#gpu-temperature-limit-since-0130) | New GPU jobs wait while a GPU is at or above your limit and start again when it is 3 degrees cooler. |
+| [Night-only jobs](docs/features.md#night-only-jobs-since-0130) | A job with a run window starts only inside those local-time hours and waits otherwise. |
+| [Says why a job is waiting](docs/features.md#says-why-a-job-is-waiting-since-0112) | `tq why` and `tq explain` name the exact blocker (RAM, VRAM, lock, dependency, window) in one line. |
+| [Automatic queue ordering](docs/features.md#automatic-queue-ordering-since-0120) | On top of project priorities, nearly-done and short jobs go first, busy projects get fewer slots and CPU is shared fairly. Weights are in Settings. |
+| [Checkpoint and restart](docs/features.md#checkpoint-and-restart) | Jobs that save checkpoints are stopped cleanly and resumed later instead of starting over. |
+| [Built for coding agents](docs/features.md#built-for-coding-agents) | An MCP server lets Claude or Cursor submit a job and wait for it, with a structured reason when it cannot start. |
+| [Alerts to Telegram, Slack and Discord](docs/features.md#alerts-to-telegram-slack-and-discord-since-0130) | Webhook channels with ready formats for Slack, Discord and Telegram, plus signed generic JSON. |
+| [Web dashboard](docs/features.md#web-dashboard) | Live queue, resources, logs, timeline and settings in the browser, with no build step and no cloud. |
+
+**New in 0.13.1:** Register a project with one command. Everything it can do: [docs/features.md](docs/features.md).
+
+<!-- features:end -->
 
 ## Architecture
 

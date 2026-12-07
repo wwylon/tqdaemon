@@ -16,6 +16,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+from tqdaemon import spec_blocks
 from tqdaemon._db_tasks import _upsert_task_no_commit, stamp_provenance
 from tqdaemon._time import _now
 from tqdaemon.config import Project, cfg_bool
@@ -295,6 +296,30 @@ def _skip_unchanged_failure(s: _Sync, yaml_path: Path, failed: tuple[int, str]) 
     _keep_registered(s, yaml_path)
 
 
+def _is_spec_blocked(s: _Sync, task: Any, yaml_path: Path) -> bool:
+    """True when the scan must not register this unknown task (removed by the operator, or an old untouched file)."""
+    found = spec_blocks.check_new_task(
+        s.conn,
+        s.project.name,
+        task.task_id,
+        yaml_path,
+        enabled=bool(task.enabled),
+        semantics=task.execution_semantics,
+    )
+    s.dirty = True  # check_new_task may have written
+    if found is None:
+        return False
+    reason, first_time = found
+    if first_time:
+        text = (
+            f"{task.task_id}: not queued. The file is more than 24 h old and the task is non_idempotent. "
+            f"Run `tq add {yaml_path.name} --project {s.project.name}` (or edit the file) to queue it."
+        )
+        print(f"[queue] {_ts()} warn: {s.project.name}: {text}", file=sys.stderr)
+        s.pending_msgs.append(("spec.warning", yaml_path.name, text))
+    return True
+
+
 def _parse_and_upsert(s: _Sync, yaml_path: Path, key: str, mtime_ns: int | None, yaml_size: int) -> None:
     """Parse one file (R10: >=1 tasks, >1 for matrix YAMLs) and upsert its tasks without committing."""
     with warnings.catch_warnings(record=True) as caught:
@@ -318,6 +343,9 @@ def _parse_and_upsert(s: _Sync, yaml_path: Path, key: str, mtime_ns: int | None,
         s.found.add(task.task_id)
         genuinely_new = task.task_id not in s.existing
         old_status = s.existing.get(task.task_id)
+        if genuinely_new and _is_spec_blocked(s, task, yaml_path):
+            file_skipped = True  # not cached: an explicit add or an edit must be noticed by the next scan
+            continue
         # F-310: only a disabled row is promoted back to queued by the upsert; a completed one keeps its status, so
         # counting it as admitted caused false "cap reached" skips and a re-parse every sync.
         re_enabled = not genuinely_new and task.enabled and old_status == "disabled"

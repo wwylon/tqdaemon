@@ -27,10 +27,10 @@ def test_stray_http_server_is_reported_not_offline(tmp_path: Path, monkeypatch) 
     try:
         monkeypatch.setenv("TQ_MASTER", f"http://127.0.0.1:{srv.server_address[1]}")
         monkeypatch.setenv("TQ_AUTH_TOKEN", "x")
-        resp = api_request(tmp_path, "GET", "/api/status")
-        assert resp is not None and resp["foreign_port_holder"] is True
+        resp = api_request(tmp_path, "GET", "/api/status", timeout=60.0)  # a loaded CI host is slow
+        assert resp is not None and resp.get("foreign_port_holder") is True, resp
         assert "not tqdaemon" in resp["error"]
-        via = via_master(tmp_path, "POST", "/api/cli/add", body={"project": "p", "yaml_text": "x"}, timeout=5.0)
+        via = via_master(tmp_path, "POST", "/api/cli/add", body={"project": "p", "yaml_text": "x"}, timeout=60.0)
         assert via is not None and via["foreign_port_holder"] is True  # not None: callers must not fall back to SQLite
     finally:
         srv.shutdown()

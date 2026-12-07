@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stop overnight jobs from being OOM-killed — tqdaemon</title>
+  <meta name="description" content="Two training runs, a local LLM and an agent on one PC? Queue each job so it starts only when RAM and VRAM allow, and ask why a job is waiting.">
+  <link rel="canonical" href="https://tqdaemon.dev/guides/oom-killed-overnight-jobs.html">
+  <style>body{font:16px/1.6 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#1a1a1a}pre{background:#f4f4f4;padding:.8rem;overflow:auto;border-radius:6px}a{color:#0b5cad}</style>
+</head>
+<body>
+  <p><a href="/">tqdaemon</a></p>
+  <h1>Stop overnight jobs from being OOM-killed</h1>
+  <p>Two training runs, a local LLM and an agent's test suite share one PC. Something gets OOM-killed overnight, or the GPU runs hot. tqdaemon starts each job only when CPU, RAM, VRAM and GPU temperature allow, and tells you why a job is waiting.</p>
+  <h2>First job in a minute</h2>
+  <pre>uv tool install tqdaemon
+cd path/to/your/project
+tq init
+tq start
+tq run --ram 8 --vram 4 -- python train.py
+tq why &lt;project&gt;/&lt;task&gt;</pre>
+  <p>If the declared RAM or VRAM does not fit right now, the job waits instead of crashing. <code>tq why</code> prints the reason code and a one-line explanation.</p>
+  <h2>Night-only runs</h2>
+  <p>Add <code>run_window: "22:00-07:00"</code> to a task YAML and it starts only inside that local-time window. Set <code>gpu_temp_max_c</code> in the config to hold new GPU jobs while the card is hot.</p>
+  <p><a href="https://github.com/wwylon/tqdaemon/blob/main/docs/features.md">All features</a> · <a href="https://github.com/wwylon/tqdaemon">GitHub</a></p>
+</body>
+</html>

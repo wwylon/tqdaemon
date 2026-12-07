@@ -15,6 +15,11 @@
 - CLI reference: https://github.com/wwylon/tqdaemon/blob/main/docs/operators/cli.md
 - Examples: https://github.com/wwylon/tqdaemon/tree/main/examples
 
+## What it can do
+
+- Feature list with the version that added each one: https://github.com/wwylon/tqdaemon/blob/main/docs/features.md
+- First job: `uv tool install tqdaemon`, then in your project folder `tq init`, `tq start`, `tq run --ram 8 -- <command>`.
+
 ## Hard rules for agents
 
 - Long jobs (>~2 min) → YAML under a project's `experiments/operator_queue/`, not background shells.

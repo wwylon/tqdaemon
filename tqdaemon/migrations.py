@@ -17,7 +17,7 @@ from typing import Any
 
 from tqdaemon.jsonutil import json_list
 
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 42
 
 # Queue status ordering (running first ... disabled last); shared by the web queue sort and the
 # matching expression index so SQLite can use the index (the expression must match exactly).
@@ -403,6 +403,15 @@ CREATE TABLE IF NOT EXISTS gpu_leases (
     released_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_gpu_leases_status ON gpu_leases(status);
+
+CREATE TABLE IF NOT EXISTS spec_blocks (
+    project     TEXT NOT NULL,
+    task_id     TEXT NOT NULL,
+    spec_sha    TEXT NOT NULL,
+    reason      TEXT NOT NULL,
+    blocked_at  TEXT NOT NULL,
+    PRIMARY KEY (project, task_id)
+);
 
 CREATE TABLE IF NOT EXISTS submit_keys (
     project    TEXT NOT NULL,

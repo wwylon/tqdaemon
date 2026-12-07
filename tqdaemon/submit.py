@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from tqdaemon import submit_keys
+from tqdaemon import spec_blocks, submit_keys
 from tqdaemon.config import cfg_bool
 from tqdaemon.yaml_sync import _SYNC_LOCK
 
@@ -112,6 +112,7 @@ def submit_yaml_to_queue(
             os.replace(tmp, dest)
             tasks = parse_task_yaml_many(dest, proj, allow_remote_notify=allow_remote)
             for task in tasks:
+                spec_blocks.unblock(conn, task.project, task.task_id)  # explicit submit wins over a hold
                 _upsert_task_no_commit(conn, task)
                 ids.append(task.task_id)
             stamp_provenance(conn, project_name, ids, via, operator, client, commit=False)

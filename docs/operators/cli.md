@@ -71,7 +71,7 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 | `tq start-now <project/task_id>` | Operator start: first in line, ignores RAM/VRAM held for other waiting tasks; still needs real free memory and respects deps, locks and caps |
 | `tq force <project/task_id>` | One-shot bypass of soft resource / anti-flap gates (re-queues; UI shows a toast) |
 | `tq group list\|stop\|retry <project> <group>` | List / stop running / retry failed tasks in a YAML `group:` |
-| `tq remove <project/task_id> [--force]` | Remove one task from DB. Same cross-operator `--force` gate as `tq stop`. The task's YAML stays in the queue folder, so a later sync adds it again: use `tq archive` (moves the YAML too) or `tq patch ... enabled=0` to get rid of it |
+| `tq remove <project/task_id> [--force]` | Remove one task from DB. Same cross-operator `--force` gate as `tq stop`. The task's YAML stays in the queue folder, but a later sync does not add it again while the file is unchanged; edit the file or `tq add` it to queue it again. Likewise a scan does not queue a `non_idempotent` task first seen from a file older than 24 h. `tq doctor` lists both |
 | `tq remove --project P [--force]` | Purge **all** tasks + runs for project P from DB (remove its `projects.yaml` entry too) |
 | `tq priority <project/task_id> <N> [--force]` | Change priority live (higher N = sooner). Same cross-operator `--force` gate as `tq stop` |
 | `tq migrate priority-invert [--dry-run]` | One-shot remap `priority → 100−N` when switching to higher=sooner; sets `priority_higher_wins` |
@@ -99,6 +99,7 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 | `tq doctor [--json] [--torch]` | Home, uptime, DB, projects, memory, port; daemon line is `running` / `UNREACHABLE` / `not running` (HTTP probe). Then checks, each `ok` / `warn` / `fail`: daemon HTTP, stale pid file, `PRAGMA quick_check` (read-only), WAL size, free disk, project roots and queue dirs. Exits 1 when a check fails; `--json` prints only the checks. `--torch` also checks `torch.cuda` (importing torch takes tens of seconds, so it is off by default); the RAM-consumer scan stops after 5 s and says so |
 | `tq reverify <project/root> --up-to <task_id>` | Enable root→target, disable other downstream, retry with skip report |
 | `tq locks [--json]` | Active `resources.locks` holders and waiters |
+| `tq init [NAME] [--root DIR]` | Register a folder (default: the current one) as a project and create its `experiments/operator_queue/` folder; the name defaults to the folder name. Refuses a name or root that is already registered. Replaces hand-editing `projects.yaml` |
 | `tq projects` | List registered projects (includes `set=` path when assigned) |
 | `tq set tree` | Print multilevel project-set tree + counts (from `projects.yaml` `set:`) |
 | `tq set show <path>` | Subtree members + frozen/paused |

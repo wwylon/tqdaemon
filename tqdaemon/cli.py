@@ -86,6 +86,7 @@ Tasks
   tq metrics <project/task_id> [--json] [--samples N]  UI/MCP progress payload
 
 Projects
+  tq init [NAME] [--root DIR]       Register DIR (default: current folder) as a project; creates its queue folder
   tq projects [--validate]          List registered projects
   tq set tree|show|assign|clear|rename|freeze|…  Project-set tree (not task group:)
   tq resync <project> [--worker ID] Force allowlisted file re-sync to workers
@@ -151,6 +152,8 @@ from tqdaemon._cli_helpers import (
 from tqdaemon._cli_project import *
 from tqdaemon._cli_task import *
 from tqdaemon._cli_worker import *
+from tqdaemon.flagparse import FlagError, parse_flags
+from tqdaemon.project_init import InitError, register
 
 # ── arg helpers (shared by command wrappers) ─────────────────────────────────
 
@@ -1237,6 +1240,26 @@ def _cmd_resync(home: Path, rest: list[str]) -> int:
     return cmd_resync(home, project, worker_id=opts["worker"], all_workers=bool(opts["all-workers"]))  # type: ignore[arg-type]
 
 
+def _cmd_init(home: Path, rest: list[str]) -> int:
+    usage = "tq init [NAME] [--root DIR]"
+    try:
+        opts, pos = parse_flags(rest, bools=(), values=("root",))
+    except FlagError as exc:
+        print(f"Error: {exc}. Usage: {usage}")
+        return 2
+    if len(pos) > 1 or (pos and str(pos[0]).startswith("-")):
+        print(f"Usage: {usage}")
+        return 2
+    try:
+        name, queue_dir = register(home, Path(opts["root"] or Path.cwd()), pos[0] if pos else None)
+    except InitError as exc:
+        print(f"Error: {exc}")
+        return 1
+    print(f"Registered project {name!r}; queue folder {queue_dir}")
+    print(f"Next: tq start   then   tq run --project {name} -- <command>   (see tq status)")
+    return 0
+
+
 def _cmd_projects(home: Path, rest: list[str]) -> int:
     validate = bool(rest and rest[0] == "validate")
     return cmd_projects(home, validate=validate)
@@ -2060,6 +2083,7 @@ COMMANDS: dict[str, Callable[[Path, list[str]], int]] = {
     "token": _cmd_token,
     "validate": _cmd_validate,
     "mcp": _cmd_mcp,
+    "init": _cmd_init,
     "projects": _cmd_projects,
     "set": _cmd_set,
     "resync": _cmd_resync,

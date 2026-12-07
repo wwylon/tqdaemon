@@ -1,0 +1,243 @@
+# Source of truth for the feature catalogue. `python scripts/build_docs.py` generates docs/features.md and the
+# README block from this file; CI fails when they are stale. One entry per user-visible capability.
+# since: version that shipped it (omit for features older than the 0.11 changelog). headline: true = README table.
+# doc: a docs path (optional #anchor) that proves the claim. example: 1-3 lines of YAML or CLI.
+groups:
+  - Safety and admission
+  - Ordering
+  - Restart and recovery
+  - Agents and MCP
+  - Alerts
+  - Operations
+
+features:
+  - id: ram-vram-admission
+    group: Safety and admission
+    headline: true
+    title: Starts a job only when it fits
+    pitch: Admits work on declared and measured CPU, RAM and GPU memory, so jobs wait instead of crashing the machine.
+    doc: docs/scheduler.md
+    example: |
+      resources: {cpu_cores: 4, ram_gib: 16, gpu_vram_gib: 8}
+
+  - id: cuda-settle
+    group: Safety and admission
+    title: Waits for GPU weights to finish loading
+    pitch: Reserves the memory a job is still loading, so the next job does not collide with it.
+    doc: docs/scheduler.md
+
+  - id: ollama-unload
+    group: Safety and admission
+    since: "0.11.0"
+    title: Frees the GPU from idle Ollama models
+    pitch: An opt-in setting asks resident Ollama models to unload before a GPU job that is blocked on VRAM.
+    doc: docs/scheduler.md
+    example: |
+      tq config set ollama_unload_url=http://127.0.0.1:11434
+
+  - id: thermal-guard
+    group: Safety and admission
+    headline: true
+    since: "0.13.0"
+    title: GPU temperature limit
+    pitch: New GPU jobs wait while a GPU is at or above your limit and start again when it is 3 degrees cooler.
+    doc: docs/scheduler.md#run-window-and-thermal-guard
+    example: |
+      tq config set gpu_temp_max_c=80
+
+  - id: run-window
+    group: Safety and admission
+    headline: true
+    since: "0.13.0"
+    title: Night-only jobs
+    pitch: A job with a run window starts only inside those local-time hours and waits otherwise.
+    doc: docs/task_standards.md
+    example: |
+      run_window: "22:00-07:00"
+
+  - id: why-waiting
+    group: Safety and admission
+    headline: true
+    since: "0.11.2"
+    title: Says why a job is waiting
+    pitch: "`tq why` and `tq explain` name the exact blocker (RAM, VRAM, lock, dependency, window) in one line."
+    doc: docs/operators/cli.md
+    example: |
+      tq why myproject/train
+
+  - id: gpu-leases
+    group: Safety and admission
+    since: "0.11.0"
+    title: GPU leases for interactive work
+    pitch: Run a one-off GPU command under the same admission as queued jobs.
+    doc: docs/operators/cli.md
+    example: |
+      tq gpu run --vram 3 -- python demo.py
+
+  - id: auto-ordering
+    group: Ordering
+    headline: true
+    since: "0.12.0"
+    title: Automatic queue ordering
+    pitch: On top of project priorities, nearly-done and short jobs go first, busy projects get fewer slots and CPU is shared fairly. Weights are in Settings.
+    doc: docs/scheduler.md
+
+  - id: dependencies
+    group: Ordering
+    title: Job dependencies
+    pitch: A job starts only after the jobs it depends on completed.
+    doc: docs/task_standards.md
+    example: |
+      depends_on: [preprocess]
+
+  - id: stop-choice
+    group: Ordering
+    since: "0.12.0"
+    title: Stops the cheapest job when it must stop one
+    pitch: After a lowered limit the scheduler stops the job that is cheapest to lose, counting checkpoints and how close it is to finishing.
+    doc: docs/scheduler.md
+
+  - id: checkpoint-restart
+    group: Restart and recovery
+    headline: true
+    title: Checkpoint and restart
+    pitch: Jobs that save checkpoints are stopped cleanly and resumed later instead of starting over.
+    doc: docs/task_standards.md
+    example: |
+      execution_semantics: checkpointable
+
+  - id: limit-restart
+    group: Restart and recovery
+    since: "0.12.0"
+    title: Restarts after a lowered limit
+    pitch: A job stopped because you lowered a running-task limit is queued again and restarts when there is room.
+    doc: docs/scheduler.md
+
+  - id: drain-handover
+    group: Restart and recovery
+    since: "0.11.0"
+    title: Restart the daemon without losing work
+    pitch: Drain mode stops new starts while running jobs finish, and a hand-over keeps running jobs alive across a daemon restart.
+    doc: docs/scheduler.md
+    example: |
+      tq drain on
+      tq stop-daemon --keep-runs
+
+  - id: missing-command-wait
+    group: Restart and recovery
+    since: "0.12.0"
+    title: Waits for a file that is being rebuilt
+    pitch: A job whose command or required file is missing stays queued and starts when it appears, instead of failing.
+    doc: docs/errors.md
+
+  - id: retry-backoff
+    group: Restart and recovery
+    title: Retries with backoff
+    pitch: Failed jobs can retry up to a limit, with exponential waiting between attempts.
+    doc: docs/task_standards.md
+    example: |
+      max_attempts: 3
+      retry_backoff_sec: 60
+
+  - id: mcp
+    group: Agents and MCP
+    headline: true
+    title: Built for coding agents
+    pitch: An MCP server lets Claude or Cursor submit a job and wait for it, with a structured reason when it cannot start.
+    doc: docs/mcp.md
+    example: |
+      submit_task / wait_for_task / why_not_running
+
+  - id: queue-plan
+    group: Agents and MCP
+    since: "0.12.0"
+    title: Queue plan and bulk archive tools
+    pitch: Agents can read the scheduler's order with its score breakdown and archive old tasks (dry run by default).
+    doc: docs/mcp.md
+
+  - id: idempotent-submit
+    group: Agents and MCP
+    title: Safe retries of submissions
+    pitch: A client key makes a repeated submit return the existing task instead of a duplicate.
+    doc: docs/mcp.md
+
+  - id: skill-pack
+    group: Agents and MCP
+    since: "0.11.2"
+    title: Agent skill pack
+    pitch: A ready skill file tells an agent when to queue work, how to wait and what not to do.
+    doc: docs/agents/TQDAEMON_SKILL.md
+
+  - id: project-messages
+    group: Alerts
+    since: "0.11.0"
+    title: Project messages
+    pitch: tqdaemon tells each project about failed tasks, odd resource hints and YAML warnings, and the project chooses where they land.
+    doc: docs/messaging.md
+
+  - id: triage-weekly
+    group: Alerts
+    since: "0.12.0"
+    title: Weekly clean-up request for old failures
+    pitch: Each project gets one message a week listing failed tasks older than a week, with the commands to archive, park or retry them.
+    doc: docs/messaging.md
+
+  - id: webhooks
+    group: Alerts
+    headline: true
+    since: "0.13.0"
+    title: Alerts to Telegram, Slack and Discord
+    pitch: Webhook channels with ready formats for Slack, Discord and Telegram, plus signed generic JSON.
+    doc: docs/messaging.md
+    example: |
+      format: telegram
+
+  - id: web-ui
+    group: Operations
+    headline: true
+    title: Web dashboard
+    pitch: Live queue, resources, logs, timeline and settings in the browser, with no build step and no cloud.
+    doc: docs/operators/web-ui.md
+
+  - id: tq-run
+    group: Operations
+    since: "0.11.2"
+    title: One-line jobs
+    pitch: Queue a command without writing a YAML file.
+    doc: docs/operators/cli.md
+    example: |
+      tq run --ram 8 --vram 4 -- python train.py
+
+  - id: tq-init
+    group: Operations
+    since: "0.13.1"
+    title: Register a project with one command
+    pitch: Run tq init in a folder and it becomes a project with its own queue folder.
+    doc: docs/operators/cli.md
+    example: |
+      cd path/to/your/project
+      tq init
+
+  - id: cpu-priority
+    group: Operations
+    since: "0.12.0"
+    title: Per-job CPU priority
+    pitch: A job can run at normal, below-normal or idle priority, so a background run does not slow your desktop.
+    doc: docs/task_standards.md
+    example: |
+      cpu_priority: idle
+
+  - id: remote-workers
+    group: Operations
+    title: Remote workers on your LAN
+    pitch: Other machines can join as workers and take jobs placed by the same queue.
+    doc: docs/WORKER_SETUP.md
+
+  - id: project-rename
+    group: Operations
+    since: "0.11.0"
+    title: Rename a project with its history
+    pitch: Tasks, runs and settings move with the new name.
+    doc: docs/operators/cli.md
+    example: |
+      tq project rename old new
