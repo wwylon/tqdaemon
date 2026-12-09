@@ -5,6 +5,7 @@ Implements initialize / tools/list / tools/call over JSON-RPC 2.0 newline messag
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -22,6 +23,9 @@ from tqdaemon.capacity import build_capacity
 from tqdaemon.db import get_config, open_db
 from tqdaemon.errors import block_kind as _block_kind
 from tqdaemon.jsonutil import json_list
+from tqdaemon.log_issues import extract_error_excerpt
+from tqdaemon.logio import tail_log_lines
+from tqdaemon.mutations import approve_op
 from tqdaemon.project_rename import resolve_project_in_home
 from tqdaemon.queries import build_task_health, list_attention, list_operator_tasks
 from tqdaemon.rows import has_col
@@ -372,6 +376,15 @@ TOOLS = [
         },
     },
     {
+        "name": "approve_task",
+        "description": "Grant one start to a task with requires_approval: true (tq.block.approval). Audited.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"project": {"type": "string"}, "task_id": {"type": "string"}},
+            "required": ["project", "task_id"],
+        },
+    },
+    {
         "name": "unhold_task",
         "description": "Clear a cooperative hold so the task can resume work.",
         "inputSchema": {
@@ -650,6 +663,27 @@ def _my_tasks(home: Path, args: dict[str, Any]) -> Any:
     total = len(rows)
     rows = rows[:limit]
     return {"tasks": rows, "items": rows, "count": len(rows), "total": total, "truncated": total > len(rows)}
+
+
+_ARTIFACT_HASH_MAX = 64 * 1024 * 1024
+_ARTIFACT_INLINE_MAX = 4096
+
+
+def _artifact_facts(path: Path) -> dict[str, Any]:
+    """size, sha256 (files up to 64 MiB) and the text of a small JSON/text file; empty for anything else."""
+    try:
+        if not path.is_file():
+            return {}
+        size = path.stat().st_size
+        facts: dict[str, Any] = {"size": size}
+        if size <= _ARTIFACT_HASH_MAX:
+            data = path.read_bytes()
+            facts["sha256"] = hashlib.sha256(data).hexdigest()
+            if size <= _ARTIFACT_INLINE_MAX and path.suffix.lower() in (".json", ".txt", ".md", ".csv", ".yaml"):
+                facts["text"] = data.decode("utf-8", errors="replace")
+        return facts
+    except OSError:
+        return {}
 
 
 def _attention(home: Path, args: dict[str, Any]) -> Any:
@@ -1181,6 +1215,14 @@ def _hold_task(home: Path, args: dict[str, Any]) -> Any:
     )
 
 
+def _approve_task(home: Path, args: dict[str, Any]) -> Any:
+    project = args.get("project") or ""
+    task_id = args.get("task_id") or ""
+    if not project or not task_id:
+        raise ValueError("project and task_id are required")
+    return approve_op(home, project, task_id)
+
+
 def _unhold_task(home: Path, args: dict[str, Any]) -> Any:
     from tqdaemon.mutations import unhold_op
 
@@ -1556,7 +1598,7 @@ def _task_result(home: Path, args: dict[str, Any]) -> Any:
             p = _P(str(a))
             if not p.is_absolute() and root is not None:
                 p = (_P(root) / p).resolve()
-            artifacts.append({"path": str(p), "exists": p.exists()})
+            artifacts.append({"path": str(p), "exists": p.exists(), **_artifact_facts(p)})
     except (OSError, TypeError, ValueError):
         pass
 
@@ -1595,6 +1637,10 @@ def _task_result(home: Path, args: dict[str, Any]) -> Any:
             out["stopped_by"] = run["stopped_by"]
         if summary:
             out["stop_summary"] = summary
+    if run and run["status"] != "completed" and run["log_path"]:
+        excerpt = extract_error_excerpt(tail_log_lines(run["log_path"], 400))
+        if excerpt:
+            out["error_excerpt"] = excerpt
     return out
 
 
@@ -1791,6 +1837,7 @@ _HANDLERS: dict[str, Any] = {
     "stop_task": _stop_task,
     "hold_task": _hold_task,
     "unhold_task": _unhold_task,
+    "approve_task": _approve_task,
     "submit_task": _submit_task,
     "submit_matrix": _submit_task,
     "list_projects": _list_projects,

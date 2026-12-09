@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 
@@ -69,7 +70,9 @@ def test_edit_made_while_running_is_applied_after_it_finishes(env) -> None:
     _sync_project(db, proj, home=home)
     db.execute("UPDATE tasks SET status='running' WHERE project='p' AND task_id='t'")
     db.commit()
+    before = f.stat().st_mtime_ns
     f.write_text("task_id: t\ncommand: python\nargs: [new]\n", encoding="utf-8")
+    os.utime(f, ns=(before, before + 1_000_000_000))  # two quick writes can share a timestamp: the cache keys on it
     _sync_project(db, proj, home=home)  # running: edit cannot be applied yet
     assert "old" in db.execute("SELECT args FROM tasks WHERE task_id='t'").fetchone()[0]
     db.execute("UPDATE tasks SET status='completed' WHERE project='p' AND task_id='t'")

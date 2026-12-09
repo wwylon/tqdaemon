@@ -2,7 +2,7 @@
 
 Approximation of one scheduler tick: queue order is the real one (priority, fairshare),
 dependency and project-pause gates are applied, then each candidate is charged its
-*declared* resources against the live budget. Learned estimates, mutexes, services and
+*declared* resources against the live budget. Learned estimates, services and
 the P6 hold are not simulated, so a task shown as ``start`` may still be held back.
 
 Responses include ``approximate: true`` so callers (``tq why``, UI) do not treat a
@@ -14,7 +14,13 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from tqdaemon.filters import pool_limits, pool_size
+from tqdaemon.rows import row_resources
 from tqdaemon.sched_score import format_breakdown, order_queued
+
+
+def _locks(row: sqlite3.Row) -> set[str]:
+    return {str(x) for x in (row_resources(row).get("locks") or [])}
 
 
 def _gpu_budgets(conn: sqlite3.Connection, limits: dict[str, dict[str, float]]) -> dict[str, dict]:
@@ -77,6 +83,12 @@ def build_plan(
         cfg,
     )
     limits = get_all_project_limits(conn)
+    caps = pool_limits(cfg.get("pools") or "")
+    used_pools: dict[str, int] = {}
+    for r in running:
+        for name, n in (row_resources(r).get("pools") or {}).items():
+            used_pools[name] = used_pools.get(name, 0) + int(n)
+    held_locks: set[str] = set().union(*(_locks(r) for r in running)) if running else set()
     gpu_budget = _gpu_budgets(conn, limits)
     started_by_proj: dict[str, int] = {}
     entries: list[dict[str, Any]] = []
@@ -95,6 +107,16 @@ def build_plan(
             entry.update(verdict="blocked", reason=f"waiting on {dep}")
         elif cap > 0 and running_n >= cap:
             entry.update(verdict="blocked", reason=f"project limit: {running_n}/{cap} running")
+        elif _locks(row) & held_locks:
+            entry.update(verdict="blocked", reason=f"lock(s) held: {', '.join(sorted(_locks(row) & held_locks))}")
+        elif full := [
+            n
+            for n, w in (row_resources(row).get("pools") or {}).items()
+            if used_pools.get(n, 0) + w > (pool_size(n, caps) or 0)
+        ]:
+            entry.update(verdict="blocked", reason=f"pool(s) full: {', '.join(full)}")
+        elif row["requires_approval"] and not row["approved"]:
+            entry.update(verdict="blocked", reason="waiting for approval")
         else:
             cpu, ram, gpu = declared_resources(row)
             b = gpu_budget.get(proj)
@@ -111,6 +133,9 @@ def build_plan(
             ok, why = budget.fits(cpu, gpu, ram)
             if ok:
                 budget.reserve(cpu, gpu, ram)
+                held_locks |= _locks(row)
+                for name, n in (row_resources(row).get("pools") or {}).items():
+                    used_pools[name] = used_pools.get(name, 0) + int(n)
                 started_by_proj[proj] = started_by_proj.get(proj, 0) + 1
                 entry.update(verdict="start", reason="")
             else:

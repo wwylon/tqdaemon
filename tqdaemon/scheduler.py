@@ -36,6 +36,7 @@ from tqdaemon.backoff import backoff_left_bulk as _backoff_left_bulk
 from tqdaemon.db import (
     get_config,
 )
+from tqdaemon.dbtxn import rollback_quietly
 from tqdaemon.estimate import estimate_task_resources
 from tqdaemon.jsonutil import json_list
 from tqdaemon.models import (
@@ -614,6 +615,7 @@ def occupancy_from_running_rows(
     exclusive_task = ""
     exclusive_projects: dict[str, str] = {}
     running_locks: set[str] = set()
+    running_pools: dict[str, int] = {}
     for r in running_rows:
         proj = str(_row_get(r, "project", ""))
         if r is not None and _row_get(r, "exclusive", False):
@@ -629,6 +631,8 @@ def occupancy_from_running_rows(
         gpu0 = float(res0.get("gpu_vram_gib", 0.0))
         for lk in res0.get("locks") or []:
             running_locks.add(str(lk))
+        for pool, n in (res0.get("pools") or {}).items():
+            running_pools[pool] = running_pools.get(pool, 0) + int(n)
         n_running_by_proj[proj] = n_running_by_proj.get(proj, 0) + 1
         cpu_by_proj[proj] = cpu_by_proj.get(proj, 0.0) + cpu0
         ram_by_proj[proj] = ram_by_proj.get(proj, 0.0) + ram0
@@ -650,6 +654,7 @@ def occupancy_from_running_rows(
         "total_ram_declared": total_ram,
         "gpu_running_by_proj": gpu_running_by_proj,
         "running_locks": running_locks,
+        "running_pools": running_pools,
     }
 
 
@@ -1185,19 +1190,12 @@ def _local_admit_queued(
             _mark_attempts_exhausted(conn, exhausted)
         except Exception:  # noqa: BLE001 - admission bookkeeping is best-effort
             _log.debug("marking attempts exhausted failed", exc_info=True)
-            _rollback_quietly(conn)  # F-400: never leave partial updates holding the write lock
+            rollback_quietly(conn)  # F-400: never leave partial updates holding the write lock
         try:
             _flush_pending_blocks(conn, pending)
         except Exception:  # noqa: BLE001 - admission bookkeeping is best-effort
             _log.debug("flushing pending block reasons failed", exc_info=True)
-            _rollback_quietly(conn)
-
-
-def _rollback_quietly(conn) -> None:
-    try:
-        conn.rollback()
-    except sqlite3.Error:
-        pass
+            rollback_quietly(conn)
 
 
 def _mark_attempts_exhausted(conn, keys: list[tuple[str, str]]) -> None:
@@ -1229,6 +1227,7 @@ class _OccupancyState:
     total_cpu_declared: float = 0.0
     total_ram_declared: float = 0.0
     running_locks: set[str] = field(default_factory=set)
+    running_pools: dict[str, int] = field(default_factory=dict)
     n_unknown_running: int = 0
 
     @classmethod
@@ -1245,6 +1244,7 @@ class _OccupancyState:
             total_cpu_declared=float(occ["total_cpu_declared"]),
             total_ram_declared=float(occ["total_ram_declared"]),
             running_locks=set(occ["running_locks"]),
+            running_pools=dict(occ.get("running_pools") or {}),
         )
 
     def snapshot(self) -> dict[str, Any]:
@@ -1260,6 +1260,7 @@ class _OccupancyState:
             "gpu_by_proj": self.gpu_by_proj,
             "total_cpu_declared": self.total_cpu_declared,
             "total_ram_declared": self.total_ram_declared,
+            "running_pools": self.running_pools,
         }
 
     def add_ram(self, project: str, delta: float) -> None:
@@ -1278,9 +1279,12 @@ class _OccupancyState:
         unknown: bool,
         exclusive: bool,
         exclusive_project: bool,
+        pools: dict[str, int] | None = None,
     ) -> None:
         self.n_running += 1
         self.running_locks.update(locks)
+        for pool, n in (pools or {}).items():
+            self.running_pools[pool] = self.running_pools.get(pool, 0) + int(n)
         self.n_running_by_proj[project] = self.n_running_by_proj.get(project, 0) + 1
         self.cpu_by_proj[project] = self.cpu_by_proj.get(project, 0.0) + cpu
         self.gpu_by_proj[project] = self.gpu_by_proj.get(project, 0.0) + gpu
@@ -1723,6 +1727,7 @@ def _fit_and_start(p: _AdmitPass, row: Any, c: _Candidate) -> str:
         ram=c.ram,
         gpu=c.gpu,
         locks=task_locks,
+        pools=row_resources(row).get("pools") or {},
         unknown=bool(c._est["unknown"]),
         exclusive=c.exclusive,
         exclusive_project=c.exclusive_project,

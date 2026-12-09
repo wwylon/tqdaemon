@@ -39,7 +39,7 @@ FEED_PATH = "/api/messages.atom"
 _TOKEN_PREFIX = "tq_live_"  # noqa: S105 - public token prefix, not a secret
 
 # What a `write` token may POST. F-342: one table, consistent by kind - everything an operator does to a task or a
-# project's queue (stop/retry/force/start-now/hold/unhold/priority/enable, freeze/pause and their opposites, bulk
+# project's queue (stop/retry/force/start-now/hold/unhold/approve/priority/enable, freeze/pause and their opposites, bulk
 # and batch forms, rerun, suite/group retry) is allowed; changing the system itself (config, tokens, relocate,
 # rename, YAML editing, workers) is admin-only. `/api/docs` renders this table.
 _WRITE_PREFIXES = (
@@ -51,6 +51,7 @@ _WRITE_PREFIXES = (
     "/api/start-now/",
     "/api/hold/",
     "/api/unhold/",
+    "/api/approve/",
     "/api/enable/",
     "/api/priority/",
     "/api/mark-processed/",
@@ -1132,7 +1133,7 @@ def diff_runs(conn: sqlite3.Connection, a: int, b: int) -> dict[str, Any] | None
     # `_series` (sparkline samples) always differs between runs; compare the values, not the curves.
     mchg = {
         k: {"a": ma.get(k), "b": mb.get(k)}
-        for k in sorted((set(ma) | set(mb)) - {"_series", "_progress"})
+        for k in sorted((set(ma) | set(mb)) - {"_series", "_progress", "_checkpoint_at"})
         if ma.get(k) != mb.get(k)
     }
     if mchg:

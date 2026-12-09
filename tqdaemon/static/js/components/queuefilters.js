@@ -104,6 +104,20 @@ export function tqSyncStatusChips() {
     b.classList.toggle('active', /** @type {HTMLElement} */ (b).dataset.status === S.queueStatusFilter);
   });
 }
+/** Show per-status task counts (current view, ignoring the status filter) on the status chips. */
+export function tqSyncStatusChipCounts() {
+  const counts = S.queueStatusCounts;
+  document.querySelectorAll('#queue-filter-bar .filter-chip[data-status]').forEach(el => {
+    const b = /** @type {HTMLElement} */ (el);
+    if (!counts) { delete b.dataset.count; return; }
+    const st = b.dataset.status || '';
+    const n = st === 'all'
+      ? Object.values(counts).reduce((a, v) => a + (Number(v) || 0), 0)
+      : (Number(counts[st]) || 0);
+    b.dataset.count = String(n);
+    b.classList.toggle('chip-zero', n === 0);
+  });
+}
 export function tqApplySavedFilter(id) {
   const f = S.savedFilters.find(x => x.id === id);
   const pop = document.getElementById('saved-filters-pop');
@@ -239,6 +253,7 @@ export function tqSyncQueueChrome() {
   }
   tqRenderBulkBar();
   tqRenderFilterSummary();
+  tqSyncStatusChipCounts();
 }
 export function tqSyncSelectAll(rows) {
   const all = /** @type {HTMLInputElement | null} */ (document.getElementById('q-select-all'));

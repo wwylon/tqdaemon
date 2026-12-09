@@ -17,7 +17,7 @@ from typing import Any
 
 from tqdaemon.jsonutil import json_list
 
-SCHEMA_VERSION = 42
+SCHEMA_VERSION = 43
 
 # Queue status ordering (running first ... disabled last); shared by the web queue sort and the
 # matching expression index so SQLite can use the index (the expression must match exactly).
@@ -54,6 +54,9 @@ _CORE_CONFIG_KEYS = (
     "prevent_sleep",
     "gpu_first",
     "gpu_temp_max_c",
+    "cpu_temp_max_c",
+    "pause_on_battery",
+    "pools",
     "admission_drain",
     "ollama_unload_url",
     "require_token_local",
@@ -440,6 +443,9 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     # Start GPU tasks before CPU tasks (whatever their priority) while no GPU task runs.
     "gpu_first": 1,
     "gpu_temp_max_c": 0,
+    "cpu_temp_max_c": 0,
+    "pause_on_battery": 0,
+    "pools": "",
     # `tq drain on`: no new starts; running tasks finish.
     "admission_drain": 0,
     # T-209: empty = never unload Ollama models.
@@ -791,6 +797,9 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         _ensure_col(conn, task_columns, "tasks", "hung_task_k", "INTEGER")
         _ensure_col(conn, task_columns, "tasks", "expected_duration_sec", "INTEGER")
         _ensure_col(conn, task_columns, "tasks", "run_window", "TEXT NOT NULL DEFAULT ''")
+        _ensure_col(conn, task_columns, "tasks", "progress_timeout_sec", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_col(conn, task_columns, "tasks", "requires_approval", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_col(conn, task_columns, "tasks", "approved", "INTEGER NOT NULL DEFAULT 0")
         _ensure_col(conn, task_columns, "tasks", "finished_at", "TEXT")
         _ensure_col(conn, task_columns, "tasks", "schedule", "TEXT")
         _ensure_col(conn, task_columns, "tasks", "rearm_on", "TEXT NOT NULL DEFAULT ''")
@@ -917,6 +926,8 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         if "wall_sec" not in run_columns and len(run_columns) > 0:
             # G3: elapsed wall-clock seconds recorded at finalize time
             conn.execute("ALTER TABLE runs ADD COLUMN wall_sec INTEGER")
+        if "git_state" not in run_columns and len(run_columns) > 0:
+            conn.execute("ALTER TABLE runs ADD COLUMN git_state TEXT")  # schema 43
         # Run diff: spec snapshot (command, effective args, env *names* only - never values).
         for _col in ("spec_command", "args_json", "env_keys_json"):
             if _col not in run_columns and len(run_columns) > 0:
@@ -933,6 +944,12 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
             "WHERE project = NEW.project AND task_id = NEW.task_id))) "
             "WHERE run_id = NEW.run_id; "
             "END"
+        )
+
+        # One approval, one start: any new run row (local or remote) uses it up.
+        conn.execute(
+            "CREATE TRIGGER IF NOT EXISTS trg_runs_consume_approval AFTER INSERT ON runs "
+            "BEGIN UPDATE tasks SET approved = 0 WHERE project = NEW.project AND task_id = NEW.task_id AND approved = 1; END"
         )
 
         # F-058: fencing epoch for master_lease (daemon incarnation identity)

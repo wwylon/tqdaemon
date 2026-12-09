@@ -251,3 +251,34 @@ r.names = names;
     assert out["csv"][1][1] == 'p,t,failed,3,"d,1",,,,0'
     assert out["json"] == ["application/json", "p", None, 0, 3]
     assert out["names"] == ["queue.csv", "queue.json"]
+
+
+def test_status_chip_counts_follow_server_counts():
+    out = run_js(
+        _js(
+            "{}",
+            """
+const chips = ['all', 'queued', 'running', 'failed'].map(st => {
+  const c = { dataset: { status: st }, cls: new Set() };
+  c.classList = { toggle(k, on) { if (on) c.cls.add(k); else c.cls.delete(k); } };
+  return c;
+});
+const origQsa = doc.querySelectorAll.bind(doc);
+doc.querySelectorAll = sel => sel.includes('#queue-filter-bar .filter-chip[data-status]') ? chips : origQsa(sel);
+S.queueStatusCounts = { queued: 12, running: 3 };
+g.tqSyncStatusChipCounts();
+r.counts = chips.map(c => c.dataset.count);
+r.zero = chips.map(c => c.cls.has('chip-zero'));
+S.queueStatusCounts = { failed: 2 };
+g.tqSyncStatusChipCounts();
+r.changed = chips.map(c => c.dataset.count);
+S.queueStatusCounts = null;
+g.tqSyncStatusChipCounts();
+r.cleared = chips.map(c => 'count' in c.dataset);
+""",
+        )
+    )
+    assert out["counts"] == ["15", "12", "3", "0"]
+    assert out["zero"] == [False, False, False, True]
+    assert out["changed"] == ["2", "0", "0", "2"]
+    assert out["cleared"] == [False, False, False, False]

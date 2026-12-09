@@ -12,7 +12,7 @@ from tqdaemon.scheduler import SERVICE_PROBE_PENDING, check_services_cached, cle
 SVC = '[{"health_url": "http://127.0.0.1:9/"}]'
 
 
-def _wait(pred, timeout=5.0):
+def _wait(pred, timeout=30.0):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if pred():
@@ -38,7 +38,9 @@ def test_miss_returns_pending_and_probes_off_thread(monkeypatch):
     t0 = time.monotonic()
     assert check_services_cached(SVC, background=True) == (SERVICE_PROBE_PENDING, tqerr.BLOCK_SERVICE)
     assert check_services_cached(SVC, background=True)[0] == SERVICE_PROBE_PENDING  # deduped, still pending
-    assert time.monotonic() - t0 < 1.0
+    # A synchronous probe would block until release.wait(5) times out; 4 s still proves it did not,
+    # without failing on a loaded CI host (1 s did).
+    assert time.monotonic() - t0 < 4.0
     release.set()
     assert _wait(lambda: woke)
     assert seen and caller not in seen and len(seen) == 1
@@ -72,7 +74,7 @@ def test_ollama_ps_background_never_blocks(monkeypatch):
     url = "http://127.0.0.1:11434/api/ps"
     t0 = time.monotonic()
     assert scheduler._fetch_ollama_ps_models(url, background=True) is None
-    assert time.monotonic() - t0 < 1.0
+    assert time.monotonic() - t0 < 4.0  # the fetch would block on gate.wait(5)
     gate.set()
     assert _wait(lambda: scheduler._fetch_ollama_ps_models(url, background=True) == [{"name": "m"}])
     scheduler._ollama_ps_cache.clear()

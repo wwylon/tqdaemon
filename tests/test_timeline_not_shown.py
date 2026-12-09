@@ -46,3 +46,11 @@ def test_nothing_hidden_gives_empty_list(tmp_path: Path) -> None:
     db = open_db(tmp_path / "q.db")
     _mk_task(db, "p", "x")
     assert tf.forecast_timeline(db, hours=4, now=NOW)["not_shown"] == []
+
+
+def test_project_filter_sees_completed_dep_in_other_project(tmp_path: Path) -> None:
+    db = open_db(tmp_path / "q.db")
+    _mk_task(db, "up", "prep", status="completed")
+    _mk_task(db, "down", "train", depends_on=["up/prep"])
+    data = tf.forecast_timeline(db, hours=4, now=NOW, project="down")
+    assert [x["task_id"] for x in data["not_shown"]] == []

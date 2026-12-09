@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Run heavy jobs only at night — tqdaemon</title>
+  <meta name="description" content="Limit a job to night hours and hold GPU jobs while the card is hot, with one YAML field and one config value.">
+  <link rel="canonical" href="https://tqdaemon.dev/guides/run-jobs-at-night.html">
+  <style>body{font:16px/1.6 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#1a1a1a}pre{background:#f4f4f4;padding:.8rem;overflow:auto;border-radius:6px}a{color:#0b5cad}</style>
+</head>
+<body>
+  <p><a href="/">tqdaemon</a></p>
+  <h1>Run heavy jobs only at night</h1>
+  <p>Add a run window to a task YAML:</p>
+  <pre>run_window: "22:00-07:00"</pre>
+  <p>The time is the daemon's local time. Outside the window the task waits with <code>tq.block.window</code>. A task that is already running is not stopped when the window closes.</p>
+  <h2>Hold GPU jobs while the card is hot</h2>
+  <pre>tq config set gpu_temp_max_c=83</pre>
+  <p>New GPU jobs wait while a card is at or above the limit, and start again once it is more than 3 °C below it.</p>
+  <h2>See why a job is waiting</h2>
+  <pre>tq why &lt;project&gt;/&lt;task&gt;</pre>
+  <p><a href="oom-killed-overnight-jobs.html">Stop overnight jobs from being OOM-killed</a> · <a href="https://github.com/wwylon/tqdaemon/blob/main/docs/features.md">All features</a> · <a href="https://github.com/wwylon/tqdaemon">GitHub</a></p>
+</body>
+</html>

@@ -10,8 +10,8 @@
       "cli": ["plan", "why", "limits", "start-now", "force", "priority", "pause", "resume", "freeze", "unfreeze", "set", "locks", "fair-share", "deps", "lease", "gpu"]
     },
     "run": {
-      "mcp": ["enqueue_task", "retry_task", "retry_tasks", "patch_task", "stop_task", "hold_task", "unhold_task", "archive_tasks"],
-      "cli": ["start", "stop-daemon", "restart", "retry", "claim", "stop", "suspend", "hold", "unhold", "patch", "reverify", "remove", "group", "suite", "tag", "run"]
+      "mcp": ["enqueue_task", "retry_task", "retry_tasks", "patch_task", "stop_task", "hold_task", "unhold_task", "approve_task", "archive_tasks"],
+      "cli": ["start", "stop-daemon", "restart", "retry", "claim", "stop", "suspend", "approve", "hold", "unhold", "patch", "reverify", "remove", "group", "suite", "tag", "run"]
     },
     "wait_notify": {
       "mcp": ["wait_for_task", "drain_notifications", "drain_messages", "ack_message"],

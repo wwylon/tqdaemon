@@ -134,7 +134,7 @@ Use this map to choose a tool. Full schemas and examples follow below.
 
 - **Submit:** `submit_task`, `submit_matrix`, `list_projects`, `sync_project`, `validate_task_yaml`, `validate_queue`
 - **Admit:** `capacity`, `why_not_running`, `queue_plan`
-- **Run:** `enqueue_task`, `retry_task`, `retry_tasks`, `patch_task`, `stop_task`, `hold_task`, `unhold_task`, `archive_tasks`
+- **Run:** `enqueue_task`, `retry_task`, `retry_tasks`, `patch_task`, `stop_task`, `hold_task`, `unhold_task`, `approve_task`, `archive_tasks`
 - **Wait / notify:** `wait_for_task`, `drain_notifications`, `drain_messages`, `ack_message`
 - **Diagnose:** `diagnose`, `explain_error`, `task_result`, `report`, `hint_show`, `hint_reset`
 - **Observe:** `my_tasks`, `attention_list`, `task_health`, `queue_status`,
@@ -211,7 +211,7 @@ counts, broken/missing `depends_on` peers, attention items, and disabled tasks.
 
 ### `why_not_running`
 
-Why a task is (not) running: the scheduler's last `block_reason` / `last_error_code`, an unmet dependency, a paused or frozen project, `max_attempts`, and for queued tasks a dry-run verdict from `build_plan` (approximate: services, mutexes and the P6 hold are not simulated). Same as `tq why project/task --json` and `GET /api/tasks/<project>/<task_id>/why`.
+Why a task is (not) running: the scheduler's last `block_reason` / `last_error_code`, an unmet dependency, a paused or frozen project, `max_attempts`, and for queued tasks a dry-run verdict from `build_plan` (approximate: services and the P6 hold are not simulated). Same as `tq why project/task --json` and `GET /api/tasks/<project>/<task_id>/why`.
 
 | Arg | Required |
 |-----|----------|
@@ -239,7 +239,8 @@ Dry run of the next scheduler tick (same as `tq plan --json`): queued tasks in a
 
 Deep bundle for one task: recent runs, log tail, worker/lease info, plus a
 `metrics` object from the shared builder — the MCP equivalent of
-`tq diagnose project/task_id`.
+`tq diagnose project/task_id`. A failed run also returns `error_excerpt` (the lines
+that name the likely cause), and runs carry `git_state` (commit and uncommitted changes).
 
 ### `explain_error`
 
@@ -579,6 +580,10 @@ Ask a **running** task to idle in-process for a while (control `hold` + `until`)
 | `task_id` | **yes** | |
 | `duration_sec` | no | default `600` |
 | `reason` | no | optional operator note |
+
+### `approve_task`
+
+`{project, task_id}`: grant one start to a task with `requires_approval: true`. Same as `tq approve`.
 
 ### `unhold_task`
 

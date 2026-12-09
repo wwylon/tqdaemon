@@ -548,6 +548,7 @@ export async function refresh() {
 
     if (hasQueue) {
       S.queue = Array.isArray(q) ? q : (q.tasks || []); S.queueTotal = q.total || S.queue.length;
+      S.queueStatusCounts = (!Array.isArray(q) && q.status_counts) || null;
       S.brokenDeps = Array.isArray(q) ? [] : (q.broken_deps || []);
       _updateBrokenDepsBanner();
       if (!Array.isArray(q) && q.error === 'project_required_for_sort') {

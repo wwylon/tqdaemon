@@ -66,12 +66,10 @@ inline void progress(double pct, std::string_view msg = {}) {
   std::cout.flush();
 }
 
-// Structured metrics: prints `TQ_METRIC {"loss":0.124,"epoch":3}`; the daemon merges keys into
-// runs.metrics_json (last value per key wins). Keys are JSON-escaped; values are numbers.
-inline void metric(std::initializer_list<std::pair<std::string_view, double>> fields) {
-  if (fields.size() == 0) return;
+// One JSON object of numbers. Keys are JSON-escaped.
+inline std::string json_numbers(std::initializer_list<std::pair<std::string_view, double>> fields) {
   std::ostringstream ss;
-  ss << "TQ_METRIC {";
+  ss << "{";
   bool first = true;
   for (const auto& kv : fields) {
     if (!first) ss << ",";
@@ -84,8 +82,23 @@ inline void metric(std::initializer_list<std::pair<std::string_view, double>> fi
     ss << "\":" << std::setprecision(10) << kv.second;
   }
   ss << "}";
-  std::cout << ss.str() << std::endl;
-  std::cout.flush();
+  return ss.str();
+}
+
+// Structured metrics: prints `TQ_METRIC {"loss":0.124,"epoch":3}`; the daemon merges keys into
+// runs.metrics_json (last value per key wins).
+inline void metric(std::initializer_list<std::pair<std::string_view, double>> fields) {
+  if (fields.size() == 0) return;
+  std::cout << "TQ_METRIC " << json_numbers(fields) << std::endl;
+}
+
+// Appends one JSON line to TQ_METRICS_PATH without touching stdout (local runs). "pct" is progress,
+// a non-zero "checkpoint" marks a save, other keys are metrics. A no-op outside a tq run.
+inline void report_metrics(std::initializer_list<std::pair<std::string_view, double>> fields) {
+  const char* path = std::getenv("TQ_METRICS_PATH");
+  if (!path || !*path || fields.size() == 0) return;
+  std::ofstream out(path, std::ios::app | std::ios::binary);
+  out << json_numbers(fields) + "\n";
 }
 
 inline const char* env_or_null(const char* key) {

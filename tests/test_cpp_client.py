@@ -107,3 +107,20 @@ def test_parity_env_dry_run_operator_and_overwrite(tmp_path):
     assert "dry=1 op=alice" in out.stdout
     assert ckpt.read_text(encoding="utf-8") == '{"step":2}'
     assert not (tmp_path / "c.json.tmp").exists()
+
+
+def test_report_metrics_appends_json_lines_and_is_silent_outside_tq(tmp_path):
+    import json
+    import os
+
+    res, exe = _compile(
+        tmp_path,
+        '#include "tq_client.hpp"\n'
+        'int main(){ tq::report_metrics({{"pct", 40}, {"loss", 0.5}}); tq::report_metrics({{"checkpoint", 1}}); }\n',
+    )
+    assert res.returncode == 0, res.stderr
+    env = {k: v for k, v in os.environ.items() if k != "TQ_METRICS_PATH"}
+    assert subprocess.run([str(exe)], capture_output=True, env=env, timeout=30).stdout == b""
+    out = tmp_path / "m.jsonl"
+    subprocess.run([str(exe)], env={**env, "TQ_METRICS_PATH": str(out)}, timeout=30, check=True)
+    assert [json.loads(ln) for ln in out.read_text().splitlines()] == [{"pct": 40, "loss": 0.5}, {"checkpoint": 1}]

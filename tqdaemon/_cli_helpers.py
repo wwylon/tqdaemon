@@ -114,9 +114,7 @@ def _split_key(key: str, home: Path | None = None) -> tuple[str, str]:
 
 
 # Statuses where enabled=true does not admit a new run (need tq retry).
-_ENABLED_TERMINAL_STATUSES = frozenset(
-    {"completed", "failed", "interrupted", "stopped", "suspended", "unknown", "cancelled"}
-)
+from tqdaemon.task_service import ENABLED_TERMINAL_STATUSES as _ENABLED_TERMINAL_STATUSES
 
 # Post-sync summary: only statuses that usually need operator action.
 # completed+enabled is the normal steady state for finished experiments.

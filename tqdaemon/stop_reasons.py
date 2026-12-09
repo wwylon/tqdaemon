@@ -6,7 +6,9 @@ Operator-facing labels live in ``stop_summary``; this module only holds policy s
 from __future__ import annotations
 
 # tq forced the stop (cap, pressure, frozen, evict): an exit 0 afterwards is not a finished run.
-FORCED_STOP_REASONS = frozenset({"wall_clock_cap", "ram_hard", "vram_hard", "frozen", "frozen_restart", "evicted"})
+FORCED_STOP_REASONS = frozenset(
+    {"wall_clock_cap", "ram_hard", "vram_hard", "frozen", "frozen_restart", "evicted", "stalled"}
+)
 
 # Every stop tq itself initiated — finalize records ``stopped_by = "tq"``.
 # ``over_limit``: a lowered running-task cap (global, project or set) stopped the run; it restarts when there is room.

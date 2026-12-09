@@ -66,6 +66,7 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 | `admit_max_per_tick` | int | Max tasks started per scheduler tick (0 = no cap). |
 | `admit_settle_sec` | float | Pause between starts in one tick so memory readings settle (clamped to 2s; sleeps on the scheduler thread — F-270). |
 | `cpu_charge_measured` | int | Charge running tasks max(declared cpu_cores, measured cores) when admitting CPU tasks. |
+| `cpu_temp_max_c` | int | No new starts while the CPU is this hot, °C; Linux sensors only (0 = off). |
 | `default_task_ram_gib` | float | RAM assumed for a task with no declaration or history, GiB. |
 | `fairshare_halflife_days` | float | Half-life of past usage in fair-share ordering, days. |
 | `fairshare_weight` | float | How much fair share moves priority (0 = off, 1 = strong). |
@@ -75,10 +76,12 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 | `max_concurrent_unknown` | int | Max running tasks with no RAM estimate yet (0 = no cap). |
 | `max_queued_tasks_per_project` | int | Max queued tasks per project; extra YAMLs are skipped. |
 | `ollama_unload_url` | str | Ollama base URL (e.g. http://127.0.0.1:11434): unload its resident models when a GPU task is blocked on VRAM (empty = off). |
+| `pause_on_battery` | int | No new starts while this machine runs on battery. |
 | `placement_age_sec` | int | Queue age after which placement prefers any free worker, s. |
 | `placement_mode` | str | Remote worker placement: binpack or first_fit. |
 | `placement_prefer_last_worker` | int | Prefer the worker that ran the task last. |
 | `placement_shadow_mode` | int | Log best-fit placement decisions without applying them. |
+| `pools` | str | Sizes of resource pools used by resources.pools, e.g. hf_api=1,db=2. |
 | `reservation_max_ticks` | int | Ticks RAM/VRAM is held for the top waiting task (0 = no holds). |
 | `resource_predict_runs` | int | Past runs used to predict a task's RAM/VRAM. |
 | `scavenger_preempt_cooldown_sec` | int | Min seconds between scavenger preemptions. |

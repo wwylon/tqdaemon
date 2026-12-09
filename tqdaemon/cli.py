@@ -43,7 +43,7 @@ Tasks
                                     Export old finished tasks to <home>/archive/*.jsonl and drop them from the queue
   tq add <yaml> --project P         Enqueue from a YAML file (via master HTTP)
   tq submit <yaml> --project P      Alias for add
-  tq run [--project P] [--ram GiB] [--vram GiB] [--cpu N] -- <cmd…>
+  tq run [--project P] [--ram GiB] [--vram GiB] [--cpu N] [--follow] -- <cmd…>
                                     One-off: write ad-hoc YAML + enqueue (cwd project if --project omitted)
   tq validate [--fix] [--deep] [--json] [--project P] [path.yaml]  Lint YAMLs; --fix rewrites legacy keys; --deep also checks command, deps, host fit
   tq stop <project/task_id> [--force]  Graceful stop (checkpoints first)
@@ -51,6 +51,7 @@ Tasks
   tq stop --project P               Stop all running tasks in project P
   tq suspend <project/task_id>      Cooperative suspend (exit 75)
   tq hold <project/task_id> [--for SEC] [--reason TEXT]
+  tq approve <project/task_id>     Grant one start to a requires_approval task
                                     Cooperative in-process idle (keeps RAM/GPU; not project freeze)
   tq unhold <project/task_id>       Clear a cooperative hold
   tq retry <project/task_id> [--downstream] [--enable-downstream]
@@ -68,7 +69,7 @@ Tasks
   tq claim <project/task_id>        Take ownership (sets started_by from TQ_OPERATOR)
   tq version | tq --version         Print package version
   tq clone <project/task_id> <new_id> [--set k=v]  New task YAML copied from an existing task
-  tq diff <run_a> <run_b> [--json] Compare two runs (status, exit, duration, peak RAM/VRAM/CPU)
+  tq diff <run_a> <run_b> | <P/T> [--json]  Compare two runs (result, peaks, command, git state, metrics)
   tq why <project/task_id> [--json] Why a task is (not) running: block reason, deps, pause, dry-run verdict
   tq priority <project/task_id> <N> [--force]  Live priority (higher = sooner)
   tq logs <project/task_id> [--bytes N] [--grep PAT] [--jsonl] [-f]  Tail task log (-f follows until it settles; exit codes as `tq wait`)
@@ -153,6 +154,7 @@ from tqdaemon._cli_project import *
 from tqdaemon._cli_task import *
 from tqdaemon._cli_worker import *
 from tqdaemon.flagparse import FlagError, parse_flags
+from tqdaemon.mutations import approve_op
 from tqdaemon.project_init import InitError, register
 
 # ── arg helpers (shared by command wrappers) ─────────────────────────────────
@@ -527,6 +529,15 @@ def _cmd_suspend(home: Path, rest: list[str]) -> int:
     if bad is not None:
         return bad
     return cmd_suspend(home, key)
+
+
+def _cmd_approve(home: Path, rest: list[str]) -> int:
+    if len(rest) != 1 or "/" not in rest[0]:
+        print("Usage: tq approve <project/task_id>", file=sys.stderr)
+        return 2
+    result = approve_op(home, *rest[0].split("/", 1))
+    print(result.get("message") or f"Error: {result.get('error', result)}")
+    return 0 if result.get("ok") else 1
 
 
 def _cmd_hold(home: Path, rest: list[str]) -> int:
@@ -1953,13 +1964,14 @@ def _cmd_top(home: Path, rest: list[str]) -> int:
 
 
 def _cmd_diff(home: Path, rest: list[str]) -> int:
-    """tq diff <run_a> <run_b> [--json] — compare two runs field by field."""
+    """tq diff <run_a> <run_b> | <project/task_id> [--json] — compare two runs field by field."""
     as_json, rest = _pop_flag(rest, "--json")
-    if len(rest) != 2 or not all(a.isdigit() for a in rest):
-        print("Usage: tq diff <run_a> <run_b> [--json]  (run ids, see `tq status`)", file=sys.stderr)
+    by_task = len(rest) == 1 and "/" in rest[0]
+    if not by_task and (len(rest) != 2 or not all(a.isdigit() for a in rest)):
+        print("Usage: tq diff <run_a> <run_b> | <project/task_id> [--json]", file=sys.stderr)
         return 2
     from tqdaemon.db import open_ro
-    from tqdaemon.run_diff import diff_runs, render_diff
+    from tqdaemon.run_diff import diff_runs, last_two_runs, render_diff
 
     dbp = _db(home)
     if not dbp.exists():
@@ -1967,7 +1979,8 @@ def _cmd_diff(home: Path, rest: list[str]) -> int:
         return 3
     conn = open_ro(dbp)  # a diagnostic must never migrate the live DB
     try:
-        d = diff_runs(conn, int(rest[0]), int(rest[1]))
+        a, b = last_two_runs(conn, *rest[0].split("/", 1)) if by_task else (int(rest[0]), int(rest[1]))
+        d = diff_runs(conn, a, b)
     except LookupError as exc:
         print(str(exc), file=sys.stderr)
         return 3
@@ -2039,6 +2052,7 @@ COMMANDS: dict[str, Callable[[Path, list[str]], int]] = {
     "run": _cmd_run,
     "stop": _cmd_stop,
     "suspend": _cmd_suspend,
+    "approve": _cmd_approve,
     "hold": _cmd_hold,
     "unhold": _cmd_unhold,
     "pause": _cmd_pause,

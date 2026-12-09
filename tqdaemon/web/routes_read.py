@@ -13,6 +13,8 @@ from tqdaemon._db_tasks import bulk_prior_run_seconds, get_task
 from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.daemon_state import lifecycle_info
 from tqdaemon.failure_summary import failure_summary
+from tqdaemon.log_issues import extract_error_excerpt
+from tqdaemon.logio import tail_log_lines
 from tqdaemon.rows import has_col, row_get
 from tqdaemon.web.responses import format_server_timing
 
@@ -574,7 +576,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         if tab in ("queue", "dashboard"):
             q = self._get_queue(timings=phases, slim=True)
             payload["queue"] = {
-                **{k: q[k] for k in ("total", "limit", "offset", "error", "message") if k in q},
+                **{k: q[k] for k in ("total", "status_counts", "limit", "offset", "error", "message") if k in q},
                 "tasks": [_queue_row_dict(t) for t in q.get("tasks", [])],
             }
             _t = time.perf_counter()
@@ -1168,7 +1170,6 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
 
     def _serve_logs(self, path: str) -> None:
 
-        from tqdaemon.db import get_run
         from tqdaemon.logio import (
             DEFAULT_LOG_TAIL_BYTES,
             clamp_tail_bytes,
@@ -1182,16 +1183,11 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         except ValueError:
             self.send_error(400)
             return
-        row = get_run(self._rconn(), run_id)
-        if not row or not row["log_path"]:
-            self._clear_stale_txn()
-            row = get_run(self._rconn(), run_id)
-        if not row or not row["log_path"]:
-            self.send_error(404)
-            return
-        from tqdaemon.logio import readable_log
+        from tqdaemon.web.sse import run_log_path_or_404
 
-        log_path = readable_log(row["log_path"])  # gzip-retained logs read transparently
+        log_path = run_log_path_or_404(self, run_id)
+        if log_path is None:
+            return
         if not log_path.exists():
             self._text("(log file not yet created)")
             return
@@ -1483,6 +1479,10 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             )
             if summary:
                 task["stop_summary"] = summary
+            if row_get(last_run, "status") not in ("completed", "running"):
+                excerpt = extract_error_excerpt(tail_log_lines(row_get(last_run, "log_path"), 400))
+                if excerpt:
+                    task["error_excerpt"] = excerpt
         from tqdaemon._db_tasks import run_summary
         from tqdaemon.eta import task_eta
 

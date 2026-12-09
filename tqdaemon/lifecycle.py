@@ -10,7 +10,7 @@ from pathlib import Path
 
 from tqdaemon import config as tqconfig
 from tqdaemon import errors as tqerr
-from tqdaemon._db_tasks import get_task, set_task_error, transition_task
+from tqdaemon._db_tasks import _requeue_row, get_task, set_task_error, transition_task
 from tqdaemon._time import (
     _now,
     _ts,
@@ -181,6 +181,51 @@ def adopt_live_runs(conn, home: Path, projects: dict, *, graceful_sec: float = 3
         state = "running" if alive else "finished during the restart"
         print(f"[queue] {_ts()} adopted {task_key(*key)} run {row['run_id']} pid={row['pid']} ({state})", flush=True)
     return adopted
+
+
+# 0x40010004 (DBG_TERMINATE_PROCESS): the exit code Windows left on tasks that were ended from outside tq, together
+# with the daemon. A script does not exit with it by itself.
+OUTSIDE_KILL_EXIT_CODE = 0x40010004
+OUTSIDE_KILL_MAX_AGE_SEC = 86400
+OUTSIDE_KILL_MAX_REQUEUE = 3
+
+
+def requeue_killed_outside(conn: sqlite3.Connection, *, now: float) -> list[str]:
+    """Re-queue safe-to-re-run local tasks whose last run Windows ended from outside, within the last day.
+
+    Only ``idempotent`` / ``checkpointable`` tasks, and at most ``OUTSIDE_KILL_MAX_REQUEUE`` times in a row.
+    """
+    rows = conn.execute(
+        "SELECT r.run_id, r.project, r.task_id, r.finished_at FROM tasks t "
+        "JOIN runs r ON r.run_id = (SELECT MAX(run_id) FROM runs x WHERE x.project = t.project AND x.task_id = t.task_id) "
+        "WHERE t.status = 'failed' AND t.enabled = 1 AND t.idempotent = 1 "
+        "AND r.status = 'failed' AND r.worker_id IS NULL AND r.last_error_code = ? AND r.exit_code = ?",
+        (tqerr.RUN_NONZERO, OUTSIDE_KILL_EXIT_CODE),
+    ).fetchall()
+    requeued: list[str] = []
+    for row in rows:
+        try:
+            finished = datetime.fromisoformat(str(row["finished_at"])).timestamp()
+        except ValueError:
+            continue
+        if now - finished > OUTSIDE_KILL_MAX_AGE_SEC:
+            continue
+        earlier = conn.execute(
+            "SELECT last_error_code FROM runs WHERE project = ? AND task_id = ? AND run_id < ? "
+            "ORDER BY run_id DESC LIMIT ?",
+            (row["project"], row["task_id"], row["run_id"], OUTSIDE_KILL_MAX_REQUEUE),
+        ).fetchall()
+        if len(earlier) == OUTSIDE_KILL_MAX_REQUEUE and all(r[0] == tqerr.RUN_KILLED_OUTSIDE for r in earlier):
+            continue
+        if not _requeue_row(conn, row["project"], row["task_id"], require_enabled=True):
+            continue
+        conn.execute(
+            "UPDATE runs SET last_error_code = ?, error_category = ? WHERE run_id = ?",
+            (tqerr.RUN_KILLED_OUTSIDE, tqerr.classify_error(tqerr.RUN_KILLED_OUTSIDE, 1, "tq"), row["run_id"]),
+        )
+        requeued.append(task_key(row["project"], row["task_id"]))
+    conn.commit()
+    return requeued
 
 
 def requeue_orphaned_running(

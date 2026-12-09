@@ -13,6 +13,7 @@ class TaskResources:
     ram_gib: float = 0.0
     gpu_vram_gib: float = 0.0
     locks: tuple[str, ...] = field(default_factory=tuple)  # S2: named mutex names
+    pools: tuple[tuple[str, int], ...] = ()  # counting semaphores: (name, units)
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,8 @@ class QueueTask:
     overridable_args: tuple[str, ...] = field(default_factory=tuple)  # R2: flags the caller may override per-run
     hung_task_k: int | None = None  # S8: per-task override for global hung_task_k
     expected_duration_sec: int | None = None  # project hint; used as predicted duration until a run completes
+    progress_timeout_sec: int = 0  # stop a run silent for this long (0 = off)
+    requires_approval: bool = False  # each start waits for `tq approve`
     run_window: str = ""  # JSON list of "HH:MM-HH:MM" local-time windows; "" = any time
     schedule: dict | None = None  # S3: {cron: "0 2 * * *"} recurring re-queue
     rearm_on: str = ""  # S4: "upstream_success" — re-queue when depends_on peer completes

@@ -1162,6 +1162,7 @@ _POST_PREFIX: list[tuple[str, str, Callable[..., None]]] = [
     ("/api/stop/", "", lambda h, m, p, q: h._post_stop(p, q)),
     ("/api/hold/", "", lambda h, m, p, q: h._post_hold(p, q)),
     ("/api/unhold/", "", lambda h, m, p, q: h._post_unhold(p, q)),
+    ("/api/approve/", "", lambda h, m, p, q: h._post_approve(p, q)),
     ("/api/retry/", "", lambda h, m, p, q: h._post_legacy_retry(m)),
     ("/api/force/", "", lambda h, m, p, q: h._post_force(m)),
     ("/api/start-now/", "", lambda h, m, p, q: h._post_force(m, start_now=True)),

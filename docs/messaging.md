@@ -62,7 +62,9 @@ outside tqdaemon's own home until a project or the operator subscribes a file or
 | `mcp` | pull | Built in. MCP `drain_messages` (cursor `since_id`, long-poll `wait_sec`) and `ack_message`. |
 | `dir` | push, one file per message | `path` (template), `format: markdown-fm` (default, the house inbox format) or `json`, `priority: {action: P1, warn: P2, info: P3}`, `to`, `from`, `domain`, `create` |
 | `jsonl` | push, append | `path` (default `{root}/.tqdaemon/messages.jsonl`) |
-| `webhook` | push, HTTP POST | `url`, `format: generic` (JSON `tqdaemon.message/1`) / `slack` / `discord` / `telegram`, `secret_env` (env var holding an HMAC key → `X-TQ-Signature: sha256=…`) |
+| `webhook` | push, HTTP POST | `url`, `format: generic` (JSON `tqdaemon.message/1`) / `slack` / `discord` / `telegram` / `ntfy`, `secret_env` (env var holding an HMAC key → `X-TQ-Signature: sha256=…`) |
+
+**ntfy.** `format: ntfy` takes the topic URL (`url: https://ntfy.sh/my-topic`, or your own server). `warn` is sent with high priority and `action` with urgent.
 
 **Telegram.** `format: telegram` needs `token_env` (the name of an environment variable that holds the bot token) and
 `chat_id`, and no `url`. The daemon posts to `https://api.telegram.org/bot{env:TOKEN_ENV}/sendMessage` and reads the

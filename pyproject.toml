@@ -1,6 +1,6 @@
 [project]
 name = "tqdaemon"
-version = "0.13.1"
+version = "0.14.0"
 description = "Local resource-aware task queue daemon (CLI, web UI, MCP, remote workers)"
 license = "MIT"
 readme = "README.md"
@@ -148,7 +148,7 @@ ignore = [
 
 [tool.ruff.lint.mccabe]
 # D3 ratchet: target ≤40. Residuals above 40 carry `# noqa: C901` (run_daemon, admit, sync, forecast).
-max-complexity = 40
+max-complexity = 34
 
 [tool.ruff.lint.per-file-ignores]
 # Intentional star imports of the _cli_* command modules.

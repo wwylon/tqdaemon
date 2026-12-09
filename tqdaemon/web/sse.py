@@ -23,6 +23,55 @@ _STATUS_SNAP_TTL_SEC = 2.0
 _log = logging.getLogger(__name__)
 
 
+def sse_write_lines(wfile: Any, text: str, event_id: int | None = None) -> bool:
+    """Write *text* as one SSE event (data lines capped at 4 KiB); False when the client is gone."""
+    # Cap individual SSE data lines to 4 KiB — very long lines
+    # (e.g. 256 KB) cause EventSource parsers to buffer enormous
+    # frames; wrapping keeps each data: line browser-friendly.
+    # Lines split on newline only (the CR of CRLF is dropped): splitlines() would
+    # also break on form feeds and other separators that are not line ends in a log.
+    _SSE_LINE_CAP = 4096
+    # F-207: bare CR progress lines must not land inside SSE data: (EventSource
+    # treats CR as a frame break). Normalize before splitting.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if text.endswith("\n"):
+        text = text[:-1]  # a final newline ends the last line; it is not an extra empty line
+    try:
+        if event_id is not None:
+            # The byte offset lets a reconnecting EventSource resume via Last-Event-ID.
+            wfile.write(f"id: {event_id}\n".encode())
+        for line in text.split("\n"):
+            if len(line) <= _SSE_LINE_CAP:
+                wfile.write(f"data: {line}\n".encode())
+            else:
+                for i in range(0, len(line), _SSE_LINE_CAP):
+                    wfile.write(f"data: {line[i : i + _SSE_LINE_CAP]}\n".encode())
+        wfile.write(b"\n")
+        wfile.flush()
+        return True
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        return False
+
+
+def run_log_path_or_404(handler: Any, run_id: int) -> Any:
+    """Readable log path of *run_id* (gzip-retained logs too), or None after sending 404.
+
+    Retries once after clearing a leftover read snapshot (see ``_clear_stale_txn``): the run
+    row may have been written after this connection's snapshot began.
+    """
+    from tqdaemon.db import get_run
+    from tqdaemon.logio import readable_log
+
+    row = get_run(handler._rconn(), run_id)
+    if not row or not row["log_path"]:
+        handler._clear_stale_txn()
+        row = get_run(handler._rconn(), run_id)
+    if not row or not row["log_path"]:
+        handler.send_error(404)
+        return None
+    return readable_log(row["log_path"])
+
+
 def clear_status_snapshot_cache() -> None:
     """Test helper."""
     with _status_snap_lock:
@@ -91,19 +140,9 @@ class SSEMixin:
     def _stream_log_sse_body(self, run_id: int) -> None:
         import time as _time
 
-        from tqdaemon.db import get_run
-
-        row = get_run(self._rconn(), run_id)
-        if not row or not row["log_path"]:
-            # One retry after clearing a leftover snapshot (see _clear_stale_txn).
-            self._clear_stale_txn()
-            row = get_run(self._rconn(), run_id)
-        if not row or not row["log_path"]:
-            self.send_error(404)
+        log_path = run_log_path_or_404(self, run_id)
+        if log_path is None:
             return
-        from tqdaemon.logio import readable_log
-
-        log_path = readable_log(row["log_path"])
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -112,32 +151,7 @@ class SSEMixin:
         self.end_headers()
 
         def _send(text: str, event_id: int | None = None) -> bool:
-            # Cap individual SSE data lines to 4 KiB — very long lines
-            # (e.g. 256 KB) cause EventSource parsers to buffer enormous
-            # frames; wrapping keeps each data: line browser-friendly.
-            # Lines split on newline only (the CR of CRLF is dropped): splitlines() would
-            # also break on form feeds and other separators that are not line ends in a log.
-            _SSE_LINE_CAP = 4096
-            # F-207: bare CR progress lines must not land inside SSE data: (EventSource
-            # treats CR as a frame break). Normalize before splitting.
-            text = text.replace("\r\n", "\n").replace("\r", "\n")
-            if text.endswith("\n"):
-                text = text[:-1]  # a final newline ends the last line; it is not an extra empty line
-            try:
-                if event_id is not None:
-                    # The byte offset lets a reconnecting EventSource resume via Last-Event-ID.
-                    self.wfile.write(f"id: {event_id}\n".encode())
-                for line in text.split("\n"):
-                    if len(line) <= _SSE_LINE_CAP:
-                        self.wfile.write(f"data: {line}\n".encode())
-                    else:
-                        for i in range(0, len(line), _SSE_LINE_CAP):
-                            self.wfile.write(f"data: {line[i : i + _SSE_LINE_CAP]}\n".encode())
-                self.wfile.write(b"\n")
-                self.wfile.flush()
-                return True
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                return False
+            return sse_write_lines(self.wfile, text, event_id)
 
         try:
             self.wfile.write(b"retry: 3000\n\n")  # reconnect delay hint for EventSource

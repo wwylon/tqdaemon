@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>tqdaemon</Name>
+  <Repository>OWNER/tqdaemon</Repository>
+  <Registry>https://hub.docker.com/r/OWNER/tqdaemon</Registry>
+  <Network>bridge</Network>
+  <Overview>Local resource-aware task queue: jobs start only when CPU, RAM, VRAM and GPU temperature allow. Web UI, CLI, MCP.</Overview>
+  <Category>Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8765]/</WebUI>
+  <Support>https://github.com/wwylon/tqdaemon/issues</Support>
+  <Project>https://tqdaemon.dev/</Project>
+  <ExtraParams>--runtime=nvidia</ExtraParams>
+  <Config Name="Web UI" Target="8765" Default="8765" Mode="tcp" Description="Web UI port" Type="Port" Display="always" Required="true">8765</Config>
+  <Config Name="Auth token" Target="TQ_AUTH_TOKEN" Default="" Mode="" Description="Long random string; required, the UI listens on all interfaces" Type="Variable" Display="always" Required="true"></Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/tqdaemon" Mode="rw" Description="Queue database, logs, messages" Type="Path" Display="always" Required="true">/mnt/user/appdata/tqdaemon</Config>
+</Container>

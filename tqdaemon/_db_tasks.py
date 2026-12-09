@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from tqdaemon import errors as tqerr
 from tqdaemon import spec_blocks
 from tqdaemon._time import _now  # canonical ISO timestamp helper
 from tqdaemon.deprefs import row_dep_refs
@@ -311,6 +312,8 @@ _UPSERT_TASK_COLUMNS = (
     "expected_duration_sec",
     "predicted_duration_sec",
     "run_window",
+    "progress_timeout_sec",
+    "requires_approval",
 )
 # Not refreshed from YAML on conflict: identity, live status (CASE below), first-enqueue time.
 _UPSERT_KEEP = frozenset({"project", "task_id", "status", "enqueued_at", "predicted_duration_sec"})
@@ -327,6 +330,11 @@ _UPSERT_TASK_SQL = f"""
                 ELSE tasks.status
             END,
             args_override      = CASE WHEN excluded.args != tasks.args THEN NULL ELSE tasks.args_override END,
+            -- An approval covers what was approved: a changed command, args or env needs a new one.
+            approved           = CASE
+                WHEN excluded.command != tasks.command OR excluded.args != tasks.args OR excluded.env != tasks.env THEN 0
+                ELSE tasks.approved
+            END,
             -- The YAML hint stands in for history until a run completes (history then overwrites it).
             predicted_duration_sec = CASE
                 WHEN tasks.predicted_duration_sec IS NULL
@@ -346,6 +354,7 @@ def _upsert_task_params(task: QueueTask) -> tuple:
             "ram_gib": task.resources.ram_gib,
             "gpu_vram_gib": task.resources.gpu_vram_gib,
             "locks": list(task.resources.locks),
+            "pools": dict(task.resources.pools),
         }
     )
     now = _now()
@@ -408,6 +417,8 @@ def _upsert_task_params(task: QueueTask) -> tuple:
         task.expected_duration_sec,
         float(task.expected_duration_sec) if task.expected_duration_sec else None,
         task.run_window or "",
+        task.progress_timeout_sec,
+        int(task.requires_approval),
     )
 
 
@@ -1114,10 +1125,27 @@ def retry_tasks_batch(
 CAP_AUTO_RETRY_SEMANTICS = frozenset({"checkpointable", "idempotent"})
 
 
+def _capped_twice_without_progress(conn: sqlite3.Connection, project: str, task_id: str) -> bool:
+    """The last two runs both hit the cap, saved no checkpoint, and the second got no further than the first.
+
+    Only for tasks that report progress: silence alone does not show that nothing was done.
+    """
+    rows = conn.execute(
+        "SELECT progress_pct, last_error_code, metrics_json FROM runs "
+        "WHERE project = ? AND task_id = ? ORDER BY run_id DESC LIMIT 2",
+        (project, task_id),
+    ).fetchall()
+    if len(rows) < 2 or any(r["last_error_code"] != tqerr.RUN_CAP for r in rows):
+        return False
+    if any(r["progress_pct"] is None or '"_checkpoint_at"' in (r["metrics_json"] or "") for r in rows):
+        return False
+    return float(rows[0]["progress_pct"]) <= float(rows[1]["progress_pct"])
+
+
 def apply_cap_auto_retry(conn: sqlite3.Connection, project: str, task_id: str) -> str:
     """After a wall-clock cap interrupt: optionally re-queue.
 
-    Returns ``queued``, ``exhausted``, or ``skipped``.
+    Returns ``queued``, ``exhausted``, ``no_progress``, or ``skipped``.
     Keeps ``last_error_code=tq.run.cap`` while grinding so ``tq list`` shows why.
     """
     row = get_task(conn, project, task_id)
@@ -1150,6 +1178,13 @@ def apply_cap_auto_retry(conn: sqlite3.Connection, project: str, task_id: str) -
         )
         conn.commit()
         return "exhausted"
+    if _capped_twice_without_progress(conn, project, task_id):
+        conn.execute(
+            "UPDATE tasks SET last_error_code = ?, block_reason = ?, updated_at = ? WHERE project = ? AND task_id = ?",
+            (tqerr.RUN_CAP_NO_PROGRESS, tqerr.describe(tqerr.RUN_CAP_NO_PROGRESS), _now(), project, task_id),
+        )
+        conn.commit()
+        return "no_progress"
     cur = conn.execute(
         "UPDATE tasks SET status = 'queued', "
         "cap_auto_retry_count = COALESCE(cap_auto_retry_count, 0) + 1, "

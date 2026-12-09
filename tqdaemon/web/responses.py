@@ -534,6 +534,13 @@ def _queue_where_clause(
     return where_sql, params
 
 
+def _queue_status_counts(conn: sqlite3.Connection, *, join: str = "", **filters: Any) -> dict[str, int]:
+    """Task count per status for the queue view's filters minus the status filter (status chips)."""
+    where_sql, params = _queue_where_clause(conn, **filters)
+    sql = f"SELECT t.status, COUNT(*) AS n FROM tasks t {join} {where_sql} GROUP BY t.status"  # noqa: S608
+    return {str(r[0]): int(r[1]) for r in conn.execute(sql, params).fetchall()}
+
+
 def _get_queue_response(
     conn: sqlite3.Connection,
     *,
@@ -607,6 +614,18 @@ def _get_queue_response(
     else:
         count_sql = f"SELECT COUNT(*) FROM tasks t {where_sql}"  # noqa: S608
     total = conn.execute(count_sql, params).fetchone()[0]
+    status_counts = _queue_status_counts(
+        conn,
+        project=project,
+        projects=projects,
+        search=search,
+        worker=worker,
+        tag=tag,
+        group=group,
+        started_by=started_by,
+        hide_blocked=hide_blocked,
+        join=_lr_join if worker else "",
+    )
 
     use_deps_sort = sort == "deps"
     use_order_sort = sort == "order"
@@ -615,6 +634,7 @@ def _get_queue_response(
         return {
             "tasks": [],
             "total": total,
+            "status_counts": status_counts,
             "limit": limit,
             "offset": offset,
             "error": "project_required_for_sort",
@@ -832,6 +852,7 @@ def _get_queue_response(
     return {
         "tasks": result,
         "total": total,
+        "status_counts": status_counts,
         "limit": limit,
         "offset": offset,
         "broken_deps": broken,

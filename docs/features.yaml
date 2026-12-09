@@ -187,7 +187,7 @@ features:
     headline: true
     since: "0.13.0"
     title: Alerts to Telegram, Slack and Discord
-    pitch: Webhook channels with ready formats for Slack, Discord and Telegram, plus signed generic JSON.
+    pitch: Webhook channels with ready formats for Slack, Discord, Telegram and ntfy, plus signed generic JSON.
     doc: docs/messaging.md
     example: |
       format: telegram
@@ -241,3 +241,119 @@ features:
     doc: docs/operators/cli.md
     example: |
       tq project rename old new
+
+  - id: docker
+    group: Operations
+    title: Runs in a container
+    pitch: Files to build the daemon and web UI as a Docker image; tasks run inside the container.
+    doc: docs/operators/docker.md
+    example: |
+      docker compose up -d
+
+  - id: approval-gate
+    group: Safety and admission
+    title: Jobs that wait for approval
+    pitch: "A job marked this way stays queued until you or an agent approves it."
+    doc: docs/task_standards.md
+    example: |
+      requires_approval: true
+      tq approve myproject/deploy
+
+  - id: resource-pools
+    group: Safety and admission
+    title: Named resource pools
+    pitch: "Limit how many jobs share something countable, such as an API quota."
+    doc: docs/task_standards.md
+    example: |
+      tq config set pools=hf_api=2
+
+  - id: host-pause
+    group: Safety and admission
+    title: Pause on battery or a hot CPU
+    pitch: "New jobs wait while the machine runs on battery or the CPU is above your temperature limit."
+    doc: docs/operators/config-reference.md
+    example: |
+      tq config set pause_on_battery=1 cpu_temp_max_c=85
+
+  - id: progress-timeout
+    group: Restart and recovery
+    title: Stops stalled jobs
+    pitch: "A job that prints nothing for the time you set is stopped."
+    doc: docs/task_standards.md
+    example: |
+      progress_timeout_sec: 1800
+
+  - id: outside-kill-retry
+    group: Restart and recovery
+    title: Re-queues jobs killed from outside
+    pitch: "After a daemon start, safe-to-repeat jobs that Windows ended from outside are queued again."
+    doc: docs/task_standards.md
+
+  - id: cap-no-progress
+    group: Restart and recovery
+    title: No endless time-limit retries
+    pitch: "A job that keeps hitting its time limit without getting further is not retried for ever."
+    doc: docs/errors.md
+
+  - id: error-excerpt
+    group: Agents and MCP
+    title: The likely cause of a failure
+    pitch: "Diagnostics return the lines that name the error, so nobody has to read the whole log."
+    doc: docs/mcp.md
+    example: |
+      tq diagnose myproject/train
+
+  - id: artifact-facts
+    group: Agents and MCP
+    title: Facts about result files
+    pitch: "Over MCP, task results list each declared artifact with size and checksum, and include small text files."
+    doc: docs/task_standards.md
+
+  - id: run-diff
+    group: Operations
+    title: Compare two runs
+    pitch: "See what changed between runs: arguments, git state, resources and metrics."
+    doc: docs/operators/cli.md
+    example: |
+      tq diff myproject/train
+
+  - id: git-state
+    group: Operations
+    title: Records the code version of each run
+    pitch: "Every run stores the git commit and whether there were uncommitted changes."
+    doc: docs/operators/cli.md
+
+  - id: run-follow
+    group: Operations
+    title: Queue a command and watch it
+    pitch: "Queue a one-off command and stay attached to it."
+    doc: docs/operators/cli.md
+    example: |
+      tq run --follow -- python train.py
+
+  - id: matrix-reduce
+    group: Operations
+    title: A final step after a parameter sweep
+    pitch: "One extra job runs after every job of a matrix has finished."
+    doc: docs/task_standards.md
+    example: |
+      matrix:
+        seed: [0, 1, 2]
+        reduce: {command: python, args: [merge.py]}
+
+  - id: matrix-max-parallel
+    group: Operations
+    title: Cap how much of a sweep runs at once
+    since: "0.14.0"
+    pitch: "A matrix may say how many of its jobs run at the same time."
+    doc: docs/task_standards.md
+    example: |
+      matrix:
+        seed: [0, 1, 2, 3, 4, 5, 6, 7]
+        max_parallel: 2
+
+  - id: run-metrics
+    group: Operations
+    title: Jobs report their own numbers
+    pitch: "A local job writes metrics to the file named by TQ_METRICS_PATH and they appear with the run."
+    doc: docs/task_standards.md

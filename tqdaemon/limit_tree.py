@@ -168,8 +168,7 @@ def build_limit_tree(conn: sqlite3.Connection, projects: Mapping[str, Any] | Non
 def write_limit_node(conn: sqlite3.Connection, kind: str, path: str, fields: Mapping[str, Any]) -> str | None:
     """Set cap fields on one node (0 / empty clears). Returns an error message or None."""
     from tqdaemon.config import validate_config
-    from tqdaemon.db import clear_config_cache, get_project_limits, set_config, set_project_limit
-    from tqdaemon.project_limits import set_set_limit
+    from tqdaemon.db import clear_config_cache, get_project_limits, set_config, set_project_limit, set_set_limit
 
     allowed = tuple(ROOT_KEYS) if kind == "root" else ALL_FIELDS
     vals: dict[str, float] = {}

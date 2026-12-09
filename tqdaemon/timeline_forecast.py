@@ -242,6 +242,35 @@ class _Active:
     lane: int
 
 
+def _dep_statuses(conn: sqlite3.Connection, rows: list[Any]) -> tuple[set[tuple[str, str]], dict[tuple[str, str], str]]:
+    """Status of every task the given rows depend on (and of the rows themselves).
+
+    Reads only those keys instead of the whole task history, and across projects, so a
+    project-filtered forecast still sees a completed dependency in another project.
+    """
+    want: dict[str, set[str]] = {}
+    for row in rows:
+        proj = row["project"] or ""
+        want.setdefault(proj, set()).add(row["task_id"] or "")
+        for col in ("depends_on", "depends_on_any"):
+            for ref in _parse_json_list(row[col]):
+                dp, dt = _dep_key(ref, proj)
+                want.setdefault(dp, set()).add(dt)
+    completed: set[tuple[str, str]] = set()
+    status_by_key: dict[tuple[str, str], str] = {}
+    for proj, tids in want.items():
+        ids = sorted(tids)
+        for i in range(0, len(ids), 500):
+            chunk = ids[i : i + 500]
+            sql = f"SELECT task_id, status FROM tasks WHERE project = ? AND task_id IN ({','.join('?' * len(chunk))})"  # noqa: S608
+            for r in conn.execute(sql, [proj, *chunk]).fetchall():
+                k = (proj, r["task_id"] or "")
+                status_by_key[k] = str(r["status"] or "")
+                if r["status"] == "completed":
+                    completed.add(k)
+    return completed, status_by_key
+
+
 def _load_candidates(
     conn: sqlite3.Connection,
     *,
@@ -255,16 +284,6 @@ def _load_candidates(
     ``extra``: ``hidden`` (queued tasks skipped up front: paused/frozen project) and
     ``status`` ((project, task_id) -> status, for explaining unmet dependencies).
     """
-    completed: set[tuple[str, str]] = set()
-    status_by_key: dict[tuple[str, str], str] = {}
-    for row in conn.execute(
-        "SELECT project, task_id, status FROM tasks" + (" WHERE project = ?" if project else ""),  # noqa: S608
-        (project,) if project else (),
-    ).fetchall():
-        k = (row["project"] or "", row["task_id"] or "")
-        status_by_key[k] = str(row["status"] or "")
-        if row["status"] == "completed":
-            completed.add(k)
     hidden: list[dict[str, str]] = []
 
     sql = (
@@ -315,6 +334,7 @@ def _load_candidates(
         cron_sql += " AND project = ?"
         cron_args.append(project)
     cron_rows = list(conn.execute(cron_sql, cron_args).fetchall())
+    completed, status_by_key = _dep_statuses(conn, live_rows + cron_rows)
 
     # Bulk exact-task resource peaks for every candidate we might emit.
     est_keys: list[tuple[str, str]] = []

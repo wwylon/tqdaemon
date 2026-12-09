@@ -346,13 +346,42 @@ def blocked_projects(conn: sqlite3.Connection) -> list[str]:
 
 from tqdaemon.project_limits import (
     _PROJECT_LIMIT_FIELDS,
+    _set_limit_key,
     get_all_effective_project_limits,
     get_all_project_limits,
     get_all_set_limits,
     get_effective_project_limits,
     get_set_limits,
-    set_set_limit,
+    read_limit_fields,
 )
+
+
+def write_limit_key(conn: sqlite3.Connection, key: str, value: float | int, *, commit: bool) -> None:
+    """Store one limit (0 deletes it). On commit, drop the config cache so it applies now.
+
+    commit=False: the caller clears the cache after its own commit; clearing before the write
+    is visible lets another thread re-cache the old value for the whole TTL.
+    """
+    if value == 0:
+        conn.execute("DELETE FROM config WHERE key = ?", (key,))
+    else:
+        conn.execute("INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)", (key, json.dumps(value)))
+    if commit:
+        conn.commit()
+        clear_config_cache()
+
+
+def set_set_limit(
+    conn: sqlite3.Connection,
+    path: str,
+    field: str,
+    value: float | int,
+    *,
+    commit: bool = True,
+) -> None:
+    if field not in _PROJECT_LIMIT_FIELDS:
+        raise ValueError(f"Unknown set limit field: {field!r}")
+    write_limit_key(conn, _set_limit_key(path, field), value, commit=commit)
 
 
 def _limit_key(project: str, field: str) -> str:
@@ -369,38 +398,12 @@ def set_project_limit(
 ) -> None:
     if field not in _PROJECT_LIMIT_FIELDS:
         raise ValueError(f"Unknown project limit field: {field!r}")
-    key = _limit_key(project, field)
-    if value == 0:
-        conn.execute("DELETE FROM config WHERE key = ?", (key,))
-    else:
-        conn.execute(
-            "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
-            (key, json.dumps(value)),
-        )
-    if commit:
-        conn.commit()
-        clear_config_cache()  # limits are config keys: apply now, not after the cache TTL
-    # commit=False: the caller clears the cache after its own commit; clearing here, before the
-    # write is visible, let another thread re-cache the old value for the whole TTL.
+    write_limit_key(conn, _limit_key(project, field), value, commit=commit)
 
 
 def get_project_limits(conn: sqlite3.Connection, project: str) -> dict[str, float]:
     """Return {field: value} for this project; missing fields default to 0 (unlimited)."""
-    out: dict[str, float] = {f: 0.0 for f in _PROJECT_LIMIT_FIELDS}
-    keys = [_limit_key(project, f) for f in _PROJECT_LIMIT_FIELDS]
-    rows = conn.execute(
-        f"SELECT key, value FROM config WHERE key IN ({','.join('?' * len(keys))})",  # noqa: S608
-        keys,
-    ).fetchall()
-    prefix = f"project_limit_{project}_"
-    for r in rows:
-        field = r["key"][len(prefix) :]
-        if field in out:
-            try:
-                out[field] = float(json.loads(r["value"]))
-            except (TypeError, ValueError):
-                pass
-    return out
+    return read_limit_fields(conn, f"project_limit_{project}_")
 
 
 def with_gpu_usage(conn: sqlite3.Connection, project: str, limits: dict[str, float]) -> dict[str, float]:

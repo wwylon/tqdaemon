@@ -4,7 +4,7 @@
   "c901_noqa_max": 6,
   "function_level_tqdaemon_imports_max": 1024,
   "inline_json_loads_row_max": 23,
-  "ruff_max_complexity_max": 40,
+  "ruff_max_complexity_max": 34,
   "functions_over_150_lines_max": 25,
   "global_statements_max": 29,
   "relative_or_dotted_function_imports_max": 7,

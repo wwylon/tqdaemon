@@ -7,7 +7,9 @@ import threading as _threading
 from typing import Any
 
 from tqdaemon.config import cfg_bool
+from tqdaemon.dbtxn import rollback_quietly
 from tqdaemon.rows import has_col, row_get
+from tqdaemon.taskspec import WIN_RESERVED_NAMES
 
 # Broad shared namespace so method bodies keep working with minimal churn.
 from .deps import (
@@ -211,31 +213,7 @@ class WorkerRoutes:
         if not self._WORKER_ID_RE.match(str(worker_id)):
             self._json({"ok": False, "error": "Invalid worker_id: use [A-Za-z0-9_.-]{1,64}"}, 400)
             return
-        _WIN_RESERVED = {
-            "CON",
-            "PRN",
-            "AUX",
-            "NUL",
-            "COM1",
-            "COM2",
-            "COM3",
-            "COM4",
-            "COM5",
-            "COM6",
-            "COM7",
-            "COM8",
-            "COM9",
-            "LPT1",
-            "LPT2",
-            "LPT3",
-            "LPT4",
-            "LPT5",
-            "LPT6",
-            "LPT7",
-            "LPT8",
-            "LPT9",
-        }
-        if str(worker_id).upper() in _WIN_RESERVED:
+        if str(worker_id).upper() in WIN_RESERVED_NAMES:
             self._json({"ok": False, "error": f"worker_id {worker_id!r} is a reserved device name"}, 400)
             return
         os_val = data.get("os", "any")
@@ -905,10 +883,7 @@ class WorkerRoutes:
                 _log_seq_cache_set(_db_key, run_id, seq)
                 _apply_pending_log_chunk(log_path, seq)
         except Exception:
-            try:
-                wdb.rollback()
-            except sqlite3.Error:
-                pass
+            rollback_quietly(wdb)
             raise
         finally:
             wdb.close()

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-import sqlite3
 from typing import Any
 
 from tqdaemon._db_tasks import get_task_status
 from tqdaemon.config import cfg_bool
+from tqdaemon.dbtxn import rollback_quietly
 from tqdaemon.dt_utils import iso_utc
 from tqdaemon.fsutil import atomic_write_text
+from tqdaemon.mutations import approve_task_row
 from tqdaemon.operator_features import rotate_token
 from tqdaemon.yaml_history import save_previous
 
@@ -162,10 +163,7 @@ class WriteRoutes:
             wdb.commit()
             clear_config_cache()
         except Exception:
-            try:
-                wdb.rollback()
-            except sqlite3.Error:
-                pass
+            rollback_quietly(wdb)
             raise
         finally:
             wdb.close()
@@ -287,10 +285,7 @@ class WriteRoutes:
                 set_set_limit(wdb, path, field, float(val), commit=False)
             wdb.commit()
         except Exception:
-            try:
-                wdb.rollback()
-            except sqlite3.Error:
-                pass
+            rollback_quietly(wdb)
             raise
         finally:
             wdb.close()
@@ -794,6 +789,14 @@ class WriteRoutes:
         self._audit("unhold", proj, task_id)
         self._json({"ok": True})
 
+    def _post_approve(self, path: str, qs: dict) -> None:
+        """POST /api/approve/<project>/<task_id> — grant one start to a requires_approval task."""
+        proj, task_id = self._split2(path[len("/api/approve/") :])
+        result = approve_task_row(self._wconn(), proj, task_id)
+        if result["ok"]:
+            self._audit("approve", proj, task_id)
+        self._json(result, status=200 if result["ok"] else 404)
+
     def _post_sse_ticket(self) -> None:
         """POST /api/sse-ticket — mint a short-lived ticket for EventSource URLs (see sse_ticket)."""
         from tqdaemon.auth import extract_request_token
@@ -1198,7 +1201,7 @@ class WriteRoutes:
 
     def _task_hint_reset(self, project: str, task_id: str) -> None:
         """POST /api/tasks/<project>/<task_id>/hint-reset — clear peak samples feeding RAM hints."""
-        from tqdaemon._cli_task import reset_task_peaks
+        from tqdaemon.task_service import reset_task_peaks
 
         if self._owner_refused(project, task_id):  # F-383
             return
@@ -1380,9 +1383,11 @@ class WriteRoutes:
             parse_task_yaml(path, proj, allow_remote_notify=cfg_bool(get_config(self._wconn()), "notify_allow_remote")),
         )
         payload: dict = {"ok": True, "applied": applied}
-        from tqdaemon._cli_helpers import _ENABLED_TERMINAL_STATUSES
+        from tqdaemon.task_service import ENABLED_TERMINAL_STATUSES as _ENABLED_TERMINAL_STATUSES
 
-        if updates.get("enabled") is True and prior_status in _ENABLED_TERMINAL_STATUSES:
+        if prior_status == "running":
+            payload["warning"] = f"{project}/{task_id} is running: the YAML is saved and applies when this run ends"
+        elif updates.get("enabled") is True and prior_status in _ENABLED_TERMINAL_STATUSES:
             payload["warning"] = (
                 f"{project}/{task_id} is enabled but status={prior_status} — "
                 f"will not run until: tq retry {project}/{task_id}"
@@ -1444,22 +1449,26 @@ class WriteRoutes:
         total_upserted = 0
         total_deleted = 0
         per: dict[str, dict[str, int]] = {}
+        db_errors: list[str] = []
         for project in list(known.values()):
             if wanted and project.name not in wanted:
                 continue
             if not project.queue_dir.is_dir():
                 continue
-            stats = _sync_project(conn, project, force=force)
+            stats = _sync_project(conn, project, home=self._home, force=force)
             up = int(stats.get("upserted", 0))
             deleted = int(stats.get("deleted", 0))
             per[project.name] = {"upserted": up, "deleted": deleted}
+            if stats.get("db_error"):
+                db_errors.append(f"{project.name}: {stats['db_error']}")
             total_upserted += up
             total_deleted += deleted
         # F-119: report work done this call (not COUNT(*) of all tasks).
         # Keep ``total`` / flat project ints for older CLI parsers = upserted count.
         self._json(
             {
-                "ok": True,
+                "ok": not db_errors,
+                **({"error": f"incomplete, retry: {'; '.join(db_errors)}"} if db_errors else {}),
                 "total": total_upserted,
                 "deleted": total_deleted,
                 "projects": {name: v["upserted"] for name, v in per.items()},

@@ -34,6 +34,7 @@ from tqdaemon._db_tasks import (
     write_control_action,
 )
 from tqdaemon.db import get_config
+from tqdaemon.git_state import capture_git_state
 from tqdaemon.log_issues import (
     classify_log_line,
     empty_log_counts,
@@ -381,6 +382,7 @@ class ActiveRun:
             self._thread = threading.Thread(target=self._stream_output, daemon=True)
             self._thread.start()
             self._record_pid()
+            self._record_git_state()
             self._notify_started()
             return None
         except Exception as exc:  # noqa: BLE001 - any error after the claim must fail the claimed run, not leak it
@@ -435,6 +437,11 @@ class ActiveRun:
         env["TQ_PROJECT"] = self.project
         env["TQ_TASK_ID"] = self.task_id
         env["TQ_CONTROL_FILE"] = str(ctrl)
+        self._metrics_file = Path(home) / "controls" / f"metrics-{self.run_id}.jsonl"
+        self._metrics_file.parent.mkdir(parents=True, exist_ok=True)
+        self._metrics_file.unlink(missing_ok=True)
+        self._metrics_offset = 0
+        env["TQ_METRICS_PATH"] = str(self._metrics_file)
         if os.environ.get("TQ_OPERATOR"):
             env["TQ_OPERATOR"] = os.environ["TQ_OPERATOR"]
             set_started_by(self.conn, self.project, self.task_id, os.environ["TQ_OPERATOR"])
@@ -632,6 +639,16 @@ class ActiveRun:
             except (OSError, ValueError):
                 pass
 
+    def _record_git_state(self) -> None:
+        state = capture_git_state(self.cwd)
+        if state is None:
+            return
+        try:
+            self.conn.execute("UPDATE runs SET git_state = ? WHERE run_id = ?", (state, self.run_id))
+            self.conn.commit()
+        except sqlite3.Error as exc:
+            _log.warning("git state not recorded for run %s: %s", self.run_id, exc)
+
     def idle_sec(self) -> float:
         """Seconds since the last line of output was received."""
         if self.last_line_time == 0.0:
@@ -697,6 +714,8 @@ class ActiveRun:
             self.log_counts[kind] = self.log_counts.get(kind, 0) + 1
         if line.startswith(TQ_CHECKPOINT_LINE):
             self.last_checkpoint_at = time.time()
+            self._metrics_flushed_at = 0.0  # never rate-limited: a cap kill may follow at once
+            self._flush_metrics_json()
             return
         m = _TQ_METRIC_RE.match(line)
         if m:
@@ -930,6 +949,8 @@ class ActiveRun:
             clear_control_file(Path(self.db_path).parent, self.project, self.task_id)
         if self._exit_file is not None:
             self._exit_file.unlink(missing_ok=True)
+        if getattr(self, "_metrics_file", None) is not None:
+            self._metrics_file.unlink(missing_ok=True)  # its content is on the run row now
 
         home, note, stop_reason = self._finalize_notify_context(code, last_error_code)
         emit_task_notify(home, status=status, stop_reason=stop_reason, **note)
@@ -1285,13 +1306,47 @@ class ActiveRun:
         except Exception:  # noqa: BLE001 - nvidia-smi output varies by driver
             _log.debug("GPU utilization sample failed", exc_info=True)
 
+    def _drain_metrics_file(self) -> None:
+        """New lines of ``TQ_METRICS_PATH``: JSON objects; ``pct`` is progress, ``checkpoint`` marks a save,
+        everything else is a metric."""
+        path = getattr(self, "_metrics_file", None)
+        if path is None:
+            return
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(self._metrics_offset)
+                chunk = fh.read(1 << 20)
+        except OSError:
+            return
+        complete = chunk.rfind(b"\n") + 1  # a half-written last line waits for the next heartbeat
+        if not complete and len(chunk) >= 1 << 20:
+            complete = len(chunk)  # one oversized line: skip it instead of re-reading it forever
+        self._metrics_offset += complete
+        for raw in chunk[:complete].splitlines():
+            data = parse_json_obj(raw.decode("utf-8", errors="replace"))
+            pct = data.pop("pct", None)
+            if isinstance(pct, (int, float)) and 0 <= pct <= 100:
+                self._progress_timing = note_progress(
+                    getattr(self, "_progress_timing", None), self.progress_pct, float(pct), time.time()
+                )
+                self.progress_pct = float(pct)
+            if data.pop("checkpoint", False):
+                self.last_checkpoint_at = time.time()
+            for reserved in ("log", "_series", "_progress", "_checkpoint_at"):
+                data.pop(reserved, None)
+            if data:
+                self._merge_metrics(data)
+                record_metric_samples(self.metric_series, data, time.time())
+
     def update_db_progress_light(self, conn=None) -> None:
         """Flush cached peaks/progress without nvidia-smi (finalize hot path)."""
+        self._drain_metrics_file()
         self._write_progress(conn, force=True)
 
     def update_db_progress(self, conn=None, children_map: dict[int, list[int]] | None = None) -> None:
         """Heartbeat: sample resources (incl. GPU), then persist progress and peaks."""
         self.update_resources(children_map)
+        self._drain_metrics_file()
         self._write_progress(conn, force=True)
 
     def _write_progress(self, conn=None, *, force: bool = False) -> None:
@@ -1381,6 +1436,7 @@ class ActiveRun:
             self.log_counts,
             getattr(self, "metric_series", None),
             getattr(self, "_progress_timing", None),
+            getattr(self, "last_checkpoint_at", None),
         )
         if not payload:
             return

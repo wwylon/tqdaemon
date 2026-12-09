@@ -45,7 +45,7 @@ _SEV_RANK = {s: i for i, s in enumerate(SEVERITIES)}
 PRIORITY_DEFAULT = {"action": "P1", "warn": "P2", "info": "P3"}
 CHANNEL_TYPES = ("jsonl", "dir", "webhook", "mcp", "ui", "command", "toast", "stdout")
 PROJECT_SAFE_TYPES = frozenset({"jsonl", "dir", "webhook", "mcp", "ui", "toast", "stdout"})  # from a project-owned file
-WEBHOOK_FORMATS = ("generic", "slack", "discord", "telegram")
+WEBHOOK_FORMATS = ("generic", "slack", "discord", "telegram", "ntfy")
 TELEGRAM_URL = "https://api.telegram.org/bot{{env:{name}}}/sendMessage"
 DIR_FORMATS = ("markdown-fm", "json")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -341,6 +341,12 @@ def validate_channel(
         if fmt not in WEBHOOK_FORMATS:
             return None, f"channel {name}: format must be one of {WEBHOOK_FORMATS}"
         clean["format"] = fmt
+        if fmt == "ntfy":
+            # ntfy's JSON publishing posts to the server root and names the topic in the body.
+            base, _, topic = clean["url"].split("?")[0].rstrip("/").rpartition("/")
+            if not topic or base.endswith("/"):
+                return None, f"channel {name}: format ntfy needs a topic URL, e.g. https://ntfy.sh/my-topic"
+            clean.update(url=base + "/", topic=topic)
         if cfg.get("secret_env"):
             clean["secret_env"] = str(cfg["secret_env"])
     elif ctype == "command":
@@ -634,6 +640,9 @@ def _webhook_payload(msg: dict[str, Any], fmt: str, ch: dict[str, Any] | None = 
         return {"text": text}
     if fmt == "discord":
         return {"content": text[:1900]}
+    if fmt == "ntfy":
+        priority = {"warn": 4, "action": 5}.get(str(msg["severity"]), 3)
+        return {"topic": (ch or {}).get("topic", ""), "message": text[:4000], "priority": priority}
     if fmt == "telegram":
         return {"chat_id": (ch or {}).get("chat_id", ""), "text": text[:4000], "disable_web_page_preview": True}
     return {"schema": "tqdaemon.message/1", **{k: msg.get(k) for k in _PUBLIC_FIELDS}}

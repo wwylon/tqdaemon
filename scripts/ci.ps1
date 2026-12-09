@@ -9,7 +9,8 @@ param(
     [string]$Mode = "fast",
     [switch]$NoLint,
     [switch]$NoTest,
-    [switch]$Serial
+    [switch]$Serial,
+    [int]$MaxFail = 0  # stop after this many failing tests (0 = run all)
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -110,6 +111,7 @@ print('ok', spec.task_id)
         if ($Mode -eq "full") {
             $pytestArgs += @("--cov-fail-under=64")  # nightly runs only stress/slow tests
         }
+        if ($MaxFail -gt 0) { $pytestArgs += "--maxfail=$MaxFail" }
         uv run @pytestArgs
         if ($LASTEXITCODE -ne 0) { throw "pytest failed" }
     }

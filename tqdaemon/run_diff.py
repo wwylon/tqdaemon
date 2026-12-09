@@ -7,6 +7,7 @@ from typing import Any
 
 from tqdaemon._db_runs import get_run
 from tqdaemon._time import parse_iso
+from tqdaemon.jsonutil import parse_json_obj
 
 # Compared columns, in display order. Identity / bookkeeping columns are left out.
 _FIELDS = (
@@ -20,6 +21,10 @@ _FIELDS = (
     "peak_vram_gib",
     "peak_cpu_pct",
     "worker_id",
+    "spec_command",
+    "args_json",
+    "env_keys_json",
+    "git_state",
 )
 
 
@@ -38,6 +43,26 @@ def _values(row: sqlite3.Row) -> dict[str, Any]:
     return out
 
 
+def _metrics(row: sqlite3.Row) -> dict[str, Any]:
+    """The task's own numeric / text TQ_METRIC values (reserved ``log`` and ``_*`` keys left out)."""
+    data = parse_json_obj(row["metrics_json"])
+    return {k: v for k, v in data.items() if k != "log" and not k.startswith("_") and isinstance(v, (int, float, str))}
+
+
+def last_two_runs(conn: sqlite3.Connection, project: str, task_id: str) -> tuple[int, int]:
+    """(older, newer) run ids of a task, for ``tq diff project/task``."""
+    ids = [
+        r[0]
+        for r in conn.execute(
+            "SELECT run_id FROM runs WHERE project = ? AND task_id = ? ORDER BY run_id DESC LIMIT 2",
+            (project, task_id),
+        )
+    ]
+    if len(ids) < 2:
+        raise LookupError(f"{project}/{task_id} has {len(ids)} run(s); two are needed")
+    return ids[1], ids[0]
+
+
 def diff_runs(conn: sqlite3.Connection, run_a: int, run_b: int) -> dict[str, Any]:
     """Return ``{a, b, changes}``; each change has ``field``, ``a``, ``b`` and a numeric ``delta`` when both are numbers."""
     rows = []
@@ -48,7 +73,10 @@ def diff_runs(conn: sqlite3.Connection, run_a: int, run_b: int) -> dict[str, Any
         rows.append(r)
     va, vb = _values(rows[0]), _values(rows[1])
     changes = []
-    for field in (*_FIELDS, "duration_sec"):
+    ma, mb = _metrics(rows[0]), _metrics(rows[1])
+    for key in sorted(ma.keys() | mb.keys()):
+        va[f"metric.{key}"], vb[f"metric.{key}"] = ma.get(key), mb.get(key)
+    for field in (*_FIELDS, "duration_sec", *(f"metric.{k}" for k in sorted(ma.keys() | mb.keys()))):
         a, b = va[field], vb[field]
         if a == b:
             continue

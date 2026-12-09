@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from tqdaemon.config import cfg_bool
+from tqdaemon.config import cfg_bool, db_path
+from tqdaemon.db import open_db
+from tqdaemon.mutate import mutate
 
 
 def retry_task_op(
@@ -257,6 +259,33 @@ def unhold_op(home: Path, project: str, task_id: str, *, force: bool = False) ->
         return {"ok": True, "message": "hold cleared"}
 
     resp, mode = mutate(home, f"/api/unhold/{project}/{task_id}", offline_fn=_offline, force=force)
+    if mode == "unreachable" or resp is None:
+        return resp if isinstance(resp, dict) else {"ok": False, "error": "unreachable", "unreachable": True}
+    return resp if isinstance(resp, dict) else {"ok": bool(resp)}
+
+
+def approve_task_row(conn: Any, project: str, task_id: str) -> dict[str, Any]:
+    """Grant one start to a ``requires_approval`` task."""
+    cur = conn.execute(
+        "UPDATE tasks SET approved = 1, block_reason = NULL, last_error_code = NULL "
+        "WHERE project = ? AND task_id = ? AND requires_approval = 1",
+        (project, task_id),
+    )
+    conn.commit()
+    if cur.rowcount:
+        return {"ok": True, "message": f"{project}/{task_id} approved for one start"}
+    return {"ok": False, "error": f"{project}/{task_id}: no such task with requires_approval"}
+
+
+def approve_op(home: Path, project: str, task_id: str, *, force: bool = False) -> dict[str, Any]:
+    def _offline() -> dict[str, Any]:
+        conn = open_db(db_path(home), migrate=False)
+        try:
+            return approve_task_row(conn, project, task_id)
+        finally:
+            conn.close()
+
+    resp, mode = mutate(home, f"/api/approve/{project}/{task_id}", offline_fn=_offline, force=force)
     if mode == "unreachable" or resp is None:
         return resp if isinstance(resp, dict) else {"ok": False, "error": "unreachable", "unreachable": True}
     return resp if isinstance(resp, dict) else {"ok": bool(resp)}

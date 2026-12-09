@@ -112,6 +112,10 @@ def apply_worker_chunk(raw: Any, lines: list[str], prev_pct: float | None, now: 
     pct_prev = prev_pct
     for line in lines:
         text = line.rstrip()
+        if line.startswith("TQ_CHECKPOINT"):
+            payload["_checkpoint_at"] = now
+            changed = True
+            continue
         m = metric_re.match(text)
         if m:
             try:
@@ -119,7 +123,7 @@ def apply_worker_chunk(raw: Any, lines: list[str], prev_pct: float | None, now: 
             except ValueError:
                 vals = None
             if isinstance(vals, dict):
-                for k in ("log", "_series", "_progress"):
+                for k in ("log", "_series", "_progress", "_checkpoint_at"):
                     vals.pop(k, None)
                 payload.update(vals)
                 record_metric_samples(series, vals, now)
@@ -190,14 +194,43 @@ def progress_health(
     return out
 
 
+_ROOT_CAUSE_RE = re.compile(
+    r"CUDA out of memory|OutOfMemoryError|\bMemoryError\b|^\s*thread '.*' panicked|^panic:"
+    r"|^[\w.]*(?:Error|Exception):|\b(?:error|fatal)(?:\[\w+\])?:",
+    re.IGNORECASE,
+)
+
+
+def extract_error_excerpt(lines: Iterable[str], max_chars: int = 300) -> str | None:
+    """The line that most likely names why a run failed: the first Python traceback's exception, else the
+    first out-of-memory / panic / ``error:`` line. None when nothing matches."""
+    clean = [strip_ansi(x).rstrip() for x in lines]
+    # `tq` log lines carry a "[timestamp] " prefix; the patterns look at what the task printed.
+    clean = [re.sub(r"^\[[0-9T:.+\- ]+\] ?", "", x) for x in clean]
+    for i, line in enumerate(clean):
+        if line.startswith("Traceback (most recent call last)"):
+            for later in clean[i + 1 :]:
+                if later and not later[0].isspace():
+                    return later[:max_chars]
+    return next((x.strip()[:max_chars] for x in clean if _ROOT_CAUSE_RE.search(x)), None)
+
+
 def merge_metrics_payload(
-    task_metrics: dict[str, Any] | None, log_counts: Any, series: dict | None = None, progress: dict | None = None
+    task_metrics: dict[str, Any] | None,
+    log_counts: Any,
+    series: dict | None = None,
+    progress: dict | None = None,
+    checkpoint_at: float | None = None,
 ) -> dict[str, Any]:
-    """TQ_METRIC fields plus reserved ``log``, ``_series`` and ``_progress``; a task cannot overwrite them."""
+    """TQ_METRIC fields plus reserved ``log``, ``_series``, ``_progress`` and ``_checkpoint_at``; a task cannot
+    overwrite them."""
     payload = dict(task_metrics or {})
     payload.pop("log", None)
     payload.pop("_series", None)
     payload.pop("_progress", None)
+    payload.pop("_checkpoint_at", None)
+    if checkpoint_at:
+        payload["_checkpoint_at"] = checkpoint_at
     if progress:
         payload["_progress"] = dict(progress)
     nz = nonzero_log(log_counts)

@@ -326,3 +326,17 @@ if __name__ == "__main__":
     # Smoke: print env + current control action
     print("TQ_CONTROL_FILE=", os.environ.get("TQ_CONTROL_FILE"), file=sys.stderr)
     print("action=", poll_control())
+
+
+def report_metrics(**values: object) -> None:
+    """Append one JSON line to ``TQ_METRICS_PATH`` (``pct=``, ``checkpoint=True`` or your own metrics).
+
+    A no-op outside a tq run.
+    """
+    import json
+    import os
+
+    path = os.environ.get("TQ_METRICS_PATH")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(values) + "\n")

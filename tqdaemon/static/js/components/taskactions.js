@@ -425,6 +425,26 @@ export async function startNowTask(btn, project, taskId) {
   }
 }
 
+/** Grant one start to a `requires_approval` task. */
+export function approveTask(btn, project, taskId) {
+  if (!_btnPending(btn, i18n.t('btn.approve'))) return;
+  openConfirm(i18n.t('confirm.approve', {project, taskId}), async () => {
+    try {
+      await _postJson(`/api/approve/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}`);
+      showToast(i18n.t('toast.approved'), 'ok');
+      S.forceQueueRender = true;
+      refresh();
+    } catch (e) {
+      showToast(String(e.message || e), 'err');
+    }
+    _btnDone(btn);
+  }, {
+    title: i18n.t('modal.approveTitle'),
+    confirmLabel: i18n.t('btn.approve'),
+    onCancel: () => _btnDone(btn),
+  });
+}
+
 export function forceTask(btn, project, taskId) {
   // Disable immediately so repeated clicks can't open another confirm / re-fire.
   if (!_btnPending(btn, i18n.t('btn.forcing'))) return;

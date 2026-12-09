@@ -17,6 +17,9 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.block.requires_paths` | Required paths missing | `requires_paths` missing; the task stays queued and starts when they appear (also used as preflight on workers) | Ensure upstream task produces the paths |
 | `tq.block.window` | Outside run window | The task has `run_window` and the current local time is outside it; it stays queued and starts when a window opens | Wait, widen `run_window`, or force-start it |
 | `tq.block.thermal` | GPU too hot | A GPU is at or above `gpu_temp_max_c`; new GPU tasks wait until it is 3 °C below the limit (CPU tasks still start) | Wait, improve cooling, or raise `gpu_temp_max_c` |
+| `tq.block.host` | Host on battery or hot | `pause_on_battery` is on and the machine is unplugged, or the CPU is at or above `cpu_temp_max_c` (Linux sensors only). Starts resume on their own | Yes |
+| `tq.block.approval` | Needs approval | The task has `requires_approval: true`: `tq approve project/task_id` (or MCP `approve_task`) | No |
+| `tq.block.pool` | Pool full | A `resources.pools` entry is full, or the `pools` config value does not size it | Yes |
 | `tq.block.command_missing` | Command file missing | The `command` file does not exist yet (for example during a rebuild); the task stays queued and starts when it appears | Build the command, or fix the path in the YAML |
 | `tq.block.frozen` | Project blocked (frozen) | Project frozen via `tq freeze` / UI Block project — no new starts | `tq unfreeze <project>` |
 | `tq.block.paused` | Project paused | Project paused via `tq pause` | `tq resume <project>` |
@@ -34,6 +37,10 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 |------|-------------|---------|-------------|
 | `tq.run.nonzero` | Non-zero exit | Process exited non-zero (not stop/cap) | Depends on `max_attempts` — `tq retry` manually |
 | `tq.run.cap` | Hit wall-clock cap | Hit `wall_clock_cap_sec` (status `interrupted`). Opt-in auto-requeue: set `auto_retry_on_cap: true` on checkpointable/idempotent tasks | Opt-in via `auto_retry_on_cap`; else `tq retry` |
+| `tq.run.cap_no_progress` | Cap loop without progress | Two runs in a row hit the cap with no checkpoint and no higher `(X.X%)`; auto-retry stops (status `interrupted`). Make the task checkpoint or raise `wall_clock_cap_sec`, then `tq retry` | No |
+| `tq.run.killed_outside` | Ended from outside tq | Windows only: an `idempotent` / `checkpointable` local run ended with exit code `0x40010004` (something terminated it from outside tq, such as the session ending); re-queued at the next daemon start if less than a day old, at most 3 times in a row | Yes |
+
+| `tq.run.stalled` | No output for too long | The run printed nothing for its `progress_timeout_sec`. Check the log, then `tq retry` | No |
 | `tq.run.preflight` | Preflight failed | Command or required path missing before start | Fix command / ensure path exists |
 | `tq.run.frozen` | No output / idle process | No stdout **and** no process CPU for ≥2× `frozen_threshold_sec` (attention only; task keeps running) | No — manual investigation required |
 | `tq.run.progress_suspect` | Progress suspect | Progress `%` advanced without matching process CPU time | No — check task's progress reporting |

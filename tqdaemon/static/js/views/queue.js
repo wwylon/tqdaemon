@@ -6,7 +6,7 @@ import { debounceSearch } from '../util/search.js';
 import { _isRestartStatus, _requeueLabel, _pageSize, tab } from '../core/nav.js';
 import { projStyle } from '../util/projcolor.js';
 import { etaText, escHtml, taskKey, qrowId, domIdPart, fmt, dur, isMobileLayout, onLayoutChange, progressHealthHtml } from '../util/format.js';
-import { _taskCopyIconBtn, badge, waitReasonHtml, res, _updateSortTh } from '../util/labels.js';
+import { _taskCopyIconBtn, badge, needsApproval, waitReasonHtml, res, _updateSortTh } from '../util/labels.js';
 import { showToast } from '../components/modals.js';
 import { _gpuBadgeHtml, _logChipsHtml, _etaRemainingSec, _usageHtml } from '../components/runmetrics.js';
 import { _ansiToHtml } from '../components/runlogs.js';
@@ -229,6 +229,10 @@ export function goQueuePage(p) {
   if (el) el.closest('.card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
+function _approveBtnHtml(t) {
+  return `<button class="action-btn blue" data-click="${tqAct([['approveTask', TQ_THIS, String(t.project), String(t.task_id)]])}">${i18n.t('btn.approve')}</button>`;
+}
+
 /** Force button, or a disabled "Starting…" one while a confirmed Force waits for admission. */
 export function _forceBtnHtml(t) {
   if (S.forceStarting && S.forceStarting[t.project + '/' + t.task_id]) {
@@ -334,7 +338,7 @@ export function _buildQueueRow(t, statusMap) {
       actions.push(`<button class="action-btn" title="${label}" id="retry-btn-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-click="${tqAct([['retryTaskNew', String(t.project), String(t.task_id), TQ_THIS]])}">${label}</button>`);
     }
     if (t.status === 'queued') {
-      actions.push(_forceBtnHtml(t));
+      actions.push(needsApproval(t) ? _approveBtnHtml(t) : _forceBtnHtml(t));
     }
     if (t.status === 'completed') {
       if (t.processed_at) {
@@ -502,7 +506,7 @@ export function _buildQueueCard(t, liveMap, statusMap) {
   if (_isRestartStatus(t.status) || ['failed','completed'].includes(t.status))
     acts.push(`<button class="action-btn" data-click="${tqAct([['retryTaskNew', String(t.project), String(t.task_id), TQ_THIS]])}">${_requeueLabel(t.status)}</button>`);
   if (t.status === 'queued')
-    acts.push(_forceBtnHtml(t));
+    acts.push(needsApproval(t) ? _approveBtnHtml(t) : _forceBtnHtml(t));
   if (t.status === 'completed') {
     if (t.processed_at)
       acts.push(`<span class="tq-xs-muted">${i18n.t('status.processed')}</span>`);

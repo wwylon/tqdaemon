@@ -87,6 +87,7 @@ def cmd_sync(
     db = open_db(_db(home))
     total_up = 0
     total_del = 0
+    incomplete = False
     for project in registered.values():
         if projects and project.name not in projects:
             continue
@@ -97,13 +98,28 @@ def cmd_sync(
         up = int(stats.get("upserted", 0))
         deleted = int(stats.get("deleted", 0))
         print(f"  {project.name}: upserted {up}, deleted {deleted}")
+        if stats.get("db_error"):
+            print(f"[ERROR] {project.name}: sync incomplete, retry: {stats['db_error']}", file=sys.stderr)
+            incomplete = True
         total_up += up
         total_del += deleted
     warn_enabled_terminal_summary(db)
     db.close()
     print(f"Total: upserted {total_up}, deleted {total_del}")
+    if incomplete:
+        return 1
     # Exit 2 = offline success (AGENTS / EXIT_USAGE shares the code; stderr has [OFFLINE]).
     return 2
+
+
+def _print_added(project_name: str, task_ids: list[str]) -> None:
+    """An add that registered nothing is a failure, not a silent exit 0."""
+    if not task_ids:
+        raise SystemExit(f"add failed: no task was registered; check `tq list --project {project_name}` and retry")
+    keys = [f"{project_name}/{tid}" for tid in task_ids]
+    for key in keys:
+        print(f"Added: {key}")
+    print_wait_hint(keys, project=project_name)
 
 
 def cmd_add(home: Path, yaml_path: str, project_name: str) -> None:
@@ -129,11 +145,7 @@ def cmd_add(home: Path, yaml_path: str, project_name: str) -> None:
     if resp is not None:
         if not resp.get("ok"):
             raise SystemExit(f"add failed: {resp.get('error', resp)}")
-        keys = [f"{project_name}/{tid}" for tid in resp.get("task_ids") or []]
-        for key in keys:
-            print(f"Added: {key}")
-        if keys:
-            print_wait_hint(keys, project=project_name)
+        _print_added(project_name, resp.get("task_ids") or [])
         return
     if _daemon_silent(home):
         raise SystemExit(EXIT_UNREACHABLE)
@@ -167,11 +179,7 @@ def cmd_add(home: Path, yaml_path: str, project_name: str) -> None:
         raise SystemExit(f"add failed: {exc}") from exc
     finally:
         db.close()
-    keys = [f"{project_name}/{tid}" for tid in result["task_ids"]]
-    for key in keys:
-        print(f"Added: {key}")
-    if keys:
-        print_wait_hint(keys, project=project_name)
+    _print_added(project_name, result["task_ids"])
 
 
 def _project_exists(home: Path, project: str) -> bool:

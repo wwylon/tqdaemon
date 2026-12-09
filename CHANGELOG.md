@@ -6,6 +6,45 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-09
+
+### Added
+
+- `scripts/install-watchdog.ps1` (Windows): a scheduled task that runs `tq start` every few minutes, so a daemon that died during sleep comes back.
+- `matrix.max_parallel: N`: at most N expansions of one matrix run at once.
+- Webhook `format: ntfy` for push notifications through ntfy.sh or your own server.
+daemon.log records how the daemon process ended; native crashes dump every thread's stack.
+Web UI: Approve button for tasks waiting for approval (queue and task panel); the task panel shows the likely cause of a failure.
+C++ client: `tq::report_metrics()` writes the metrics side file; feature catalogue entries for the unreleased features.
+- `requires_approval: true`: each start waits for `tq approve` / MCP `approve_task`.
+- Resource pools: `resources.pools: {name: n}` against sizes set with `tq config set pools=name=N` (`tq.block.pool`).
+- `TQ_METRICS_PATH`: a task may append JSON lines (progress, checkpoint marks, metrics) to a per-run file instead of printing them.
+- `pause_on_battery` and `cpu_temp_max_c` (Linux only) hold new local starts (`tq.block.host`).
+- `matrix.reduce` adds a step that runs after every matrix expansion completed.
+- `tq diff` also compares command, arguments, environment variable names, git state and metrics, and accepts `project/task_id` for its last two runs.
+- `progress_timeout_sec`: stop a local run that prints nothing for that long (`tq.run.stalled`).
+- Each local run records the project's git commit, branch and a digest of uncommitted changes (`git_state` in `diagnose`). Database schema 43.
+- `tq run --follow` prints the task's output until it settles and exits with its result.
+- The dry-run plan (`tq plan`, `why`, MCP `queue_plan`) applies resource locks.
+- `diagnose` and task results include `error_excerpt` (the line that names why a run failed); task results report each artifact's size, SHA-256 and, for small text files, content.
+- An `idempotent` / `checkpointable` task whose local run Windows ended from outside tq (exit code `0x40010004`) is re-queued at the next daemon start (`tq.run.killed_outside`, at most 3 times in a row).
+- Guides: running in Docker, wrapping training and eval tools, and night-only runs.
+- `packaging/docker/compose.yaml` requires `TQ_AUTH_TOKEN` from the environment instead of a placeholder token.
+
+### Fixed
+
+- A task YAML with a wrong type for a field (for example `env: true`, `depends_on: 3`, `execution_semantics: [x]`) is rejected with a message naming the field, instead of crashing `tq sync` with AttributeError or TypeError.
+- Timeline forecast reads only the tasks it depends on instead of the whole task history, and a project-filtered forecast now sees a completed dependency in another project. Changing a limit-tree set limit applies at once instead of after the config cache expires.
+- `auto_retry_on_cap` no longer loops on a task that makes no progress: after two cap hits with no checkpoint and no higher percentage it stays `interrupted` (`tq.run.cap_no_progress`).
+- **"database is locked": a project with a YAML that does not parse left every sync inside an open write transaction**, locking out `tq add`, submits and the lease renewal until something else committed.
+- `tq status` and `tq doctor` warn when a project's YAML sync stopped on a database lock, until a sync succeeds.
+- `tq patch` on a running task no longer reports "did not change" (`enabled: 1 -> 1`): the YAML is saved and applies when the run ends.
+- **Windows: `tq stop-daemon` and `tq restart` now shut the daemon down cleanly** instead of killing it, so every start no longer reports a dirty restart. `tq stop-daemon --force` therefore really stops running tasks (with `adopt_on_restart` they used to survive the kill; use `--keep-runs` for that). A daemon that does not answer is still killed.
+- Tasks stopped by a daemon shutdown are re-queued, as documented; they were left `interrupted`.
+- A sync that hits "database is locked" stops that project's pass instead of waiting the full timeout on every file while submits queue behind it; `tq sync` then reports the incomplete sync and exits 1. The daemon log records thread stacks and the other tq processes (at most every 10 minutes).
+- **Windows: output of a Python task's own subprocesses was missing from the log** when they did not redirect it (for example `subprocess.run("pytest")`): the console-hiding hook now passes the task's stdout and stderr on.
+- `tq add` fails instead of exiting 0 when no task was registered.
+
 ## [0.13.1] - 2026-12-06
 
 ### Added

@@ -185,6 +185,8 @@ def test_get_queue_filters_by_status(tmp_path: Path):
     data = json.loads(body)
     tasks = data if isinstance(data, list) else data.get("tasks", [])
     assert all(t["status"] == "completed" for t in tasks)
+    # Status chips: counts per status ignore the status filter itself.
+    assert data["status_counts"] == {"queued": 1, "completed": 1}
 
 
 def test_get_queue_search(tmp_path: Path):

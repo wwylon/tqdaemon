@@ -182,6 +182,6 @@ def test_log_rotation_does_not_depend_on_sync(env_st, monkeypatch):
     rotated = []
     monkeypatch.setattr(daemon, "rotate_own_log", lambda home: rotated.append(home) or False)
     st.last_sync = time.monotonic()  # sync not due
-    st.last_log_rotate = 0.0
+    st.last_log_rotate = time.monotonic() - 61  # due; 0.0 is not "due" on a host booted < 60 s ago
     daemon.daemon_tick(env, st)
     assert rotated == [env.home]

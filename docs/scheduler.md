@@ -621,6 +621,8 @@ Costs and limits: one small Python wrapper process per run (counted in the task'
 | Slow restart: let running tasks finish, start nothing new | `tq drain on`, wait until `tq drain status` says 0 running, `tq restart` (a daemon start turns drain off; config key `admission_drain`) | No local admission and no remote worker claim while draining; queued tasks show `admission drained`; Force / Start now from the UI still go through. |
 | Stop the daemon but keep runs | `tq stop-daemon --keep-runs` | Same hand-over as restart, without starting a new daemon. Plain `tq stop-daemon` stops and re-queues every running task, so it refuses while any run. |
 
+On Windows no signal reaches the daemon (it has no console), so `tq stop-daemon` writes `daemon.stop` into the tq home; the daemon removes it and shuts down as above. A daemon that does not answer within 10 s (older version, or hung) is killed instead, and the next start reports a dirty restart. If it answered but does not exit, run `tq stop-daemon` again to kill it.
+
 While the daemon is shutting down (signal received, runs being handed over or stopped) `GET /api/status` carries `lifecycle: {shutting_down, shutdown_since, keep_runs, draining}` and the web UI shows an amber banner: "shutting down — N task(s) keep running and are adopted by the next daemon" or "… are being stopped and re-queued"; in drain mode a "Drain mode" banner. The banner appears on the next poll after the signal; if the UI cannot reach the daemon at all it shows the red offline banner instead.
 
 ## Dry-run: `tq plan` / `GET /api/plan`

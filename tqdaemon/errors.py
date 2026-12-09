@@ -16,12 +16,18 @@ BLOCK_MUTEX = "tq.block.mutex"  # S2: named resource lock held by another runnin
 BLOCK_SCAVENGER = "tq.block.scavenger"  # T-204: scavenger waits while other work contends
 BLOCK_MAX_ATTEMPTS = "tq.block.max_attempts"  # F-099: max_attempts exhausted
 BLOCK_WINDOW = "tq.block.window"  # run_window: outside the allowed hours
+BLOCK_APPROVAL = "tq.block.approval"
+BLOCK_POOL = "tq.block.pool"
+BLOCK_HOST = "tq.block.host"  # cpu_temp_max_c / pause_on_battery
 BLOCK_THERMAL = "tq.block.thermal"  # gpu_temp_max_c: a GPU is too hot for a new GPU task
 BLOCK_BACKOFF = "tq.block.backoff"  # retry_backoff_sec: waiting before the next attempt
 
 # Run / process outcomes
 RUN_NONZERO = "tq.run.nonzero"
 RUN_CAP = "tq.run.cap"
+RUN_CAP_NO_PROGRESS = "tq.run.cap_no_progress"
+RUN_KILLED_OUTSIDE = "tq.run.killed_outside"
+RUN_STALLED = "tq.run.stalled"
 RUN_PREFLIGHT = "tq.run.preflight"
 RUN_FROZEN = "tq.run.frozen"
 RUN_PROGRESS_SUSPECT = "tq.run.progress_suspect"
@@ -59,11 +65,17 @@ _DESCRIPTIONS: dict[str, str] = {
     BLOCK_MUTEX: "Named resource lock held by another running task — waiting for exclusive access",
     BLOCK_MAX_ATTEMPTS: "max_attempts exhausted — use tq patch … max_attempts=0 then tq retry to unstick",
     BLOCK_WINDOW: "Outside the task's run_window — it starts when the window opens",
+    BLOCK_APPROVAL: "Waiting for approval",
+    BLOCK_POOL: "A resource pool the task needs is full or has no size",
+    BLOCK_HOST: "This machine is on battery or its CPU is too hot — new tasks wait",
     BLOCK_THERMAL: "A GPU is at or above gpu_temp_max_c — GPU tasks wait until it cools down",
     BLOCK_BACKOFF: "Waiting out retry_backoff_sec after failed runs — tq retry starts it now",
     BLOCK_SCAVENGER: "Scavenger task waits: other (non-scavenger) work is waiting on capacity",
     RUN_NONZERO: "Process exited with a non-zero status",
     RUN_CAP: "Stopped after wall_clock_cap_sec",
+    RUN_STALLED: "No output for progress_timeout_sec — stopped",
+    RUN_KILLED_OUTSIDE: "Ended by Windows from outside tq — re-queued",
+    RUN_CAP_NO_PROGRESS: "Hit the wall-clock cap twice without progress or checkpoint — not re-queued",
     RUN_PREFLIGHT: "Command or required path missing before start",
     RUN_FROZEN: "No stdout and no process CPU for ≥2× frozen_threshold_sec",
     RUN_PROGRESS_SUSPECT: "Progress % advanced without matching process CPU time",
@@ -118,6 +130,9 @@ _CATEGORY_INFRA = "Infra"
 
 _CODE_TO_CATEGORY: dict[str, str] = {
     RUN_CAP: _CATEGORY_TIMEOUT,
+    RUN_CAP_NO_PROGRESS: _CATEGORY_TIMEOUT,
+    RUN_KILLED_OUTSIDE: _CATEGORY_INFRA,
+    RUN_STALLED: _CATEGORY_TIMEOUT,
     RUN_FROZEN: _CATEGORY_TIMEOUT,
     RUN_ARTIFACTS_MISSING: _CATEGORY_CRASH,
     STOP_RAM: _CATEGORY_OOM,
@@ -153,6 +168,9 @@ _BLOCK_KIND_MAP: dict[str, str] = {
     BLOCK_MAX_ATTEMPTS: "max_attempts",
     BLOCK_WINDOW: "frozen",  # a time-based hold, like a freeze
     BLOCK_THERMAL: "resources",
+    BLOCK_HOST: "resources",
+    BLOCK_POOL: "resources",
+    BLOCK_APPROVAL: "frozen",
     BLOCK_BACKOFF: "max_attempts",  # same family: retry policy, not capacity
     RUN_FROZEN: "frozen",
 }

@@ -59,6 +59,8 @@ _KNOWN_YAML_KEYS = frozenset(
         "overridable_args",
         "hung_task_k",
         "expected_duration_sec",
+        "progress_timeout_sec",
+        "requires_approval",
         "run_window",
         "schedule",
         "rearm_on",
@@ -77,7 +79,7 @@ _KNOWN_YAML_KEYS = frozenset(
 )
 
 # Device names Windows refuses as file names (task ids become log/control file names).
-_WIN_RESERVED = frozenset(
+WIN_RESERVED_NAMES = frozenset(
     {
         "CON",
         "PRN",
@@ -132,6 +134,48 @@ def _relativize_path(p_str: str, project: Project) -> Path:
         return Path(str(p_str).replace("\\", "/"))
 
 
+# Shape of fields whose parser assumes a type; a wrong YAML type gives a clear ValueError
+# naming the field instead of an AttributeError/TypeError deep in parsing (tests/test_taskspec_fuzz.py).
+_LIST_FIELDS = (
+    "args",
+    "artifacts",
+    "depends_on",
+    "depends_on_any",
+    "on_complete",
+    "on_fail",
+    "overridable_args",
+    "requires_paths",
+    "resume_args",
+    "tags",
+)
+_MAP_FIELDS = ("env", "metadata")
+_STR_FIELDS = ("execution_semantics",)
+_NUMBER_FIELDS = ("hung_task_k", "max_auto_retries", "retry_backoff_sec")
+
+
+def _check_field_shapes(raw: dict, name: str) -> None:
+    def bad(key: str, want: str) -> ValueError:
+        return ValueError(f"{name}: '{key}' must be {want}, got {type(raw[key]).__name__}")
+
+    for key in _LIST_FIELDS:
+        if raw.get(key) is not None and isinstance(raw[key], (bool, int, float)):
+            raise bad(key, "a list (or a string)")
+    for key in _MAP_FIELDS:
+        if raw.get(key) is not None and not isinstance(raw[key], dict):
+            raise bad(key, "a mapping")
+    for key in _STR_FIELDS:
+        if raw.get(key) is not None and not isinstance(raw[key], str):
+            raise bad(key, "a string")
+    for key in _NUMBER_FIELDS:
+        if isinstance(raw.get(key), (list, dict)):
+            raise bad(key, "a number")
+    services = raw.get("requires_services")
+    if isinstance(services, list):
+        for item in services:
+            if not isinstance(item, (str, dict)):
+                raise ValueError(f"{name}: 'requires_services' items must be names or mappings, got {item!r}")
+
+
 def validate_task_spec(raw: object, path: Path) -> None:
     """Reject malformed task mappings with a clear ValueError (KeyError for a missing id).
 
@@ -143,6 +187,7 @@ def validate_task_spec(raw: object, path: Path) -> None:
     raw_id = raw.get("task_id") or raw.get("id")
     if raw_id is None:
         raise KeyError("YAML must have 'task_id' (or 'id') field")
+    _check_field_shapes(raw, name)
     tid = str(raw_id)
     if "\\" in tid or ".." in tid or any(ord(c) < 32 for c in tid):
         raise ValueError(f"{name}: task_id {tid!r} must not contain backslash, '..' or control characters")
@@ -195,6 +240,11 @@ def validate_task_spec(raw: object, path: Path) -> None:
                 UserWarning,
                 stacklevel=2,
             )
+        pools = res.get("pools")
+        if pools is not None and not (
+            isinstance(pools, dict) and all(type(v) is int and v >= 1 for v in pools.values())
+        ):
+            raise ValueError(f"{name}: resources.pools must map a pool name to a whole number >= 1, got {pools!r}")
         for key in ("cpu_cores", "ram_gib", "gpu_vram_gib"):
             val = res.get(key)
             if val is None:
@@ -207,7 +257,7 @@ def validate_task_spec(raw: object, path: Path) -> None:
                 raise ValueError(f"{name}: resources.{key} must be a non-negative number, got {val!r}")
 
 
-_RESOURCE_KEYS = frozenset({"cpu_cores", "ram_gib", "gpu_vram_gib", "locks"})
+_RESOURCE_KEYS = frozenset({"cpu_cores", "ram_gib", "gpu_vram_gib", "locks", "pools"})
 _GPU_LIKE_KEYS = frozenset({"gpu", "vram", "vram_gib", "gpu_gib", "gpu_vram", "gpus"})
 _RESOURCE_KEY_HINTS = {
     "ram_gb": "use resources.ram_gib",
@@ -241,6 +291,7 @@ def _parse_resources(raw: dict, path: Path) -> TaskResources:
         ram_gib=float(norm["ram_gib"]),
         gpu_vram_gib=float(norm["gpu_vram_gib"]),
         locks=tuple(norm["locks"]),
+        pools=tuple(sorted(norm["pools"].items())),
     )
 
 
@@ -252,7 +303,7 @@ def _validated_task_id(raw: dict, path: Path) -> str:
     _stem = str(raw_id).split(".", 1)[0].rstrip(" .").upper()
     if str(raw_id).endswith((" ", ".")):
         raise ValueError(f"{path.name}: task_id {raw_id!r} must not end with a space or dot")
-    if _stem in _WIN_RESERVED:
+    if _stem in WIN_RESERVED_NAMES:
         raise ValueError(f"{path.name}: task_id {raw_id!r} is a reserved name on Windows")
     return str(raw_id)
 
@@ -372,6 +423,13 @@ def _parse_expected_duration(raw: dict, path: Path) -> int | None:
     if sec <= 0:
         raise ValueError(f"{path.name}: expected_duration_sec must be > 0, got {sec}")
     return sec
+
+
+def _parse_progress_timeout(raw: dict, path: Path) -> int:
+    val = raw.get("progress_timeout_sec") or 0
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0 or 0 < val < 60:
+        raise ValueError(f"{path.name}: progress_timeout_sec must be 0 or a whole number of seconds >= 60, got {val!r}")
+    return val
 
 
 _CPU_PRIORITIES = frozenset({"normal", "below_normal", "idle"})
@@ -555,6 +613,8 @@ def _parse_raw_task_dict(
         overridable_args=tuple(str(a) for a in (raw.get("overridable_args") or [])),
         hung_task_k=int(raw["hung_task_k"]) if raw.get("hung_task_k") is not None else None,
         expected_duration_sec=_parse_expected_duration(raw, path),
+        progress_timeout_sec=_parse_progress_timeout(raw, path),
+        requires_approval=bool(raw.get("requires_approval", False)),
         run_window=_parse_run_window(raw, path),
         schedule=dict(raw["schedule"]) if isinstance(raw.get("schedule"), dict) else None,
         rearm_on=str(raw.get("rearm_on") or ""),
@@ -624,6 +684,15 @@ def parse_task_yaml_many(
         return [_parse_raw_task_dict(raw, path, project, allow_remote_notify=allow_remote_notify)]
 
     base = _parse_raw_task_dict(raw, path, project, allow_remote_notify=allow_remote_notify)
+    matrix = dict(matrix)
+    reduce = matrix.pop("reduce", None)
+    max_parallel = matrix.pop("max_parallel", None)
+    if max_parallel is not None and (
+        isinstance(max_parallel, bool) or not isinstance(max_parallel, int) or max_parallel < 1
+    ):
+        raise ValueError(f"{path.name}: matrix.max_parallel must be a whole number of at least 1")
+    if reduce is not None and (not isinstance(reduce, dict) or not reduce.get("command") or not matrix):
+        raise ValueError(f"{path.name}: matrix.reduce needs a command, next to at least one axis")
     axes = [(k, list(v) if isinstance(v, (list, tuple)) else [v]) for k, v in matrix.items()]
     for k, vals in axes:
         if not vals:
@@ -640,6 +709,11 @@ def parse_task_yaml_many(
         )
 
     tasks: list[QueueTask] = []
+    resources = base.resources
+    if max_parallel is not None:
+        # A pool sized by its own name: at most max_parallel expansions run at once.
+        pool = (f"matrix:{project.name}/{base.task_id}#{max_parallel}", 1)
+        resources = _dc_replace(base.resources, pools=(*base.resources.pools, pool))
 
     def _safe_matrix_part(val: object) -> str:
         s = str(val)
@@ -657,6 +731,19 @@ def parse_task_yaml_many(
                 task_id=f"{base.task_id}{suffix}",
                 args=base.args + extra_args,
                 metadata=merged_meta,
+                resources=resources,
             )
         )
+    if reduce is not None:
+        # The reduce step is the base task with its own command, started after every expansion completed.
+        step = {k: v for k, v in raw.items() if k not in ("matrix", "resume_args", "depends_on_any")}
+        step.update(
+            {
+                "args": [],
+                **reduce,
+                "task_id": f"{base.task_id}_reduce",
+                "depends_on": [t.task_id for t in tasks],
+            }
+        )
+        tasks.append(_parse_raw_task_dict(step, path, project, allow_remote_notify=allow_remote_notify))
     return tasks

@@ -22,6 +22,7 @@ from typing import Any
 
 from tqdaemon import config as tqconfig
 from tqdaemon import errors as tqerr
+from tqdaemon import sched_wake, stop_request
 from tqdaemon._db_runs import finish_run, mark_stale_workers_offline, reclaim_expired_leases
 from tqdaemon._db_tasks import get_task, transition_task
 from tqdaemon._fmt import fmt_duration as _fmt_duration  # H1: shared helper
@@ -46,6 +47,7 @@ from tqdaemon.db import (
     set_config,
     set_master_instance_id,
 )
+from tqdaemon.exit_log import run_logged
 from tqdaemon.gpu_lock import holders_from_active_runs, sync_from_holders
 from tqdaemon.lease import (  # noqa: F401  (re-exported for callers/tests)
     MasterLease,
@@ -67,9 +69,10 @@ from tqdaemon.models import (
 from tqdaemon.power import HostSleepState as _HostSleepState
 from tqdaemon.power import power_listener_main as _power_listener_main
 from tqdaemon.resources import detect_system, gpu_refresh_interval
-from tqdaemon.rows import has_col, row_resources
+from tqdaemon.rows import has_col, row_resources, row_value
 from tqdaemon.runner import ActiveRun, build_process_children_map
 from tqdaemon.scheduler import _note_block
+from tqdaemon.stall import stalled
 from tqdaemon.web import start_web_server
 
 # YAML cache + queue-definition sync live in yaml_sync; re-exported for existing callers.
@@ -159,6 +162,7 @@ from tqdaemon.lifecycle import (  # noqa: F401 - re-exported for existing caller
     _count_recent_clock_jump_runs,
     adopt_live_runs,
     classify_daemon_boot,
+    requeue_killed_outside,
     requeue_orphaned_running,
 )
 from tqdaemon.pressure import (  # noqa: F401 - re-exported for existing callers
@@ -474,6 +478,9 @@ def decide_terminal_status(
         status = STATUS_COMPLETED
     elif code == EXIT_SUSPENDED:
         status = STATUS_SUSPENDED
+    elif stop_reason == "stalled":
+        status = STATUS_INTERRUPTED
+        err_code = tqerr.RUN_STALLED
     elif stop_reason in ("frozen", "frozen_restart"):
         status = STATUS_INTERRUPTED
         err_code = tqerr.RUN_FROZEN
@@ -1114,6 +1121,11 @@ def _heartbeat_and_sanity(
                 )
                 run._rss_leak_warned = True
 
+        timeout = int(row_value(run.task_row, "progress_timeout_sec", 0) or 0)
+        if timeout and not run.stop_reason and stalled(run, timeout, home):
+            print(f"[queue] {_ts()} {task_key(*key)}: no output for {timeout}s, stopping", flush=True)
+            run.stop_reason = "stalled"
+            run.stop(background=True)
         snap = sanity_snapshot(
             idle_stdout_sec=run.idle_sec(),
             active_idle_sec=run.active_idle_sec(),
@@ -1674,7 +1686,6 @@ def idle_wait_and_fast_admit(env: TickEnv, st: TickState) -> None:
     conn, home = env.conn, env.home
     active_runs, system_info = env.active_runs, env.system_info
     cfg = st.cfg
-    from tqdaemon import sched_wake
 
     # F-001: stamp wall time at the start of the idle wait so the next
     # tick's gap measures only the wait, not this tick's own work (a slow
@@ -1788,6 +1799,29 @@ def _stop_and_finalize_all(active_runs: dict[RunKey, ActiveRun]) -> None:
         _shutdown_one(_k, _r, _pre_exit[_k])
 
 
+def _keys_to_requeue(conn: sqlite3.Connection, active_runs: dict[RunKey, ActiveRun]) -> list[RunKey]:
+    """Runs that only the shutdown is stopping: no one asked for their task to stop."""
+    sql = "SELECT 1 FROM tasks WHERE project = ? AND task_id = ? AND status = 'running' AND stop_requested = 0"
+    try:
+        return [key for key in active_runs if conn.execute(sql, key).fetchone() is not None]
+    except sqlite3.Error as exc:  # the shutdown must go on; those tasks stay interrupted
+        print(f"[queue] {_ts()} warn: shutdown cannot re-queue tasks: {exc}", file=sys.stderr)
+        return []
+
+
+def _requeue_after_shutdown(conn: sqlite3.Connection, keys: list[RunKey]) -> None:
+    """Put the tasks the shutdown interrupted back in the queue; the next daemon starts them again."""
+    try:
+        moved = [k for k in keys if transition_task(conn, *k, to=STATUS_QUEUED, from_=STATUS_INTERRUPTED)]
+        conn.commit()
+    except sqlite3.Error as exc:
+        conn.rollback()
+        print(f"[queue] {_ts()} warn: shutdown could not re-queue tasks: {exc}", file=sys.stderr)
+        return
+    for key in moved:
+        print(f"[queue] {_ts()} shutdown: re-queued {task_key(*key)}", flush=True)
+
+
 def _recover_previous_session(
     conn: sqlite3.Connection,
     home: Path,
@@ -1831,6 +1865,9 @@ def _recover_previous_session(
             detail={"orphans": n_orphans, "tasks": _orphan_keys[:50]},
         )
         print(f"[queue] {_ts()} startup: re-queued {n_orphans} orphaned task(s)", flush=True)
+
+    for key in requeue_killed_outside(conn, now=time.time()):
+        print(f"[queue] {_ts()} startup: re-queued {key}: Windows ended its last run from outside tq", flush=True)
 
     # I-17: also reclaim any remote tasks whose leases expired during downtime
     from tqdaemon.db import reclaim_expired_leases as _reclaim
@@ -1884,7 +1921,9 @@ def _daemon_shutdown(
     # Graceful shutdown: stop all running tasks
     print(f"[queue] {_ts()} shutdown: stopping running tasks", flush=True)
     try:
+        interrupted = _keys_to_requeue(conn, active_runs)
         _stop_and_finalize_all(active_runs)
+        _requeue_after_shutdown(conn, interrupted)
         # F-241: drop holders whose pids we just killed; keep adoptable (still-live) ones.
         try:
             from tqdaemon.gpu_lock import scrub_stale
@@ -2217,14 +2256,17 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
     # tick (heavy sync / SQLite busy) cannot expire fencing and 503 workers.
     _lease.start_renewal(lambda: shutdown)
 
-    def _handle_sigterm(sig, frame):
+    def _request_shutdown(source: str) -> None:
         nonlocal shutdown
         shutdown = True
         from tqdaemon.adopt import peek_keep_runs
         from tqdaemon.daemon_state import begin_shutdown
 
         begin_shutdown(keep_runs=peek_keep_runs(home))  # the web UI shows the shutdown stage
-        print(f"[queue] {_ts()} shutdown requested (signal {sig}); active_runs={len(active_runs)}", flush=True)
+        print(f"[queue] {_ts()} shutdown requested ({source}); active_runs={len(active_runs)}", flush=True)
+
+    def _handle_sigterm(sig, frame):
+        _request_shutdown(f"signal {sig}")
 
     signal.signal(signal.SIGTERM, _handle_sigterm)
     try:
@@ -2233,6 +2275,12 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
         pass
     if hasattr(signal, "SIGBREAK"):  # Windows Ctrl+Break
         signal.signal(signal.SIGBREAK, _handle_sigterm)
+
+    def _on_stop_request() -> None:
+        _request_shutdown("stop request")
+        sched_wake.wake_scheduler()  # not in the signal handler: Event.set there can deadlock
+
+    stop_request.watch(home, _on_stop_request)  # Windows: no signal reaches us
 
     env = TickEnv(
         conn=conn,
@@ -2412,13 +2460,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     home = Path(args.home) if args.home else tqconfig.state_home()
-    if args.standby:
-        promoted = run_standby(home, port=args.port, bind_host=args.bind)
-        if promoted:
-            # W7.2: promote signal received from master-migrate; claim the lease and run.
-            run_daemon(home, claim_master=True)
-    else:
-        run_daemon(home, claim_master=args.claim_master)
+
+    def _body() -> None:
+        if args.standby:
+            promoted = run_standby(home, port=args.port, bind_host=args.bind)
+            if promoted:
+                # W7.2: promote signal received from master-migrate; claim the lease and run.
+                run_daemon(home, claim_master=True)
+        else:
+            run_daemon(home, claim_master=args.claim_master)
+
+    run_logged(_body)
     return 0
 
 

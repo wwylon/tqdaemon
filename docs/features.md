@@ -57,6 +57,31 @@ Run a one-off GPU command under the same admission as queued jobs. [Details](ope
 tq gpu run --vram 3 -- python demo.py
 ```
 
+### Jobs that wait for approval
+
+A job marked this way stays queued until you or an agent approves it. [Details](task_standards.md).
+
+```text
+requires_approval: true
+tq approve myproject/deploy
+```
+
+### Named resource pools
+
+Limit how many jobs share something countable, such as an API quota. [Details](task_standards.md).
+
+```text
+tq config set pools=hf_api=2
+```
+
+### Pause on battery or a hot CPU
+
+New jobs wait while the machine runs on battery or the CPU is above your temperature limit. [Details](operators/config-reference.md).
+
+```text
+tq config set pause_on_battery=1 cpu_temp_max_c=85
+```
+
 ## Ordering
 
 ### Automatic queue ordering *(since 0.12.0)*
@@ -111,6 +136,22 @@ max_attempts: 3
 retry_backoff_sec: 60
 ```
 
+### Stops stalled jobs
+
+A job that prints nothing for the time you set is stopped. [Details](task_standards.md).
+
+```text
+progress_timeout_sec: 1800
+```
+
+### Re-queues jobs killed from outside
+
+After a daemon start, safe-to-repeat jobs that Windows ended from outside are queued again. [Details](task_standards.md).
+
+### No endless time-limit retries
+
+A job that keeps hitting its time limit without getting further is not retried for ever. [Details](errors.md).
+
 ## Agents and MCP
 
 ### Built for coding agents
@@ -133,6 +174,18 @@ A client key makes a repeated submit return the existing task instead of a dupli
 
 A ready skill file tells an agent when to queue work, how to wait and what not to do. [Details](agents/TQDAEMON_SKILL.md).
 
+### The likely cause of a failure
+
+Diagnostics return the lines that name the error, so nobody has to read the whole log. [Details](mcp.md).
+
+```text
+tq diagnose myproject/train
+```
+
+### Facts about result files
+
+Over MCP, task results list each declared artifact with size and checksum, and include small text files. [Details](task_standards.md).
+
 ## Alerts
 
 ### Project messages *(since 0.11.0)*
@@ -145,7 +198,7 @@ Each project gets one message a week listing failed tasks older than a week, wit
 
 ### Alerts to Telegram, Slack and Discord *(since 0.13.0)*
 
-Webhook channels with ready formats for Slack, Discord and Telegram, plus signed generic JSON. [Details](messaging.md).
+Webhook channels with ready formats for Slack, Discord, Telegram and ntfy, plus signed generic JSON. [Details](messaging.md).
 
 ```text
 format: telegram
@@ -193,3 +246,55 @@ Tasks, runs and settings move with the new name. [Details](operators/cli.md).
 ```text
 tq project rename old new
 ```
+
+### Runs in a container
+
+Files to build the daemon and web UI as a Docker image; tasks run inside the container. [Details](operators/docker.md).
+
+```text
+docker compose up -d
+```
+
+### Compare two runs
+
+See what changed between runs: arguments, git state, resources and metrics. [Details](operators/cli.md).
+
+```text
+tq diff myproject/train
+```
+
+### Records the code version of each run
+
+Every run stores the git commit and whether there were uncommitted changes. [Details](operators/cli.md).
+
+### Queue a command and watch it
+
+Queue a one-off command and stay attached to it. [Details](operators/cli.md).
+
+```text
+tq run --follow -- python train.py
+```
+
+### A final step after a parameter sweep
+
+One extra job runs after every job of a matrix has finished. [Details](task_standards.md).
+
+```text
+matrix:
+  seed: [0, 1, 2]
+  reduce: {command: python, args: [merge.py]}
+```
+
+### Cap how much of a sweep runs at once *(since 0.14.0)*
+
+A matrix may say how many of its jobs run at the same time. [Details](task_standards.md).
+
+```text
+matrix:
+  seed: [0, 1, 2, 3, 4, 5, 6, 7]
+  max_parallel: 2
+```
+
+### Jobs report their own numbers
+
+A local job writes metrics to the file named by TQ_METRICS_PATH and they appear with the run. [Details](task_standards.md).

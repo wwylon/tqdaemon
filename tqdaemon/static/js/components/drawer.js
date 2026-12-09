@@ -15,8 +15,8 @@ import { tqOpenLogPanel } from './logdock.js';
 import { toggleDashLog, toggleHistoryCardLog, toggleHistoryLog, toggleQueueLog } from './logpanel.js';
 import { toggleCardLog } from './runlogs.js';
 import { tqQueueActive } from './shortcuts.js';
-import { forceTask, holdTask, killTask, retryTaskNew, startNowTask, stopTask, tqSetEnabled, tqSetPriority, unholdTask } from './taskactions.js';
-import { badge, res } from '../util/labels.js';
+import { approveTask, forceTask, holdTask, killTask, retryTaskNew, startNowTask, stopTask, tqSetEnabled, tqSetPriority, unholdTask } from './taskactions.js';
+import { badge, needsApproval, res } from '../util/labels.js';
 import { metadataEntries } from '../util/links.js';
 
 export function tqFindTask(project, taskId) {
@@ -130,7 +130,8 @@ export function tqOpenDrawer(project, taskId) {
     if (data && data.task && S.drawerTask && S.drawerTask.task_id === taskId) {
       S.drawerTask = Object.assign({}, S.drawerTask, data.task, { project, task_id: taskId });
       // Kept apart from drawerTask: the live sync swaps in the slim queue row, which has no metadata.
-      S.drawerMeta = { key: taskKey(project, taskId), metadata: data.task.metadata || {}, hosts: data.link_hosts || [] };
+      S.drawerMeta = { key: taskKey(project, taskId), metadata: data.task.metadata || {}, hosts: data.link_hosts || [],
+        errorExcerpt: data.task.error_excerpt || '' };
       if (S.drawerTab === 'history') tqDrawerLoadHistory();
       tqPaintDrawerHead();
       tqPaintDrawerBody();
@@ -184,6 +185,8 @@ export function tqPaintDrawerHead() {
     force.disabled = starting || t.status !== 'queued';
     force.textContent = starting ? i18n.t('btn.starting') : i18n.t('drawer.force');
   }
+  const approve = document.getElementById('tq-drawer-approve');
+  if (approve) approve.style.display = needsApproval(t) ? '' : 'none';
   const startNow = /** @type {HTMLInputElement | null} */ (document.getElementById('tq-drawer-startnow'));
   if (startNow) {
     const starting = !!(S.forceStarting && S.forceStarting[t.project + '/' + t.task_id]);
@@ -249,6 +252,14 @@ function _drawerMetaLinksHtml(t) {
 export function tqInfoCard(label, value) {
   return `<div class="tq-info-card"><div class="k">${escHtml(label)}</div><div class="v">${value || '—'}</div></div>`;
 }
+/** The log line that most likely names why the last run failed (from the task detail fetch). */
+export function tqDrawerErrorCardHtml(t) {
+  const m = S.drawerMeta;
+  if (!m || !m.errorExcerpt || m.key !== taskKey(t.project, t.task_id)) return '';
+  if (t.status === 'running' || t.status === 'completed') return '';
+  return `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.errorExcerpt'))}</div><div class="v tq-audit-err">${escHtml(m.errorExcerpt)}</div></div>`;
+}
+
 export function tqPaintDrawerBody() {
   const body = document.getElementById('tq-drawer-body');
   const t = S.drawerTask;
@@ -289,6 +300,7 @@ export function tqPaintDrawerBody() {
       ${tqInfoCard(i18n.t('queue.thFinished'), t.finished_at ? escHtml(fmt(t.finished_at)) : '—')}
       ${tqInfoCard(i18n.t('queue.thResources'), res(t.resources, t.peak_ram_gib, t.peak_vram_gib) || '—')}
       ${stopCards}
+      ${tqDrawerErrorCardHtml(t)}
       <div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('queue.thDescription'))}</div><div class="v">${escHtml(t.description || '—')}</div></div>
       ${tqDrawerMetaCardHtml(t)}
       ${depCard}
@@ -619,6 +631,7 @@ export function tqDrawerAction(kind) {
   const btn = document.getElementById('tq-drawer-' + kind);
   if (kind === 'retry') retryTaskNew(t.project, t.task_id, btn);
   else if (kind === 'force') forceTask(btn, t.project, t.task_id);
+  else if (kind === 'approve') approveTask(btn, t.project, t.task_id);
   else if (kind === 'startnow') startNowTask(btn, t.project, t.task_id);
   else if (kind === 'stop') stopTask(btn, t.project, t.task_id);
   else if (kind === 'kill') killTask(btn, t.project, t.task_id);

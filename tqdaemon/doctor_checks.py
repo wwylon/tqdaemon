@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from tqdaemon.db import open_ro
+from tqdaemon.lock_diag import describe_locked, locked_projects
 
 WAL_WARN_BYTES = 512 * 1024 * 1024
 DISK_WARN_BYTES = 2 * 1024**3
@@ -96,6 +97,10 @@ def run_checks(home: Path) -> dict[str, Any]:
         if wal.is_file():
             size = wal.stat().st_size
             checks.append(_check("wal", "warn" if size > WAL_WARN_BYTES else "ok", f"{size / 1024**2:.1f} MiB"))
+
+    locked = locked_projects(home)
+    if locked:
+        checks.append(_check("yaml_sync", "warn", describe_locked(locked)))
 
     # Free disk at the state home
     try:
@@ -192,6 +197,14 @@ def propose_remediations(home: Path, checks: list[dict[str, str]] | None = None)
                 "id": "remove_stale_pid",
                 "summary": f"Stale pid file at {_pid_path(home)}",
                 "command": f"Remove-Item -Force {_pid_path(home)}" if os.name == "nt" else f"rm -f {_pid_path(home)}",
+            }
+        )
+    if "yaml_sync" in by_name:
+        out.append(
+            {
+                "id": "sync_locked",
+                "summary": "Find who holds the database (search daemon.log for 'lock report'), then sync again",
+                "command": "tq sync",
             }
         )
     wal = by_name.get("wal")

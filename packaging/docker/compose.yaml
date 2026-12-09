@@ -1,0 +1,25 @@
+# docker compose up -d   ->  web UI on http://<host>:8765
+services:
+  tqdaemon:
+    build:
+      context: .
+      args:
+        TQDAEMON_VERSION: ""   # empty = latest from PyPI; pin e.g. "0.13.0"
+    restart: unless-stopped
+    environment:
+      TQ_AUTH_TOKEN: "${TQ_AUTH_TOKEN:?set TQ_AUTH_TOKEN to a long random string}"
+    ports:
+      - "8765:8765"
+    volumes:
+      - tqdaemon-data:/data
+      # - /mnt/user/projects/myproject:/projects/myproject     # project folders with experiments/operator_queue/
+    # NVIDIA GPU (needs the NVIDIA container toolkit):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+volumes:
+  tqdaemon-data:

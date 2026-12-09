@@ -14,9 +14,10 @@ from tqdaemon._cli_helpers import EXIT_UNREACHABLE, _daemon_running, offline_sql
 from tqdaemon.waiting import print_wait_hint
 
 RUN_USAGE = (
-    "Usage: tq run [--project P] [--ram GiB] [--vram GiB] [--cpu N] -- <command> [args...]\n"
+    "Usage: tq run [--project P] [--ram GiB] [--vram GiB] [--cpu N] [--follow] -- <command> [args...]\n"
     "  Writes an ad-hoc YAML into the project's queue dir via the daemon (same path as tq submit).\n"
-    "  --project may be omitted when cwd is under a registered project root."
+    "  --project may be omitted when cwd is under a registered project root.\n"
+    "  --follow prints the output until the task settles (exit 0 completed, 1 failed or stopped)."
 )
 
 
@@ -108,11 +109,27 @@ def build_run_yaml(
     return tid, text
 
 
+def _queued(home: Path, project: str, ids: list[str], *, follow: bool) -> int:
+    for task_id in ids:
+        print(f"Queued: {project}/{task_id}", flush=True)
+    if follow:
+        from tqdaemon._cli_task import follow_log
+
+        return follow_log(home, f"{project}/{ids[0]}")
+    print_wait_hint([f"{project}/{t}" for t in ids], project=project)
+    return 0
+
+
 def cmd_run(home: Path, rest: list[str]) -> int:
     if not rest or rest[0] in ("-h", "--help"):
         print(RUN_USAGE)
         return 0 if rest and rest[0] in ("-h", "--help") else 1
 
+    split = rest.index("--") if "--" in rest else len(rest)  # a command's own --follow stays with it
+    follow = "--follow" in rest[:split]
+    if follow:
+        i = rest.index("--follow")
+        rest = rest[:i] + rest[i + 1 :]
     project, rest = _pop_project(rest)
     ram_s, rest = _pop_value(rest, "--ram")
     vram_s, rest = _pop_value(rest, "--vram")
@@ -175,11 +192,7 @@ def cmd_run(home: Path, rest: list[str]) -> int:
         if not resp.get("ok"):
             print(f"run failed: {resp.get('error', resp)}", file=sys.stderr)
             return 1
-        ids = resp.get("task_ids") or [tid]
-        for task_id in ids:
-            print(f"Queued: {project}/{task_id}")
-        print_wait_hint([f"{project}/{t}" for t in ids], project=project)
-        return 0
+        return _queued(home, project, resp.get("task_ids") or [tid], follow=follow)
 
     if _daemon_silent(home):
         print("daemon unreachable", file=sys.stderr)
@@ -210,8 +223,4 @@ def cmd_run(home: Path, rest: list[str]) -> int:
         return 1
     finally:
         db.close()
-    ids = result.get("task_ids") or [tid]
-    for task_id in ids:
-        print(f"Queued: {project}/{task_id}")
-    print_wait_hint([f"{project}/{t}" for t in ids], project=project)
-    return 0
+    return _queued(home, project, result.get("task_ids") or [tid], follow=follow)

@@ -624,6 +624,9 @@
   .filter-chip { background: var(--bg3); border: 1px solid var(--border); color: var(--text2);
     padding: 3px 12px; border-radius: 20px; cursor: pointer; font-size: 0.8571rem; }
   .filter-chip.active { border-color: var(--accent); color: var(--accent); background: rgba(145,132,217,.12); }
+  /* Per-status task count (queuefilters.tqSyncStatusChipCounts); a pseudo-element so i18n relabels keep it. */
+  #queue-filter-bar .filter-chip[data-count]::after { content: attr(data-count); margin-inline-start: 5px; font-variant-numeric: tabular-nums; opacity: .75; }
+  #queue-filter-bar .filter-chip.chip-zero { opacity: .55; }
   .filter-label { font-size: 0.7857rem; color: var(--muted); margin-right: 2px; }
   /* inline log rows */
   .inline-log-row { display: none; }

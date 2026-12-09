@@ -62,6 +62,7 @@ def resources_dict_from_mapping(res_raw: Mapping[str, Any] | None) -> dict[str, 
             "ram_gib": 0.0,
             "gpu_vram_gib": 0.0,
             "locks": (),
+            "pools": {},
         }
     locks = res_raw.get("locks") or []
     return {
@@ -69,6 +70,7 @@ def resources_dict_from_mapping(res_raw: Mapping[str, Any] | None) -> dict[str, 
         "ram_gib": float(res_raw.get("ram_gib", 0.0)),
         "gpu_vram_gib": float(res_raw.get("gpu_vram_gib", 0.0)),
         "locks": tuple(str(x) for x in locks),
+        "pools": {str(k): int(v) for k, v in (res_raw.get("pools") or {}).items()},
     }
 
 

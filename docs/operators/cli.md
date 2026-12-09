@@ -32,7 +32,7 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 
 | Command | Purpose |
 |---------|---------|
-| `tq start` | Start daemon (background, detached) |
+| `tq start` | Start daemon (background, detached). Does nothing while the daemon runs. To restart a daemon that died (for example during sleep), `pwsh -File scripts/install-watchdog.ps1` registers a per-user scheduled task that runs `tq start` every 5 minutes and at logon; remove it with `-Uninstall`. While it is installed, `tq stop-daemon` lasts only until the next check. |
 | `tq completion bash\|zsh\|pwsh` | Print a shell completion script (commands, subcommands, flags), e.g. `tq completion bash >> ~/.bashrc` or `tq completion pwsh >> $PROFILE`. `tq <command> --help` prints that command's usage without running it |
 | `tq stop-daemon [--force]` | Graceful shutdown; refuses while tasks are running (they would be stopped and re-queued from scratch) unless `--force` |
 | `tq messages list\|check\|test\|ack\|subscribe\|broadcast` | Project messages ([messaging.md](../messaging.md)): `check <project>` shows the effective channels/subscriptions and which layer set each, `test <project> [--channel C]` sends a test message, `list [--project P] [--channel C] [--all]`, `ack <id>` |
@@ -41,7 +41,8 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 | `tq restart [--timeout=SEC] [--force]` | Stop, wait for exit, then start (default wait 180s); refuses while tasks are running unless `--force` — except runs started with `adopt_on_restart=1`, which keep running and are adopted by the new daemon ([scheduler.md](../scheduler.md#adopting-running-tasks-across-a-restart)) |
 | `tq status [--project P]` | Running + recent runs. Each running task shows `last progress N ago` and its ETA from the recent progress rate; `POSSIBLY STALLED` when the last `%` change is older than 3x the run's usual interval (and at least 2 min). `--json` adds `progress_health` |
 | `tq clone <project/task_id> <new_id> [--set key=value ...]` | Use a task as a template: copies its YAML document to `<queue_dir>/<new_id>.yaml` with the new id and any `--set` overrides (values parsed as YAML, e.g. `--set priority=80 --set 'args=[--lr, "0.1"]'`). Validated before writing; refuses matrix sources and existing ids. History's **Re-run** re-queues a task with one run's recorded args instead |
-| `tq diff <run_a> <run_b> [--json]` | Compare two runs field by field: status, exit code, duration, peak RAM/VRAM/CPU, worker, with numeric deltas. Exit 3 if a run id is unknown |
+| `tq diff <run_a> <run_b> [--json]` / `tq diff <project/task_id>` | Compare two runs (or a task's last two): status, exit code, duration, peak RAM/VRAM/CPU, worker, spec, args, environment variable names, git state and metrics, with numeric deltas. Exit 3 if a run id is unknown |
+| `tq run [--follow] -- <command>` | Queue a one-off command; `--follow` stays attached to the job after queuing it |
 | `tq why <project/task_id> [--json]` | Why a task is (not) running: the scheduler's last block reason, unmet dependency, paused project, `max_attempts`, and a dry-run verdict for queued tasks |
 | `tq list [--project P] [--tag T] …` | Full queue table; multiple `--tag` flags filter by AND. `--status failed,queued,disabled` (comma-separated or repeatable). Bracketed codes distinguish outcomes (e.g. `[tq.run.cap]` vs `[tq.run.nonzero]`); grinding cap auto-retries show `cap×N/M`. `--json` includes `enabled`, `progress_pct`, `requires_gpu`, `cap_auto_retry_count` |
 | `tq health [--line] [--plain] [--json] [--ack]` | Red / amber / green queue verdict shared with the web header and status lines: **red** = a task failed (or ended `unknown`) since the last acknowledge, or the daemon is down; **amber** = acknowledged failures, cap-`interrupted` tasks or frozen runs; **green** = nothing needs a human. Exit **0/1/2** = green/amber/red (`--line` always 0). `--line` is one emoji line for status bars (`--plain` = ASCII), `--ack` turns current failures from red to amber |
@@ -80,7 +81,7 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 | `tq gpu run --vram GiB [--ttl SEC] [--priority N] -- <command>` | Acquire a lease, run the command (env `TQ_GPU_LEASE_ID`), release it on exit; the command's exit code is passed through |
 | `tq plan [N]` | Dry-run: which queued tasks would start next, and why others are blocked (approximate) |
 | `tq report [--project P] [--days N]` | Aggregate runs / error codes |
-| `tq diagnose <project/task_id>` | Deep bundle (runs, log tail, worker, metrics) |
+| `tq diagnose <project/task_id>` | Deep bundle (runs, log tail, worker, metrics). For a failed run it includes `error_excerpt`, the lines that name the likely cause; each run records the project's git state (`git_state`) |
 | `tq metrics <project/task_id> [--json] [--samples N]` | Same run metrics as the UI (CPU/RAM/VRAM/GPU avg, `requires_gpu`, log warn/err counts) |
 | `tq mcp` | Stdio MCP for agents — **setup** (Cursor/Claude) + tools in [`docs/mcp.md`](../mcp.md); opt-in YAML `notify_url` in [`docs/task_standards.md`](../task_standards.md) |
 | `tq export [path] [--with-logs] [--with-token]` | Export master home (DB + projects.yaml); the legacy `auth_token` is blanked unless `--with-token` |
@@ -93,7 +94,7 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 | `tq deps <project/task_id> [--mermaid]` | Show dependency tree; `--mermaid` emits Mermaid diagram |
 | `tq tag add\|rm\|remove\|list <project/task_id> [tags…]` | Manage task tags live (`rm` and `remove` are the same) |
 | `tq logs <project/task_id> [--grep PAT] [--jsonl] [-f]` | Tail latest **task** log; `--grep` filters lines, `--jsonl` parses structured output, `-f` follows new output until the task settles (exit 0 completed, 1 failed, 3 not found — same as `tq wait`) |
-| `tq log [--bytes N] [--grep PAT]` | Tail **daemon** stdout (`{home}/daemon.log`) — soak / SHADOW / admission lines |
+| `tq log [--bytes N] [--grep PAT]` | Tail **daemon** stdout (`{home}/daemon.log`) — soak / SHADOW / admission lines. When the daemon ends it logs `daemon process ending` with the reason, and a native crash dumps its stacks; a log that stops with neither was ended from outside (killed, power loss) |
 | `tq port [--free]` | Print the daemon's `web_port`. `--free` prints a TCP port in 8700–8799 that nothing listens on: use it for ad-hoc servers (`http.server`, previews) instead of guessing, and never start another server on the daemon's port. The daemon binds its port exclusively; `tq doctor` and the watchdog report a foreign listener |
 | `tq detect` | Detect hardware |
 | `tq doctor [--json] [--torch]` | Home, uptime, DB, projects, memory, port; daemon line is `running` / `UNREACHABLE` / `not running` (HTTP probe). Then checks, each `ok` / `warn` / `fail`: daemon HTTP, stale pid file, `PRAGMA quick_check` (read-only), WAL size, free disk, project roots and queue dirs. Exits 1 when a check fails; `--json` prints only the checks. `--torch` also checks `torch.cuda` (importing torch takes tens of seconds, so it is off by default); the RAM-consumer scan stops after 5 s and says so |

@@ -9,6 +9,7 @@ from typing import Any
 from tqdaemon import config as tqconfig
 from tqdaemon._db_tasks import get_task
 from tqdaemon.errors import describe
+from tqdaemon.log_issues import extract_error_excerpt
 
 
 def _tail_log(path: str | None, n: int = 80) -> list[str]:
@@ -60,6 +61,9 @@ def build_diagnose(
             control = None
 
     log_path = last["log_path"] if last else None
+    excerpt = None
+    if last and last["status"] != "completed":
+        excerpt = extract_error_excerpt(_tail_log(log_path, 400))
     err = dict(task)["last_error_code"] if task else None
     metrics = None
     try:
@@ -73,6 +77,7 @@ def build_diagnose(
         "task_id": task_id,
         "task": dict(task) if task else None,
         "error_description": describe(err),
+        "error_excerpt": excerpt,
         "runs": [dict(r) for r in runs],
         "last_run": dict(last) if last else None,
         "worker": worker,

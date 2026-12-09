@@ -11,6 +11,7 @@ import time
 from datetime import UTC
 from pathlib import Path
 
+from tqdaemon import stop_request
 from tqdaemon._cli_helpers import (
     _check_ownership_or_print,
     _daemon_running,
@@ -26,6 +27,7 @@ from tqdaemon._fmt import fmt_bytes as _fmt_bytes
 from tqdaemon._fmt import fmt_duration as _fmt_dur  # H1: shared helpers
 from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.db import open_ro
+from tqdaemon.lock_diag import describe_locked, locked_projects
 from tqdaemon.rows import has_col, row_get
 from tqdaemon.spec_blocks import list_blocks
 
@@ -184,25 +186,18 @@ def cmd_stop_daemon(home: Path, *, force: bool = False, keep_runs: bool = False,
         "Running tasks are handed to the next daemon." if keep_runs else "Running tasks are stopped and re-queued.",
     )
     import signal
-    import sys
 
     if sys.platform == "win32":
-        # SIGTERM on Windows is an abrupt kill; use CTRL_BREAK_EVENT so the
-        # daemon's signal handler runs and clean-shutdown fires.
-        import ctypes
-
-        CTRL_BREAK_EVENT = 1
-        try:
-            ok = ctypes.windll.kernel32.GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)
-            if ok:
-                print(f"Sent CTRL_BREAK to daemon (pid {pid}). It will stop after current tasks checkpoint.")
-                return 0
-        except (AttributeError, OSError):
-            pass
-        # Fall back to SIGTERM if GenerateConsoleCtrlEvent is unavailable.
+        if stop_request.ask_to_stop(home, pid):
+            print(f"Daemon (pid {pid}) is shutting down; it exits once its tasks have stopped (see `tq status`).")
+            return 0
+        # No answer: an older or hung daemon. SIGTERM is TerminateProcess on Windows.
     try:
         os.kill(pid, signal.SIGTERM)
-        print(f"Sent SIGTERM to daemon (pid {pid}). It will stop after current tasks checkpoint.")
+        if sys.platform == "win32":
+            print(f"Killed daemon (pid {pid}); it did not shut down cleanly. The next start recovers running tasks.")
+        else:
+            print(f"Sent SIGTERM to daemon (pid {pid}). It will stop after current tasks checkpoint.")
         return 0
     except OSError as e:
         print(f"Failed to signal daemon: {e}")
@@ -298,6 +293,10 @@ def cmd_status(home: Path, project: str | None, *, as_json: bool = False) -> int
             print(f"Web UI: {_ui_url(home)}")
         if project:
             print(f"Filter: project={project}")
+
+    sync_locked = {name: info for name, info in locked_projects(home).items() if project in (None, name)}
+    if sync_locked and not as_json:
+        print(f"WARNING: {describe_locked(sync_locked)} Run `tq doctor`.")
 
     db = _db(home)
     if not db.exists():
@@ -429,6 +428,7 @@ def cmd_status(home: Path, project: str | None, *, as_json: bool = False) -> int
             "interrupted": [dict(r) for r in interrupted],
             "stopped": [dict(r) for r in stopped],
             "recent_runs": [dict(r) for r in recent],
+            "sync_locked": sync_locked,
         }
         emit_json(out, ensure_ascii=False)
         conn.close()

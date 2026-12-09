@@ -16,10 +16,10 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from tqdaemon import spec_blocks
+from tqdaemon import lock_diag, spec_blocks
 from tqdaemon._db_tasks import _upsert_task_no_commit, stamp_provenance
 from tqdaemon._time import _now
-from tqdaemon.config import Project, cfg_bool
+from tqdaemon.config import Project, cfg_bool, db_path
 from tqdaemon.db import parse_task_yaml_many
 from tqdaemon.jsonutil import parse_json_list
 from tqdaemon.project_rename import alias_map, canonical_dep_refs
@@ -118,7 +118,11 @@ _SYNC_LOCK = threading.RLock()
 def _sync_project(*args, **kwargs) -> dict:
     """Thread-safe entry point; see ``_sync_project_unlocked`` for the reconcile itself."""
     with _SYNC_LOCK:
-        return _sync_project_unlocked(*args, **kwargs)
+        stats = _sync_project_unlocked(*args, **kwargs)
+        home = kwargs.get("home")
+        if home is not None:
+            lock_diag.set_locked(home, args[1].name, stats.get("db_error"))
+        return stats
 
 
 _SYNC_ERRORS_SEEN: set[tuple[str, str]] = set()
@@ -234,6 +238,7 @@ class _Sync:
     dirty: bool = False  # W4.3: only commit if at least one write was needed
     upserted: int = 0
     deleted: int = 0
+    db_locked: str = ""  # a lock timeout: stop this pass instead of waiting again for every file
 
 
 _YAML_SIZE_CAP = 512 * 1024  # W4.11: bigger files are skipped before read_text
@@ -405,6 +410,10 @@ def _note_db_error(s: _Sync, yaml_path: Path, exc: sqlite3.Error) -> None:
         f" [{getattr(exc, 'sqlite_errorname', '')}] (will retry)",
         file=sys.stderr,
     )
+    if isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc) or "busy" in str(exc)):
+        s.db_locked = str(exc)
+        if s.home is not None:
+            lock_diag.report_lock(db_path(s.home))
     if not s.dirty and s.conn.in_transaction:
         # A write that failed on a lock leaves a deferred transaction open. Once it reads, its snapshot goes stale
         # and every later write on this connection fails at once (SQLITE_BUSY_SNAPSHOT), and the pinned snapshot
@@ -534,8 +543,12 @@ def _log_cap_summary(s: _Sync) -> None:
 
 
 def _commit_batch(s: _Sync) -> None:
-    """W4.3: one commit for all upserts accumulated while scanning files."""
-    if not s.dirty:
+    """W4.3: one commit for all upserts accumulated while scanning files.
+
+    Commit whenever a transaction is open, not only when rows changed: an UPDATE that matches nothing still takes the
+    write lock, and left open it locks every other writer out (2026-12-08: any project with a broken YAML).
+    """
+    if not (s.dirty or s.conn.in_transaction):
         return
     try:
         s.conn.commit()
@@ -618,7 +631,7 @@ def _unregister_missing(s: _Sync) -> None:
             deleted_any = True
             s.deleted += 1
             print(f"[queue] {_ts()} unregistered old task: {s.project.name}/{tid}", flush=True)
-        if deleted_any:
+        if deleted_any or s.conn.in_transaction:  # a DELETE that matched nothing also holds the write lock
             s.conn.commit()
     except sqlite3.Error as exc:
         # F-312: never leave a half-done delete (task row gone, its runs orphaned) for a later commit to keep.
@@ -632,6 +645,14 @@ def _unregister_missing(s: _Sync) -> None:
         )
 
 
+def _end_locked_pass(s: _Sync) -> dict:
+    """Each further file would wait the full busy timeout while _SYNC_LOCK blocks submits. Keep what was done,
+    clean up nothing (the scan is incomplete); the next sync retries."""
+    _commit_batch(s)
+    _store_pending_cache(s)
+    return {"upserted": s.upserted, "deleted": 0, "db_error": s.db_locked}
+
+
 def _sync_project_unlocked(
     conn,
     project: Project,
@@ -641,7 +662,7 @@ def _sync_project_unlocked(
     force: bool = False,
     delete_missing: bool = True,
     preserve_status: bool = False,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Reconcile one project's YAMLs into the DB. ``force`` ignores the mtime cache (re-parse all).
     ``delete_missing=False`` never unregisters tasks whose YAML is absent; ``preserve_status=True`` keeps every
     existing row's status (definition fields still update). Relocate uses both: moving a folder must not re-queue
@@ -711,6 +732,10 @@ def _sync_project_unlocked(
 
     for yaml_path in yaml_paths:
         _sync_one_file(s, yaml_path)
+        if s.db_locked:
+            break
+    if s.db_locked:
+        return _end_locked_pass(s)
     _log_cap_summary(s)
     _commit_batch(s)
     if s.pending_msgs and home is not None:

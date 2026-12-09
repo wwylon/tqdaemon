@@ -88,15 +88,14 @@ def get_all_set_limits(conn: sqlite3.Connection) -> dict[str, dict[str, float]]:
     return result
 
 
-def get_set_limits(conn: sqlite3.Connection, path: str) -> dict[str, float]:
-    """Return {field: value} for one set path; missing fields default to 0."""
+def read_limit_fields(conn: sqlite3.Connection, prefix: str) -> dict[str, float]:
+    """Read ``<prefix><field>`` config keys for every limit field; missing fields are 0."""
     out = empty_limits()
-    keys = [_set_limit_key(path, f) for f in _PROJECT_LIMIT_FIELDS]
+    keys = [prefix + f for f in _PROJECT_LIMIT_FIELDS]
     rows = conn.execute(
         f"SELECT key, value FROM config WHERE key IN ({','.join('?' * len(keys))})",  # noqa: S608
         keys,
     ).fetchall()
-    prefix = f"set_limit_{encode_set_path(path)}_"
     for r in rows:
         field = r["key"][len(prefix) :]
         if field in out:
@@ -107,26 +106,9 @@ def get_set_limits(conn: sqlite3.Connection, path: str) -> dict[str, float]:
     return out
 
 
-def set_set_limit(
-    conn: sqlite3.Connection,
-    path: str,
-    field: str,
-    value: float | int,
-    *,
-    commit: bool = True,
-) -> None:
-    if field not in _PROJECT_LIMIT_FIELDS:
-        raise ValueError(f"Unknown set limit field: {field!r}")
-    key = _set_limit_key(path, field)
-    if value == 0:
-        conn.execute("DELETE FROM config WHERE key = ?", (key,))
-    else:
-        conn.execute(
-            "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
-            (key, json.dumps(value)),
-        )
-    if commit:
-        conn.commit()
+def get_set_limits(conn: sqlite3.Connection, path: str) -> dict[str, float]:
+    """Return {field: value} for one set path; missing fields default to 0."""
+    return read_limit_fields(conn, f"set_limit_{encode_set_path(path)}_")
 
 
 # Config key families that are keyed by an encoded set path (limits, explicit tree nodes).

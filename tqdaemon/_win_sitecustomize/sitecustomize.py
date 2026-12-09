@@ -35,6 +35,15 @@ if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
                 kwargs["startupinfo"] = si
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             si.wShowWindow = subprocess.SW_HIDE
+            # A windowless child gets none of our std handles unless they are passed, so a spawn that redirects
+            # nothing would lose its output. (Popen's 4th-6th positionals are stdin/stdout/stderr.)
+            if len(args) < 4 and all(kwargs.get(k) is None for k in ("stdin", "stdout", "stderr")):
+                for name, fd in (("stdout", 1), ("stderr", 2)):
+                    try:
+                        os.fstat(fd)
+                    except OSError:
+                        continue
+                    kwargs[name] = fd
             super().__init__(*args, **kwargs)
 
     subprocess.Popen = _PopenNoWindow  # type: ignore[assignment]

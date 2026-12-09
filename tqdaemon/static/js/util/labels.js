@@ -118,3 +118,8 @@ export function _updateSortTh(prefix, field, dir) {
     if (f === field) el.classList.add(dir > 0 ? 'sort-asc' : 'sort-desc');
   });
 }
+
+/** A queued task the scheduler is holding until someone approves it. */
+export function needsApproval(t) {
+  return t.status === 'queued' && t.last_error_code === 'tq.block.approval';
+}

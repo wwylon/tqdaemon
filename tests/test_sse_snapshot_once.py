@@ -20,7 +20,10 @@ class FakeHandler(sse.SSEMixin):
         return {"n": FakeHandler.calls}
 
 
-def test_expired_snapshot_is_computed_once_for_a_burst_of_clients() -> None:
+def test_expired_snapshot_is_computed_once_for_a_burst_of_clients(monkeypatch) -> None:
+    # On a loaded host a thread could reach the cache after the short TTL had expired again and
+    # recompute legitimately; a long TTL keeps the test about the burst, not the clock.
+    monkeypatch.setattr(sse, "_STATUS_SNAP_TTL_SEC", 60.0)
     sse.clear_status_snapshot_cache()
     FakeHandler.calls = 0
     results: list = []

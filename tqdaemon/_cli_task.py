@@ -453,7 +453,7 @@ def _patch_snapshot(home: Path, project: str, task_id: str) -> dict:
         db.close()
 
 
-def _report_patch(key: str, updates: dict, before: dict, after: dict) -> int:
+def _report_patch(key: str, updates: dict, before: dict, after: dict, *, running: bool = False) -> int:
     """Print `field: old -> new` and fail (exit 1) when a mirrored field did not take the new value."""
     lines, failed = [], []
     for k, want in updates.items():
@@ -461,6 +461,10 @@ def _report_patch(key: str, updates: dict, before: dict, after: dict) -> int:
             lines.append(f"  {k}: -> {want!r} (YAML only)")
             continue
         want_db = int(want) if k == "enabled" else want
+        if running and after.get(k) != want_db:
+            # The queue does not rewrite a running task's row; the next sync after the run applies the YAML (F-308).
+            lines.append(f"  {k}: {before.get(k)!r} -> {want_db!r} (in the YAML; applies when the current run ends)")
+            continue
         lines.append(f"  {k}: {before.get(k)!r} -> {after.get(k)!r}")
         if after.get(k) != want_db:
             failed.append(k)
@@ -528,7 +532,9 @@ def cmd_patch(home: Path, key: str, pairs: list[str], *, force: bool = False) ->
         if not resp.get("ok"):
             print(f"Error: {resp.get('error', resp)}")
             return 1
-        rc = _report_patch(key, updates, before, _patch_snapshot(home, project, task_id))
+        rc = _report_patch(
+            key, updates, before, _patch_snapshot(home, project, task_id), running=prior_status == "running"
+        )
         if updates.get("enabled") is True:
             warn_enabled_but_terminal(project, task_id, prior_status)
         return rc
@@ -569,6 +575,7 @@ def cmd_patch(home: Path, key: str, pairs: list[str], *, force: bool = False) ->
         {k: v for k, v in updates.items() if k in applied or k in _PATCH_DB_FIELDS},
         before,
         _patch_snapshot(home, project, task_id),
+        running=prior_status == "running",
     )
     if updates.get("enabled") is True:
         warn_enabled_but_terminal(project, task_id, prior_status)
@@ -1134,19 +1141,7 @@ def cmd_hint_show(home: Path, key: str) -> int:
     return 0
 
 
-def reset_task_peaks(conn, project: str, task_id: str, *, run_id: int | None = None) -> int:
-    """Null out finished-run peak RAM/VRAM so they stop feeding admission hints. Returns rows cleared."""
-    sql = (
-        "UPDATE runs SET peak_ram_gib = NULL, peak_vram_gib = NULL "
-        "WHERE project = ? AND task_id = ? AND status != 'running'"
-    )
-    params: list = [project, task_id]
-    if run_id is not None:
-        sql += " AND run_id = ?"
-        params.append(run_id)
-    n = conn.execute(sql, params).rowcount
-    conn.commit()
-    return int(n or 0)
+from tqdaemon.task_service import reset_task_peaks
 
 
 def cmd_hint_reset(home: Path, key: str, *, run_id: int | None = None) -> int:

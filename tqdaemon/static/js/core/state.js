@@ -7,6 +7,8 @@ export const S = {
   cfg: {},
   workers: [],
   queueTotal: 0,
+  /** @type {Record<string, number> | null} task count per status for the current view (status chips) */
+  queueStatusCounts: null,
   historyTotal: 0,
   brokenDeps: [],
   brokenDepsBannerDismissedCount: null,

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+import pytest
 
 from tqdaemon.config import DEFAULT_QUEUE_DIR
 from tqdaemon.validate import validate_home
@@ -57,6 +60,7 @@ def test_multi_document_yaml_is_valid(tmp_path: Path) -> None:
     assert report["ok"] == 2
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the warning is about Windows drive-letter paths")
 def test_parser_warnings_become_report_warnings_not_stderr(tmp_path: Path, recwarn) -> None:
     py = Path(sys.executable).as_posix()
     inside = (tmp_path / "proj" / "scripts" / "run.py").as_posix()  # absolute AND inside the project root: warned

@@ -26,3 +26,11 @@ def write_transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     else:
         if conn.in_transaction:
             conn.commit()
+
+
+def rollback_quietly(conn: sqlite3.Connection) -> None:
+    """Roll back after a failure without masking the original error (a dead connection may raise)."""
+    try:
+        conn.rollback()
+    except sqlite3.Error:
+        pass

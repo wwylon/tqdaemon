@@ -19,6 +19,7 @@ CACHES: tuple[tuple[str, str], ...] = (
     ("tqdaemon.filters", "_THERMAL_HOT"),
     ("tqdaemon.yaml_sync", "_FAILED_YAML"),
     ("tqdaemon.yaml_sync", "_SYNC_ERRORS_SEEN"),
+    ("tqdaemon.lock_diag", "_LAST_REPORT"),
     ("tqdaemon.yaml_sync", "_RESOLVE_CACHE"),
     ("tqdaemon.messages", "_YAML_CACHE"),
     ("tqdaemon.queries", "_BROKEN_CACHE"),

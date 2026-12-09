@@ -106,3 +106,24 @@ def test_auth_required_returns_401_without_token(tmp_path: Path, page):
         server.shutdown()
         server.server_close()
         db.close()
+
+
+def test_approve_button_grants_a_start(ui_url, tmp_path: Path, page):
+    from tqdaemon.db import open_db
+
+    db = open_db(tmp_path / "queue.db")
+    db.execute("UPDATE tasks SET requires_approval=1, last_error_code='tq.block.approval' WHERE task_id='alpha'")
+    db.commit()
+    errors: list[str] = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.goto(ui_url + "/?page=queue")
+    row = page.locator("#queue-tbody tr", has_text="alpha").first
+    row.get_by_role("button", name="Approve").click()
+    page.get_by_role("button", name="Approve").last.click()  # the confirm dialog
+    page.get_by_text("Approved", exact=True).first.wait_for()
+    assert db.execute("SELECT approved FROM tasks WHERE task_id='alpha'").fetchone()[0] == 1
+    # The panel's Approve button shows only for a task that waits for approval.
+    page.locator("#queue-tbody tr", has_text="beta").first.locator(".task-id-mono").click()
+    assert not page.locator("#tq-drawer-approve").is_visible()
+    assert errors == []
+    db.close()

@@ -68,6 +68,7 @@ def test_runner_notes_checkpoint_line() -> None:
     run.last_checkpoint_at = None
     run.progress_pct = None
     run.log_counts = {}
+    run.run_id = 0  # a checkpoint line flushes metrics; no run row to write here
     run._write_log_line = lambda _line: None
     run._handle_output_line("TQ_CHECKPOINT", stamped=False)
     assert run.last_checkpoint_at is not None and abs(run.last_checkpoint_at - time.time()) < 5

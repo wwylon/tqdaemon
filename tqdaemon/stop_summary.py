@@ -15,6 +15,7 @@ _STOP_REASON_LABELS: dict[str, str] = {
     "wall_clock_cap": "wall-clock cap",
     "frozen": "task frozen (no progress)",
     "frozen_restart": "frozen — auto-restart",
+    "stalled": "no output for progress_timeout_sec",
     "deps_invalidated": "dependency invalidated while running",
     "scavenger_preempt": "scavenger preempted for other work",
     "evicted": "evicted (limit decrease)",

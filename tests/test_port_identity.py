@@ -27,6 +27,9 @@ def test_stray_http_server_is_reported_not_offline(tmp_path: Path, monkeypatch) 
     try:
         monkeypatch.setenv("TQ_MASTER", f"http://127.0.0.1:{srv.server_address[1]}")
         monkeypatch.setenv("TQ_AUTH_TOKEN", "x")
+        # via_master sends a 2 s /api/status probe first; on a loaded CI host it timed out and the
+        # "unreachable" answer has no foreign_port_holder key. The probe timeout is not what this test checks.
+        monkeypatch.setattr("tqdaemon.master_client._PROBE_TIMEOUT_SEC", 60.0)
         resp = api_request(tmp_path, "GET", "/api/status", timeout=60.0)  # a loaded CI host is slow
         assert resp is not None and resp.get("foreign_port_holder") is True, resp
         assert "not tqdaemon" in resp["error"]

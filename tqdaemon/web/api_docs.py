@@ -236,6 +236,7 @@ def _register_api_docs() -> None:
         "Clear cooperative hold (resume from in-process idle)",
         params={"operator": "Caller identity"},
     )
+    _e("POST", "/api/approve/<project>/<task_id>", "Grant one start to a requires_approval task")
     _e(
         "POST",
         "/api/tasks/<project>/<task_id>/retry",

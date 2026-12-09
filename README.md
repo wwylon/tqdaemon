@@ -56,10 +56,10 @@ builds and tests with `submit_task` and `wait_for_task`. Details: [MCP setup](#b
 | [Automatic queue ordering](docs/features.md#automatic-queue-ordering-since-0120) | On top of project priorities, nearly-done and short jobs go first, busy projects get fewer slots and CPU is shared fairly. Weights are in Settings. |
 | [Checkpoint and restart](docs/features.md#checkpoint-and-restart) | Jobs that save checkpoints are stopped cleanly and resumed later instead of starting over. |
 | [Built for coding agents](docs/features.md#built-for-coding-agents) | An MCP server lets Claude or Cursor submit a job and wait for it, with a structured reason when it cannot start. |
-| [Alerts to Telegram, Slack and Discord](docs/features.md#alerts-to-telegram-slack-and-discord-since-0130) | Webhook channels with ready formats for Slack, Discord and Telegram, plus signed generic JSON. |
+| [Alerts to Telegram, Slack and Discord](docs/features.md#alerts-to-telegram-slack-and-discord-since-0130) | Webhook channels with ready formats for Slack, Discord, Telegram and ntfy, plus signed generic JSON. |
 | [Web dashboard](docs/features.md#web-dashboard) | Live queue, resources, logs, timeline and settings in the browser, with no build step and no cloud. |
 
-**New in 0.13.1:** Register a project with one command. Everything it can do: [docs/features.md](docs/features.md).
+**New in 0.14.0:** Cap how much of a sweep runs at once. Everything it can do: [docs/features.md](docs/features.md).
 
 <!-- features:end -->
 
@@ -148,7 +148,7 @@ Optional Windows toasts: `uv sync --extra toast`. Autostart:
 
 | Audience | Start here |
 |----------|------------|
-| Humans | [docs/README.md](docs/README.md) · [Quickstart](docs/operators/quickstart.md) · [Web UI](docs/operators/web-ui.md) · [CLI](docs/operators/cli.md) |
+| Humans | [docs/README.md](docs/README.md) · [Quickstart](docs/operators/quickstart.md) · [Web UI](docs/operators/web-ui.md) · [CLI](docs/operators/cli.md) · [Docker](docs/operators/docker.md) · [Training tools](docs/operators/runners.md) |
 | Agents | [AGENTS.md](AGENTS.md) · [MCP](docs/mcp.md) · [Skill pack](docs/agents/TQDAEMON_SKILL.md) · [Cookbook](docs/agents/task-script-cookbook.md) · [llms.txt](llms.txt) |
 
 **Advanced:** [Project messages](docs/messaging.md) · [Security & privacy](docs/security.md) · [Task standards](docs/task_standards.md) · [Scheduler](docs/scheduler.md) · [Workers](docs/WORKER_SETUP.md)

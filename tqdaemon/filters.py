@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+import psutil
+
 from tqdaemon import errors as tqerr
 from tqdaemon.cron import parse_windows, window_wait_min
 from tqdaemon.db import (
@@ -173,6 +175,10 @@ class FilterContext:
     running_locks: set[str] = field(default_factory=set)
     backoff_left_sec: float = 0.0  # retry_backoff_sec still to wait (tqdaemon.backoff)
     gpu_temp_max_c: float = 0.0  # thermal guard: GPU tasks wait while a GPU is this hot (0 = off)
+    cpu_temp_max_c: float = 0.0
+    running_pools: dict[str, int] = field(default_factory=dict)
+    pool_limits: dict[str, int] = field(default_factory=dict)
+    pause_on_battery: bool = False
     # Subtree total reached in an ancestor project set (set_caps.SetCapChecker), else None.
     set_block: str | None = None
 
@@ -219,6 +225,10 @@ def build_filter_context(
         g_max_cpu=float(config.get("max_cpu_cores") or 0),
         g_max_ram=float(config.get("max_ram_gib") or 0),
         gpu_temp_max_c=float(config.get("gpu_temp_max_c") or 0),
+        cpu_temp_max_c=float(config.get("cpu_temp_max_c") or 0),
+        running_pools=occupancy.get("running_pools") or {},
+        pool_limits=pool_limits(config.get("pools") or ""),
+        pause_on_battery=bool(int(config.get("pause_on_battery") or 0)),
         online_workers=online_workers,
         svc_block=svc_block,
         svc_code=svc_code,
@@ -644,6 +654,73 @@ def filter_thermal(node: Node, ctx: FilterContext, *, gpu: float) -> FilterResul
     )
 
 
+def host_block_reason(cpu_temp_max_c: float, pause_on_battery: bool) -> str | None:
+    """Why this host should not start work now, or None. A sensor the platform lacks never blocks."""
+    if pause_on_battery:
+        battery = getattr(psutil, "sensors_battery", lambda: None)()
+        if battery is not None and battery.power_plugged is False:
+            return f"on battery power ({battery.percent:.0f} %); pause_on_battery is on"
+    if cpu_temp_max_c > 0:
+        sensors = getattr(psutil, "sensors_temperatures", dict)() or {}
+        temps = [
+            t.current for name in ("coretemp", "k10temp", "cpu_thermal", "zenpower") for t in sensors.get(name, [])
+        ]
+        if temps and max(temps) >= cpu_temp_max_c:
+            return f"CPU at {max(temps):.0f} °C (limit cpu_temp_max_c={cpu_temp_max_c:.0f})"
+    return None
+
+
+def filter_host(node: Node, ctx: FilterContext) -> FilterResult:
+    """``pause_on_battery`` / ``cpu_temp_max_c``: this machine only, never a forced start."""
+    if ctx.force or node.node_id != MASTER_NODE_ID:
+        return FilterResult.accept()
+    reason = host_block_reason(ctx.cpu_temp_max_c, ctx.pause_on_battery)
+    return FilterResult.reject(reason, tqerr.BLOCK_HOST) if reason else FilterResult.accept()
+
+
+def filter_approval(row: Any) -> FilterResult:
+    """``requires_approval``: wait for ``tq approve``. A forced start does not skip it."""
+    if _row_get(row, "requires_approval", 0) and not _row_get(row, "approved", 0):
+        return FilterResult.reject("waiting for approval (tq approve project/task_id)", tqerr.BLOCK_APPROVAL)
+    return FilterResult.accept()
+
+
+def pool_limits(raw: str) -> dict[str, int]:
+    """``"hf_api=1,db=2"`` -> {"hf_api": 1, "db": 2}; malformed items are ignored."""
+    out: dict[str, int] = {}
+    for item in str(raw or "").split(","):
+        name, _, n = item.partition("=")
+        if name.strip() and n.strip().isdigit():
+            out[name.strip()] = int(n)
+    return out
+
+
+def implicit_pool_size(name: str) -> int | None:
+    """Size carried in the pool name itself: ``matrix:<project>/<task>#N`` (``matrix.max_parallel``)."""
+    if name.startswith("matrix:"):
+        _, _, n = name.rpartition("#")
+        if n.isdigit() and int(n) > 0:
+            return int(n)
+    return None
+
+
+def pool_size(name: str, limits: dict[str, int]) -> int | None:
+    """Configured size of a pool, else the size in its name, else None (unsized)."""
+    return limits.get(name, implicit_pool_size(name))
+
+
+def filter_pool(row: Any, ctx: FilterContext) -> FilterResult:
+    """``resources.pools``: counting semaphores sized by the ``pools`` config value."""
+    for name, want in (_parse_resources(_row_get(row, "resources", "{}")).get("pools") or {}).items():
+        cap = pool_size(name, ctx.pool_limits)
+        if cap is None:
+            return FilterResult.reject(f"pool {name!r} has no size: tq config set pools={name}=N", tqerr.BLOCK_POOL)
+        used = ctx.running_pools.get(name, 0)
+        if used + int(want) > cap:
+            return FilterResult.reject(f"pool {name}: {used}/{cap} in use, needs {want}", tqerr.BLOCK_POOL)
+    return FilterResult.accept()
+
+
 def filter_max_attempts(row: Any, attempt_count: int) -> FilterResult:
     max_a = int(_row_get(row, "max_attempts", 0) or 0)
     if max_a > 0 and attempt_count >= max_a:
@@ -961,8 +1038,11 @@ def filter_task(
         filter_set_caps(ctx),
         filter_deps(row, ctx),
         filter_mutex(row, ctx),
+        filter_pool(row, ctx),
+        filter_approval(row),
         filter_node_capacity(node, ctx, cpu=cpu, ram=ram, gpu=gpu),
         filter_thermal(node, ctx, gpu=gpu),
+        filter_host(node, ctx),
     ):
         if not step.ok:
             return step
