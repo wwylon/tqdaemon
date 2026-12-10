@@ -91,6 +91,7 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 | `sched_w_short` | float | Max priority points for tasks expected to finish soon (0 = off). |
 | `sched_w_spread` | float | Priority points taken per running task of the same project, max 2 (0 = off). |
 | `settle_window_sec` | int | Seconds a new task's estimate is held until its usage is measured. |
+| `slow_host_sec` | float | No new starts while anything runs and the daemon's self-check takes this many seconds or longer (0 = off). |
 | `submit_key_ttl_sec` | int | How long idempotent submit keys are remembered, s. |
 | `task_cpu_priority` | str | OS priority of task processes: normal, below_normal (default; keeps the UI responsive) or idle. |
 

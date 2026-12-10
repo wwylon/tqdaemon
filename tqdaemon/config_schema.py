@@ -53,6 +53,10 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "cpu_temp_max_c": ("scheduling", "No new starts while the CPU is this hot, °C; Linux sensors only (0 = off)."),
     "pools": ("scheduling", "Sizes of resource pools used by resources.pools, e.g. hf_api=1,db=2."),
     "pause_on_battery": ("scheduling", "No new starts while this machine runs on battery."),
+    "slow_host_sec": (
+        "scheduling",
+        "No new starts while anything runs and the daemon's self-check takes this many seconds or longer (0 = off).",
+    ),
     "gpu_first": ("scheduling", "Start GPU tasks before CPU tasks (whatever their priority) while no GPU task runs."),
     "reservation_max_ticks": ("scheduling", "Ticks RAM/VRAM is held for the top waiting task (0 = no holds)."),
     "admit_max_per_tick": ("scheduling", "Max tasks started per scheduler tick (0 = no cap)."),

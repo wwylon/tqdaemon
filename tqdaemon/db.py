@@ -123,7 +123,9 @@ def get_config(conn: sqlite3.Connection) -> dict[str, Any]:
     rows = conn.execute("SELECT key, value FROM config").fetchall()
     # F-353: read-only view. The same dict is handed to every caller on this thread for up to 5 s, so one
     # `cfg.setdefault(...)` or `cfg[k] = v` would silently change what the next caller sees. Copy to mutate.
-    cfg = MappingProxyType({r["key"]: json.loads(r["value"]) for r in rows})
+    # Defaults first: a key added to _DEFAULT_CONFIG is only seeded into the table on a schema bump, so an
+    # up-to-date DB would otherwise read it as missing (2026-12-09: slow_host_sec stayed off after a restart).
+    cfg = MappingProxyType({**_DEFAULT_CONFIG, **{r["key"]: json.loads(r["value"]) for r in rows}})
     _config_tls.slot = (conn, gen, now, cfg)
     return cfg  # type: ignore[return-value]
 

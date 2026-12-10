@@ -78,7 +78,7 @@ def test_queue_tabs_drawer_and_dashboard_render_without_page_errors(ui_url, page
     # Dashboard: gauges render and the Fits-now strip fills from /api/plan.
     page.locator('nav button[data-tab="dashboard"]').first.click()
     page.wait_for_selector('#gauges [data-gauge="cpu"]')
-    page.wait_for_selector("#fits-now:not([hidden])")
+    page.wait_for_selector("#fits-now:not([hidden])", timeout=60_000)  # slow under load
     assert "demo/" in page.inner_text("#fits-now")
 
     real = [e for e in errors if "favicon" not in e]

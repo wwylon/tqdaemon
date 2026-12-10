@@ -16,6 +16,7 @@ from typing import Any
 import psutil
 
 from tqdaemon import errors as tqerr
+from tqdaemon import host_load
 from tqdaemon.cron import parse_windows, window_wait_min
 from tqdaemon.db import (
     is_project_paused,
@@ -179,6 +180,7 @@ class FilterContext:
     running_pools: dict[str, int] = field(default_factory=dict)
     pool_limits: dict[str, int] = field(default_factory=dict)
     pause_on_battery: bool = False
+    slow_host_sec: float = 0.0  # host_load: no new starts while the daemon's self-check is this slow (0 = off)
     # Subtree total reached in an ancestor project set (set_caps.SetCapChecker), else None.
     set_block: str | None = None
 
@@ -229,6 +231,7 @@ def build_filter_context(
         running_pools=occupancy.get("running_pools") or {},
         pool_limits=pool_limits(config.get("pools") or ""),
         pause_on_battery=bool(int(config.get("pause_on_battery") or 0)),
+        slow_host_sec=float(config.get("slow_host_sec") or 0),
         online_workers=online_workers,
         svc_block=svc_block,
         svc_code=svc_code,
@@ -671,10 +674,12 @@ def host_block_reason(cpu_temp_max_c: float, pause_on_battery: bool) -> str | No
 
 
 def filter_host(node: Node, ctx: FilterContext) -> FilterResult:
-    """``pause_on_battery`` / ``cpu_temp_max_c``: this machine only, never a forced start."""
+    """``pause_on_battery`` / ``cpu_temp_max_c`` / ``slow_host_sec``: this machine only, never a forced start."""
     if ctx.force or node.node_id != MASTER_NODE_ID:
         return FilterResult.accept()
     reason = host_block_reason(ctx.cpu_temp_max_c, ctx.pause_on_battery)
+    if reason is None and ctx.n_running > 0:  # with nothing running, always let one task start
+        reason = host_load.slow_reason(ctx.slow_host_sec)
     return FilterResult.reject(reason, tqerr.BLOCK_HOST) if reason else FilterResult.accept()
 
 

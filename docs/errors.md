@@ -17,7 +17,7 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.block.requires_paths` | Required paths missing | `requires_paths` missing; the task stays queued and starts when they appear (also used as preflight on workers) | Ensure upstream task produces the paths |
 | `tq.block.window` | Outside run window | The task has `run_window` and the current local time is outside it; it stays queued and starts when a window opens | Wait, widen `run_window`, or force-start it |
 | `tq.block.thermal` | GPU too hot | A GPU is at or above `gpu_temp_max_c`; new GPU tasks wait until it is 3 °C below the limit (CPU tasks still start) | Wait, improve cooling, or raise `gpu_temp_max_c` |
-| `tq.block.host` | Host on battery or hot | `pause_on_battery` is on and the machine is unplugged, or the CPU is at or above `cpu_temp_max_c` (Linux sensors only). Starts resume on their own | Yes |
+| `tq.block.host` | Host on battery, hot or slow | `pause_on_battery` is on and the machine is unplugged, or the CPU is at or above `cpu_temp_max_c` (Linux sensors only), or the daemon's own self-check took `slow_host_sec` or longer twice in a row while tasks run (lifted after four fast checks). Starts resume on their own | Yes |
 | `tq.block.approval` | Needs approval | The task has `requires_approval: true`: `tq approve project/task_id` (or MCP `approve_task`) | No |
 | `tq.block.pool` | Pool full | A `resources.pools` entry is full, or the `pools` config value does not size it | Yes |
 | `tq.block.command_missing` | Command file missing | The `command` file does not exist yet (for example during a rebuild); the task stays queued and starts when it appears | Build the command, or fix the path in the YAML |

@@ -56,6 +56,7 @@ _CORE_CONFIG_KEYS = (
     "gpu_temp_max_c",
     "cpu_temp_max_c",
     "pause_on_battery",
+    "slow_host_sec",
     "pools",
     "admission_drain",
     "ollama_unload_url",
@@ -445,6 +446,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "gpu_temp_max_c": 0,
     "cpu_temp_max_c": 0,
     "pause_on_battery": 0,
+    "slow_host_sec": 2.0,
     "pools": "",
     # `tq drain on`: no new starts; running tasks finish.
     "admission_drain": 0,

@@ -59,7 +59,7 @@ builds and tests with `submit_task` and `wait_for_task`. Details: [MCP setup](#b
 | [Alerts to Telegram, Slack and Discord](docs/features.md#alerts-to-telegram-slack-and-discord-since-0130) | Webhook channels with ready formats for Slack, Discord, Telegram and ntfy, plus signed generic JSON. |
 | [Web dashboard](docs/features.md#web-dashboard) | Live queue, resources, logs, timeline and settings in the browser, with no build step and no cloud. |
 
-**New in 0.14.0:** Cap how much of a sweep runs at once. Everything it can do: [docs/features.md](docs/features.md).
+**New in 0.14.1:** Holds new jobs while the machine is slow. Everything it can do: [docs/features.md](docs/features.md).
 
 <!-- features:end -->
 
@@ -172,5 +172,3 @@ MIT — see [LICENSE](LICENSE) · [Changelog](CHANGELOG.md)
 ```bash
 pwsh -File scripts/ci.ps1
 ```
-
-Or: python -m manager verify tqdaemon --tier prereq. Contract: [project.manifest.yaml](project.manifest.yaml).

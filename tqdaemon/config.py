@@ -81,6 +81,7 @@ VALID_CONFIG_KEYS = {
     "gpu_temp_max_c": (int, 0, 110),
     "cpu_temp_max_c": (int, 0, 110),
     "pause_on_battery": (int, 0, 1),
+    "slow_host_sec": (float, 0.0, 60.0),
     "pools": (str, 0, 500),
     "admission_drain": (int, 0, 1),
     "ollama_unload_url": (str, 0, 253),

@@ -120,6 +120,14 @@ New jobs wait while the machine runs on battery or the CPU is above your tempera
 tq config set pause_on_battery=1 cpu_temp_max_c=85
 ```
 
+### Holds new jobs while the machine is slow *(since 0.14.1)*
+
+When the computer is so busy that the daemon itself answers slowly, new jobs wait; running jobs keep going. [Details](https://github.com/wwylon/tqdaemon/blob/main/docs/operators/config-reference.md).
+
+```text
+tq config set slow_host_sec=2
+```
+
 ## Ordering
 
 ### Automatic queue ordering *(since 0.12.0)*

@@ -275,6 +275,15 @@ features:
     example: |
       tq config set pause_on_battery=1 cpu_temp_max_c=85
 
+  - id: slow-host-limit
+    group: Safety and admission
+    title: Holds new jobs while the machine is slow
+    since: "0.14.1"
+    pitch: "When the computer is so busy that the daemon itself answers slowly, new jobs wait; running jobs keep going."
+    doc: docs/operators/config-reference.md
+    example: |
+      tq config set slow_host_sec=2
+
   - id: progress-timeout
     group: Restart and recovery
     title: Stops stalled jobs

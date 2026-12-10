@@ -6,6 +6,17 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-09
+
+### Added
+
+- Slow-host limit: config `slow_host_sec` (default 2, 0 = off). When the daemon's own `/api/status` self-check takes that long twice in a row, no new tasks start while any task runs (`tq.block.host`); four fast checks lift it. Running tasks are never stopped.
+
+### Fixed
+
+- A config default added without a schema change (e.g. `slow_host_sec`) is now used on existing installs; it was only written to the database on a schema bump, so readers saw the key as missing.
+- A sync after a daemon start (empty parse cache) re-parses every queue YAML; it held one write transaction for the whole folder, so on a slow or busy disk every other write (`tq submit`, `tq sync`, limit changes in the web UI) failed with `database is locked` for minutes. The scan now commits at least every 0.25 s. Relocate still uses a single transaction.
+
 ## [0.14.0] - 2026-12-09
 
 ### Added

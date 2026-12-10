@@ -6,6 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import tqdaemon.git_state
 from tqdaemon.git_state import capture_git_state
 
 
@@ -15,7 +16,8 @@ def _run(root: Path, *args: str) -> None:
     )
 
 
-def test_capture_git_state(tmp_path: Path) -> None:
+def test_capture_git_state(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(tqdaemon.git_state, "_TIMEOUT_SEC", 60.0)  # git is slow on a loaded machine
     assert capture_git_state(tmp_path) is None  # not a repository
     _run(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "a.txt").write_text("1")

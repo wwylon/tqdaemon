@@ -15,6 +15,8 @@ def test_server_json_matches_pyproject_and_readme() -> None:
     assert data["version"] == version
     pkg = data["packages"][0]
     assert pkg["identifier"] == "tqdaemon" and pkg["version"] == version and pkg["transport"]["type"] == "stdio"
+    # Registry schema 2025-12-11 uses camelCase keys; snake_case is rejected with 422.
+    assert pkg["registryType"] == "pypi" and "registry_type" not in pkg
     assert len(data["description"]) <= 100
     # The registry proves package ownership by this marker in the README shipped to PyPI.
     assert f"mcp-name: {data['name']}" in (ROOT / "README.md").read_text(encoding="utf-8")

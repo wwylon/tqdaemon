@@ -17,6 +17,8 @@ from typing import Any
 CACHES: tuple[tuple[str, str], ...] = (
     ("tqdaemon.yaml_sync", "_yaml_mtime_cache"),
     ("tqdaemon.filters", "_THERMAL_HOT"),
+    ("tqdaemon.host_load", "_samples"),
+    ("tqdaemon.host_load", "_state"),
     ("tqdaemon.yaml_sync", "_FAILED_YAML"),
     ("tqdaemon.yaml_sync", "_SYNC_ERRORS_SEEN"),
     ("tqdaemon.lock_diag", "_LAST_REPORT"),

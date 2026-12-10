@@ -39,6 +39,8 @@ _YAML_CACHE_MAX_BYTES = 64 * 1024 * 1024
 _yaml_cache_hits = 0
 _yaml_cache_misses = 0
 _yaml_cache_bytes = 0
+# Longest a sync keeps its write transaction open while scanning files (see _sync_project_unlocked).
+_SYNC_COMMIT_SLICE_SEC = 0.25
 
 
 def iter_queue_files(queue_dir: Path):
@@ -562,6 +564,22 @@ def _commit_batch(s: _Sync) -> None:
         print(f"[queue] {_ts()} warn: {s.project.name}: batch upsert commit failed: {exc}", file=sys.stderr)
 
 
+def _maybe_end_slice(s: _Sync, slice_start: float) -> float:
+    """Commit the scan so far once it has held the write lock for ``_SYNC_COMMIT_SLICE_SEC``; return the slice start.
+
+    A cold cache (every daemon start) re-parses every file; one transaction over the whole folder held the write
+    lock for minutes on a slow disk and every HTTP write failed "database is locked" (2026-12-09). Relocate
+    (``preserve_status``) keeps its single transaction on purpose.
+    """
+    if s.preserve_status or time.monotonic() - slice_start <= _SYNC_COMMIT_SLICE_SEC:
+        return slice_start
+    if s.conn.in_transaction:
+        _commit_batch(s)
+        _store_pending_cache(s)
+        s.pending_cache.clear()
+    return time.monotonic()
+
+
 def _store_pending_cache(s: _Sync) -> None:
     """Remember the files that were upserted and committed; evict the oldest past the entry / byte budget."""
     global _yaml_cache_bytes
@@ -730,10 +748,12 @@ def _sync_project_unlocked(
         )
         return empty
 
+    slice_start = time.monotonic()
     for yaml_path in yaml_paths:
         _sync_one_file(s, yaml_path)
         if s.db_locked:
             break
+        slice_start = _maybe_end_slice(s, slice_start)
     if s.db_locked:
         return _end_locked_pass(s)
     _log_cap_summary(s)

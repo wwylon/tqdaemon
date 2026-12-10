@@ -19,6 +19,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 
+from tqdaemon import host_load
+
 _log = logging.getLogger(__name__)
 
 
@@ -100,12 +102,15 @@ class TickWatchdog:
         """F-268: probe ``status_url``; dump after ``http_fail_limit`` consecutive failures."""
         if not self.status_url:
             return False
+        t0 = time.monotonic()
         try:
             self._http_get(self.status_url, self.http_timeout_sec)
+            host_load.record_probe(time.monotonic() - t0)
             self._http_fails = 0
             self._http_dumped = False
             return False
         except Exception:  # noqa: BLE001 - any probe failure counts
+            host_load.record_probe(None)
             self._http_fails += 1
             _log.debug("HTTP self-probe failed (%s)", self._http_fails, exc_info=True)
         if self._http_fails >= self.http_fail_limit and not self._http_dumped:
