@@ -25,6 +25,7 @@ from tqdaemon.errors import block_kind as _block_kind
 from tqdaemon.jsonutil import json_list
 from tqdaemon.log_issues import extract_error_excerpt
 from tqdaemon.logio import tail_log_lines
+from tqdaemon.mcp_surface import LEGACY_HINTS, build_public, route
 from tqdaemon.mcp_tool_meta import finish_tools
 from tqdaemon.mutations import approve_op
 from tqdaemon.project_rename import resolve_project_in_home
@@ -626,6 +627,16 @@ TOOLS = [
     },
 ]
 finish_tools(TOOLS)  # titles, annotations, usage guidance (mcp_tool_meta)
+# What tools/list shows: 17 task-shaped tools routed to the handlers above (mcp_surface). The original names in
+# TOOLS stay callable (results carry a deprecated hint) and are listed only with TQ_MCP_LEGACY_TOOLS=1.
+PUBLIC_TOOLS = build_public(TOOLS)
+_PUBLIC_BY_NAME = {t["name"]: t for t in PUBLIC_TOOLS}
+
+
+def listed_tools() -> list[dict[str, Any]]:
+    if os.environ.get("TQ_MCP_LEGACY_TOOLS", "").strip() in ("1", "true", "yes"):
+        return PUBLIC_TOOLS + [t for t in TOOLS if t["name"] not in _PUBLIC_BY_NAME]
+    return PUBLIC_TOOLS
 
 
 _log = logging.getLogger(__name__)
@@ -1908,18 +1919,30 @@ def _record_usage(home: Path, name: Any, args: dict[str, Any], t0: float, error_
 def _run_tool_call(home: Path, msg_id: Any, params: dict[str, Any]) -> None:
     import time as _time
 
-    name = params.get("name")
+    public = params.get("name")
     args = params.get("arguments") or {}
     t0 = _time.monotonic()
     err = ""
-    spec = next((t for t in TOOLS if t.get("name") == name), None)
-    if spec is None or not isinstance(args, dict):
-        _record_usage(home, name, args if isinstance(args, dict) else {}, t0, "mcp.error")
-        _respond_error(msg_id, -32602, f"Unknown tool: {name}" if spec is None else "arguments must be an object")
+    known = public in _PUBLIC_BY_NAME or any(t.get("name") == public for t in TOOLS)
+    if not known or not isinstance(args, dict):
+        _record_usage(home, public, args if isinstance(args, dict) else {}, t0, "mcp.error")
+        _respond_error(msg_id, -32602, f"Unknown tool: {public}" if not known else "arguments must be an object")
         return
+    deprecated = ""
+    try:
+        if public in _PUBLIC_BY_NAME:
+            name, args = route(str(public), args)
+        else:
+            name = str(public)
+            deprecated = f"{name} is deprecated; use {LEGACY_HINTS[name]}" if name in LEGACY_HINTS else ""
+    except ValueError as exc:
+        _record_usage(home, public, args, t0, "mcp.bad_args")
+        _respond_tool_error(msg_id, str(exc))
+        return
+    spec = next(t for t in TOOLS if t.get("name") == name)
     missing = [k for k in (spec.get("inputSchema") or {}).get("required") or [] if k not in args]
     if missing:
-        _record_usage(home, name, args, t0, "mcp.bad_args")
+        _record_usage(home, public, args, t0, "mcp.bad_args")
         _respond_tool_error(msg_id, f"missing required argument(s): {', '.join(missing)}")
         return
     try:
@@ -1946,6 +1969,8 @@ def _run_tool_call(home: Path, msg_id: Any, params: dict[str, Any]) -> None:
             result = _wait_for_task(home, args, on_tick=_tick)
         else:
             result = _call_tool(home, name, args)
+        if deprecated and isinstance(result, dict):
+            result["deprecated"] = deprecated
         if (
             isinstance(result, dict)
             and name not in ("wait_for_task", "drain_notifications", "drain_messages")
@@ -1963,7 +1988,7 @@ def _run_tool_call(home: Path, msg_id: Any, params: dict[str, Any]) -> None:
             is_err = True  # F-203: surface ok:false as MCP isError
         elif isinstance(result, dict) and result.get("timed_out"):
             err = "wait.timeout"
-        _record_usage(home, name, args, t0, err)
+        _record_usage(home, public, args, t0, err)
         payload: dict[str, Any] = {
             "content": [{"type": "text", "text": json.dumps(result, indent=2, default=str)}],
             "structuredContent": result,
@@ -1972,7 +1997,7 @@ def _run_tool_call(home: Path, msg_id: Any, params: dict[str, Any]) -> None:
             payload["isError"] = True
         _respond(msg_id, payload)
     except Exception as exc:  # noqa: BLE001 - a failing tool becomes an isError result (MCP)
-        _record_usage(home, name, args, t0, "mcp.error")
+        _record_usage(home, public, args, t0, "mcp.error")
         # MCP: a failing tool is a tool *result* with isError, so the model sees the message.
         _respond_tool_error(msg_id, str(exc))
 
@@ -2018,13 +2043,16 @@ def run_stdio(home: Path | None = None) -> int:
         elif method == "notifications/initialized":
             continue
         elif method == "tools/list":
-            _respond(msg_id, {"tools": TOOLS})
+            _respond(msg_id, {"tools": listed_tools()})
         elif method == "tools/call":
             _a = params.get("arguments") or {}
             if (
                 params.get("name") == "wait_for_task"
                 or _a.get("wait")
-                or (params.get("name") in ("drain_notifications", "drain_messages") and _a.get("wait_sec"))
+                or (
+                    params.get("name") in ("drain_events", "drain_notifications", "drain_messages")
+                    and _a.get("wait_sec")
+                )
             ):
                 # Blocking: run off the read loop so other tools stay responsive.
                 threading.Thread(target=_run_tool_call, args=(home, msg_id, params), daemon=True).start()

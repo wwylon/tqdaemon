@@ -6,6 +6,16 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
+### Changed
+
+- MCP `tools/list` shows 17 task-shaped tools instead of 35: `inspect_task` (summary, why, progress, hint, error codes), `queue_overview` (status, capacity, health, attention, plan, mine), `report` (summary, hygiene, usage), `drain_events` (tasks, messages), `maintain` (archive, hint_reset, sync) and `validate` replace 23 narrower tools; `submit_task` takes `matrix`, `retry_task` takes a selection, `hold_task` takes `action=unhold`. Payloads are unchanged.
+
+### Deprecated
+
+- The 23 replaced MCP tool names still work and return a `deprecated` field naming the replacement; `TQ_MCP_LEGACY_TOOLS=1` lists them. They are removed no earlier than 0.17 (map in `docs/mcp.md`).
+
 ## [0.14.2] - 2026-12-10
 
 ### Added

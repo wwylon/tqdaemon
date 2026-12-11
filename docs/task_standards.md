@@ -92,7 +92,7 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 | `auto_retry_on_cap` | `false` | When `true` and `execution_semantics` is `checkpointable` or `idempotent`, a wall-clock cap hit (`interrupted` / `tq.run.cap`) automatically re-queues the task (preferring `resume_args` on the next start). Requires a cooperative/checkpointing script. |
 | `max_auto_retries` | `20` | Cap on automatic cap-hit re-queues when `auto_retry_on_cap` is set. `0` = unlimited. When exhausted the task stays `interrupted` with `block_reason=cap_auto_retries exhausted`. Manual `tq retry` resets the counter. Surfaced in `tq list` as `cap×N/M`. |
 | `retry_backoff_sec` | `0` | Exponential backoff after failed runs: once a run fails, the task is not re-admitted until `base × 2^(n-1)` seconds after the n-th consecutive failure (capped at 24 h, plus 0–20 % stable jitter). Matters when something re-queues a failing task automatically (e.g. `on_fail` listing it, or a stopped-and-restarted run). `tq retry` resets the streak and starts it immediately; a forced start bypasses it. Wait reason `tq.block.backoff`. `0` = off. |
-| `max_attempts` | `0` | Max failed runs before the scheduler stops admitting; `0` = unlimited. Once exhausted, the task is marked **`failed`** with `block_reason` / message like `max_attempts=N reached` (F-030). **`tq retry` alone will not unstick it** while the failed-run counter still meets the ceiling — raise or clear the budget first: `tq patch <project/task_id> max_attempts=0` (or a higher number), then `tq retry`. Surfaced via `tq diagnose` / MCP `attention_list`. |
+| `max_attempts` | `0` | Max failed runs before the scheduler stops admitting; `0` = unlimited. Once exhausted, the task is marked **`failed`** with `block_reason` / message like `max_attempts=N reached` (F-030). **`tq retry` alone will not unstick it** while the failed-run counter still meets the ceiling — raise or clear the budget first: `tq patch <project/task_id> max_attempts=0` (or a higher number), then `tq retry`. Surfaced via `tq diagnose` / MCP `queue_overview(section="attention")`. |
 | `requires_approval` | `false` | Each start waits (`tq.block.approval`) until `tq approve project/task_id` or MCP `approve_task`; one approval covers one start. Changing `command`, `args` or `env` withdraws it, and a forced start does not skip it. Agents may approve: this is a pause for a second look, not a security boundary. |
 | `progress_timeout_sec` | `0` | Local runs: stop the run (`interrupted` / `tq.run.stalled`, not restarted automatically) when it prints nothing for this many seconds, even if its CPU is busy. At least 60; `0` = off. Time a task is held, and time before the daemon that watches it started, do not count. For idle-CPU hangs without this key see `frozen_action`. |
 | `hung_task_k` | unset | Per-task override for the global `hung_task_k` config. Set to a larger value (e.g. `60`) for tasks with long silent phases (LLM inference, single-key translation). `0` disables hung detection for this task. When unset, the global config value (default 5) is used. |
@@ -271,7 +271,7 @@ TQ_METRIC {"epoch": 3, "loss": 0.124, "etl_at_3": 0.14}
 ```
 
 * Each emission **merges** its keys into the run's metric store (last value per key wins).
-* The accumulated metrics are stored in `runs.metrics_json` and exposed by the `progress_snapshot` MCP tool as `metrics: {...}`.
+* The accumulated metrics are stored in `runs.metrics_json` and exposed by the `inspect_task(section="progress")` MCP tool as `metrics: {...}`.
 * Keys are arbitrary; use whatever names make sense for your experiment (e.g. `loss`, `val_acc`, `etl_at_epoch`).
 * Numeric values are also kept as a short time series (last 60 samples per key, first 8 keys) under the reserved key `_series`; the task drawer in the web UI draws them as sparklines. `_series` and `log` cannot be set by the task, and run diffs ignore `_series`. Remote-worker runs record them too (the master parses each log chunk).
 
@@ -413,7 +413,7 @@ If you need CPU-only tasks to run concurrently while the GPU job runs, `exclusiv
 
 - **VRAM-idle warning**: If a task declares `gpu_vram_gib > 0` but its peak VRAM is below 0.1 GiB after the settle window (default 180s), the daemon emits a `WARN` in `daemon.log`: the model is likely running on CPU. Peak VRAM includes the task process tree **and** sidecar processes named in `resources.locks` / `requires_services` (so an Ollama job is no longer reported as 0.0 GiB). Check with `tq log --grep WARN`. Local runs sample live VRAM/GPU %; remote workers report sidecar peak VRAM at finalize (live remote GPU % is not in the heartbeat yet).
 
-- **GPU utilization EMA monitoring**: The daemon tracks a per-task GPU utilization exponential moving average (alpha=0.3). After ≥3 samples, if the EMA is below `gpu_util_warn_pct` (default 15%), a pipeline CPU-bottleneck warning is emitted. Instantaneous util is also stored in `resource_history.gpu_util_pct` and shown in the UI / `tq metrics` / MCP `progress_snapshot`. Common causes: data not in mmap/pinned format, `num_workers=0`, small batch size, non-contiguous tensors. Full cause/fix table: [`scheduler.md §6`](scheduler.md). Tune the threshold: `tq config set gpu_util_warn_pct=20`.
+- **GPU utilization EMA monitoring**: The daemon tracks a per-task GPU utilization exponential moving average (alpha=0.3). After ≥3 samples, if the EMA is below `gpu_util_warn_pct` (default 15%), a pipeline CPU-bottleneck warning is emitted. Instantaneous util is also stored in `resource_history.gpu_util_pct` and shown in the UI / `tq metrics` / MCP `inspect_task(section="progress")`. Common causes: data not in mmap/pinned format, `num_workers=0`, small batch size, non-contiguous tensors. Full cause/fix table: [`scheduler.md §6`](scheduler.md). Tune the threshold: `tq config set gpu_util_warn_pct=20`.
 
 - **`tq doctor` GPU diagnostics**: reports per-device VRAM (used/free), utilization, driver version, temperature, and `torch_cuda` availability. Detects driver–toolkit mismatches. Use before overnight GPU runs to confirm the stack is healthy.
 
@@ -446,7 +446,7 @@ The script exits 0 even when not elevated (advisory only). On Linux it writes `3
 The `tqdaemon` daemon dynamically monitors and records the actual resource usage of tasks:
 * **RAM (CPU)**: Tracks the sum of Resident Set Size (RSS) for the main task process and all of its child processes recursively using `psutil`. Live RSS also picks the hard-limit eviction victim.
 * **VRAM (GPU)**: Queries `nvidia-smi` compute-apps. Counts CUDA memory for PIDs in the task process tree **or** whose name/cmdline matches `resources.locks` / `requires_services[].name` (sidecar runtimes such as Ollama; `ollama` also matches `llama-server`). Windows WDDM often reports per-process VRAM as `[N/A]` — then the sample falls back to device `memory.used` (same shared-device caveat as GPU %). A failed `nvidia-smi` keeps the previous reading instead of storing 0 GiB. CPU-only tasks skip this probe. Device GPU % is sampled while attributed VRAM is > 0 (two concurrent GPU tasks share the same device %).
-* **Log issue counts**: each stdout line is classified (`ERROR`/`FATAL`/`CRITICAL`/`REJECT` → errors, `WARN`/`WARNING` → warnings, `LOW SCORE` → other). Counts live in `runs.metrics_json.log` and show as chips in the UI / `tq metrics` / MCP `progress_snapshot` when non-zero. English “error” / `0 errors` is ignored. Tasks cannot overwrite the reserved `log` key via `TQ_METRIC`.
+* **Log issue counts**: each stdout line is classified (`ERROR`/`FATAL`/`CRITICAL`/`REJECT` → errors, `WARN`/`WARNING` → warnings, `LOW SCORE` → other). Counts live in `runs.metrics_json.log` and show as chips in the UI / `tq metrics` / MCP `inspect_task(section="progress")` when non-zero. English “error” / `0 errors` is ignored. Tasks cannot overwrite the reserved `log` key via `TQ_METRIC`.
 * **Peak Metrics**: The maximum values observed during execution are recorded in the SQLite database and rendered in the Web UI:
   - **Dashboard (Running)**: Displays the current running peak RAM/VRAM.
   - **Queue Tab**: Displays the peak RAM/VRAM from the last completed run next to the requested resource tags, allowing you to easily adjust your YAML declarations.
@@ -623,17 +623,17 @@ Calling `tq` from inside a queued task:
 - Chain via `depends_on` — the dependent task starts when its dependency completes.
 - Use `on_complete` / `on_fail` only as **advanced** wake lists to re-queue specific task IDs — not as the default way to “run the next step” (use `depends_on` for that).
 - Write artefacts or progress output to disk; let a separate queued task consume them.
-- Agents may use MCP `enqueue_task` / `retry_task` from *outside* the running task.
+- Agents may use MCP `retry_task` from *outside* the running task.
 
 **Exception:** a task that is a *build step* and needs to launch a binary it just compiled may do so as a subprocess in the same run — that is not re-enqueueing work, it is ordinary process forking and does not require queue coordination.
 
 ### End-of-task events (`notify.jsonl`) and the opt-in webhook (`notify_url`)
 
-* On every terminal finalize the master appends one JSON object to `{TQDAEMON_HOME}/notify.jsonl` — **no YAML field needed** (config `notify_default`, default `1`; `tq config set notify_default=0` restores the old opt-in behaviour). Agents read it with MCP `drain_notifications`.
+* On every terminal finalize the master appends one JSON object to `{TQDAEMON_HOME}/notify.jsonl` — **no YAML field needed** (config `notify_default`, default `1`; `tq config set notify_default=0` restores the old opt-in behaviour). Agents read it with MCP `drain_events`.
 * `notify_url` (YAML or global config) only adds a best-effort `POST` of the same payload (4s timeout; failures are logged, never fail the run).
 * Payload fields: `ts`, `project`, `task_id`, `status`, `run_id`, `exit_code`, `last_error_code`, `started_by`, `notify_url`. Optional enriched fields when set: `submitted_by`, `submitted_via` (task provenance), `description`, `suite`, `elapsed_sec`, `peak_ram_gib`, `progress_pct`, `block_reason`, `stop_reason`.
 * Hosts must be loopback unless `tq config set notify_allow_remote=1`.
-* Agents wanting to know a task finished: MCP `wait_for_task` / `tq wait` (no `notify_url` needed). `drain_notifications` (optional `since` / `operator` / `project` / `wait_sec`) reads the event log; `operator` matches `started_by` **or** `submitted_by`. MCP cannot push-wake a session. See [`docs/mcp.md`](mcp.md).
+* Agents wanting to know a task finished: MCP `wait_for_task` / `tq wait` (no `notify_url` needed). `drain_events` (optional `since` / `operator` / `project` / `wait_sec`) reads the event log; `operator` matches `started_by` **or** `submitted_by`. MCP cannot push-wake a session. See [`docs/mcp.md`](mcp.md).
 
 ### Reading task results
 
@@ -641,7 +641,7 @@ The queue has no result store — output is written by the task script to files.
 
 * **Log output:** `tq logs project/task_id` or MCP `log_tail`. Log lines are retained as long as the task row exists in the DB (removed only by `tq remove`). Daemon restarts do not delete logs.
 * **Files:** read paths listed in `artifacts` directly from the project root.
-* **Experiment metadata:** fields set in `metadata:` are stored with the task row and are included in `tq list --json` output and MCP `my_tasks`.
+* **Experiment metadata:** fields set in `metadata:` are stored with the task row and are included in `tq list --json` output and MCP `queue_overview(section="mine")`.
 * **Structured output:** if the script writes JSON lines to stdout, retrieve them via MCP `log_tail` (up to 500 lines) or `tq logs --jsonl project/task_id`.
 * **Per-task run history:** `GET /api/tasks/<project>/<task_id>/runs` (web API) returns all runs with start/end times, exit codes, peak RAM/VRAM, worker, and error category.
 * **Was it re-run?** Each task carries `run_number` (1-based count of its runs, 0 = never ran), plus `last_run_id`, `last_run_started_at`, `last_run_finished_at` — in `GET /api/tasks/<project>/<task_id>`, `tq describe`, MCP `wait_for_task` / `task_result`. `run_number` is also on every row of `GET /api/queue` and `GET /api/tasks`. `POST …/retry` and MCP `retry_task` return `run_number_before`; the re-run has started once `run_number` exceeds it (while `queued`, the `last_run_*` fields still describe the previous run).

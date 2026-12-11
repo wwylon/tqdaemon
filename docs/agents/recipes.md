@@ -4,7 +4,7 @@ MCP-first workflows. Tool schemas: call `tools/list` on `tq mcp` or see [mcp.md]
 
 **Hard constraints:** do not invent YAML keys; long jobs belong in the operator
 queue (not in-session shells). Prefer MCP `submit_task` to create; use
-`enqueue_task` / `retry_task` only to **re-queue** an existing terminal task.
+`retry_task` only to **re-queue** an existing terminal task.
 
 ## Session start
 
@@ -15,7 +15,7 @@ queue (not in-session shells). Prefer MCP `submit_task` to create; use
 {"name": "attention_list", "arguments": {"project": "YOUR_PROJECT"}}
 ```
 
-Set `TQ_OPERATOR` in MCP env so `my_tasks` attribution works.
+Set `TQ_OPERATOR` in MCP env so `queue_overview(section="mine")` attribution works.
 
 ## Author a checkpointable job
 
@@ -115,6 +115,6 @@ The daemon automatically re-queues on cap hit and passes `resume_args` on the ne
 
 To block until a task finishes, use MCP `wait_for_task` (short `timeout_sec`, repeat on `timed_out`) then `task_result`, or CLI `tq wait project/task_id` (in Claude Code: `run_in_background`, which re-invokes the session on exit). No YAML change needed.
 
-When YAML sets `notify_url` (external webhook), `drain_notifications` also returns the end-of-run event.
+When YAML sets `notify_url` (external webhook), `drain_events` also returns the end-of-run event.
 
 Long jobs belong in YAML + `tq sync`; keep short interactive work in-session. See also [queue rules](queue-rules.md).

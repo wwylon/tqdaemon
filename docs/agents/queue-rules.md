@@ -5,11 +5,11 @@ Short discipline for any agent (or script) that drives a tqdaemon queue. Specs l
 
 ## First calls in a session
 
-1. **Create tasks** with MCP `submit_task` / `submit_matrix`, or write a YAML into the project's
-   `experiments/operator_queue/` and run `tq sync`. MCP `enqueue_task` / `retry_task` only re-queue
+1. **Create tasks** with MCP `submit_task` (with `matrix` for variants), or write a YAML into the project's
+   `experiments/operator_queue/` and run `tq sync`. MCP `retry_task` only re-queues
    *existing* terminal tasks; they cannot create one.
-2. Set **`TQ_OPERATOR`** so `started_by` and `my_tasks` work.
-3. Run **`tq doctor`** (or MCP `queue_status`) before leaving a long run unattended: it confirms the state
+2. Set **`TQ_OPERATOR`** so `started_by` and `queue_overview(section="mine")` work.
+3. Run **`tq doctor`** (or MCP `queue_overview`) before leaving a long run unattended: it confirms the state
    home (`~/.tqdaemon`) and the UI port (`8765`).
 4. **After `tq sync` / `tq add` / `tq retry`, start a waiter in the same turn:**
    `tq wait <project>/<task_id> --timeout 3600` as a background command (in Claude Code, `run_in_background`
@@ -18,7 +18,7 @@ Short discipline for any agent (or script) that drives a tqdaemon queue. Specs l
    `notify_url` is only an external webhook.
 5. Prefer `dispatch: local` unless you mean remote. Set `resources.ram_gib` near the expected peak RSS and
    cite the **`#run_id`** when you talk about a run.
-6. For live CPU / RAM / VRAM numbers use MCP `progress_snapshot` / `diagnose` or `tq metrics <project>/<task_id>`.
+6. For live CPU / RAM / VRAM numbers use MCP `inspect_task` (`section` progress / summary) or `tq metrics <project>/<task_id>`.
 7. For remote workers set `execution_semantics` (or `idempotent`) and prefer `git_patch` / `bundle` workspaces
    over a shared `project_root`.
 

@@ -194,9 +194,9 @@ tq diagnose myproject/train
 
 Over MCP, task results list each declared artifact with size and checksum, and include small text files. [Details](task_standards.md).
 
-### MCP tools that explain themselves *(since 0.14.2)*
+### 17 MCP tools that explain themselves *(since 0.15.0)*
 
-Every MCP tool has a title, safety hints and a when-to-use line, so agents and directories like Glama pick the right one. [Details](mcp.md).
+17 task-shaped MCP tools, each with a title, safety hints and a when-to-use line, so agents and directories like Glama pick the right one. [Details](mcp.md).
 
 ## Alerts
 

@@ -1,3 +1,3 @@
 """tqdaemon — shared single-instance task queue for the antigravity projects."""
 
-__version__ = "0.14.2"
+__version__ = "0.15.0"

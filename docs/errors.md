@@ -72,7 +72,7 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.infra.orphan_alive` | Orphan run — process still alive | A run row was left `running` after a daemon restart but its process is still alive | Check `tq list`; stop it if unwanted |
 | `tq.infra.hung` | Hung task — re-queued | Remote task showed no stdout progress and no `progress_pct` change for `hung_task_k` consecutive scheduler ticks (only fires for `idempotent: true` tasks) | Yes (re-queued for idempotent tasks) |
 
-**Daemon lifecycle:** unclean exits are recorded in `daemon_events` (`dirty_restart`, `start`, `orphan_requeue`, `clean_shutdown`). Inspect with `tq doctor` or MCP `queue_status` (`last_boot`, `daemon_events`). Hard kills are detected on the next boot via a missing `daemon.clean` marker and/or a stale `daemon.pid`. The daemon handles SIGINT/SIGTERM/Ctrl+Break the same way: running task trees are stopped in parallel, then the pid file is removed and the lease released. Prefer `tq restart` over kill+`tq start`: clean shutdown releases `master_lease`, and a same-host reclaim skips waiting out the 600s TTL when the old PID is already dead.
+**Daemon lifecycle:** unclean exits are recorded in `daemon_events` (`dirty_restart`, `start`, `orphan_requeue`, `clean_shutdown`). Inspect with `tq doctor` or MCP `queue_overview` (`last_boot`, `daemon_events`). Hard kills are detected on the next boot via a missing `daemon.clean` marker and/or a stale `daemon.pid`. The daemon handles SIGINT/SIGTERM/Ctrl+Break the same way: running task trees are stopped in parallel, then the pid file is removed and the lease released. Prefer `tq restart` over kill+`tq start`: clean shutdown releases `master_lease`, and a same-host reclaim skips waiting out the 600s TTL when the old PID is already dead.
 
 Reclaim *timing* is unchanged either way — a run is reclaimed purely on lease expiry (`LEASE_TTL_SEC`, independent of worker heartbeat). The two `tq.infra.worker_lost` / `tq.infra.lease_expired_worker_alive` codes only change the *label*, distinguishing "the worker is fine, this task got stuck" from "the worker itself went dark" — surfaced in `tq diagnose` / `/api/capacity` / `tq capacity`.
 
@@ -140,4 +140,4 @@ In the web UI, the **Attention** panel surfaces tasks with non-null `block_reaso
 
 - CLI: `tq list` / `tq status` show `last_error_code` when set
 - HTTP: task JSON includes `last_error_code` and `block_reason`
-- Attention / MCP: filter by these codes (`attention_list`, `diagnose`)
+- Attention / MCP: filter by these codes (`queue_overview(section="attention")`, `inspect_task`)

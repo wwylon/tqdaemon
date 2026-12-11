@@ -369,7 +369,7 @@ features:
 
   - id: mcp-tool-listing
     group: Agents and MCP
-    title: MCP tools that explain themselves
-    since: "0.14.2"
-    pitch: "Every MCP tool has a title, safety hints and a when-to-use line, so agents and directories like Glama pick the right one."
+    title: 17 MCP tools that explain themselves
+    since: "0.15.0"
+    pitch: "17 task-shaped MCP tools, each with a title, safety hints and a when-to-use line, so agents and directories like Glama pick the right one."
     doc: docs/mcp.md

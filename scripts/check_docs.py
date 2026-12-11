@@ -40,15 +40,18 @@ def check_surface_documented() -> list[str]:
         return [surface["_error"]]
     mapped_mcp = {name for item in surface.get("capabilities", {}).values() for name in item.get("mcp", [])}
     mapped_cli = {name for item in surface.get("capabilities", {}).values() for name in item.get("cli", [])}
-    for tool in mcp_server.TOOLS:
-        if f"`{tool['name']}`" not in mcp_doc:
-            errors.append(f"MCP tool {tool['name']!r} is not documented in docs/mcp.md")
-        elif tool["name"] not in mapped_mcp:
-            errors.append(f"MCP tool {tool['name']!r} is missing from docs/surface_map.json")
+    public = [t["name"] for t in mcp_server.PUBLIC_TOOLS]
+    # Every callable name (the 17 listed tools and the deprecated originals) is documented in docs/mcp.md;
+    # the surface map lists only the tools tools/list shows.
+    for name in dict.fromkeys([*public, *(t["name"] for t in mcp_server.TOOLS)]):
+        if f"`{name}`" not in mcp_doc:
+            errors.append(f"MCP tool {name!r} is not documented in docs/mcp.md")
+        elif name in public and name not in mapped_mcp:
+            errors.append(f"MCP tool {name!r} is missing from docs/surface_map.json")
     for cmd in cli.COMMANDS:
         if cmd not in mapped_cli:
             errors.append(f"tq command {cmd!r} is missing from docs/surface_map.json")
-    for name in sorted(mapped_mcp - {tool["name"] for tool in mcp_server.TOOLS}):
+    for name in sorted(mapped_mcp - set(public)):
         errors.append(f"surface_map lists unknown MCP tool {name!r}")
     for name in sorted(mapped_cli - set(cli.COMMANDS)):
         errors.append(f"surface_map lists unknown tq command {name!r}")

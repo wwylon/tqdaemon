@@ -107,40 +107,67 @@ Drop-in guidance for coding agents (when to offload, MCP tools, hard rules):
 |--------|------------------|------------------|
 | Default | omit (uses `~/.tqdaemon`) | `8765` |
 
-Point MCP at the same home the overnight daemon uses. Confirm with `tq doctor` / MCP `queue_status`.
+Point MCP at the same home the overnight daemon uses. Confirm with `tq doctor` / MCP `queue_overview`.
 
 ### Verify
 
-After reload, call MCP `queue_status` and confirm `home` / counts match
+After reload, call MCP `queue_overview` and confirm `home` / counts match
 `tq doctor`:
 
 ```bat
 tq doctor
 ```
 
-Set `TQ_OPERATOR` in the MCP env (or pass `operator` on each `my_tasks` call)
+Set `TQ_OPERATOR` in the MCP env (or pass `operator` on `queue_overview(section="mine")`)
 so attribution filters work.
 
 ## Tools
 
-Most tools are read-only; the write tools (`submit_task`, `submit_matrix`,
-`enqueue_task` / `retry_task`, `patch_task`, `stop_task`) perform the same
-operations as the CLI equivalents. Call `tools/list` to get the live schema;
-the table below is a quick reference.
+`tools/list` shows 17 tools. Most are read-only; the write tools perform the same operations as the CLI.
+Selector arguments (`section`, `kind`, `action`) pick what a tool does; call `tools/list` for the live schema.
 
-## Tools by capability
+| Tool | What it does |
+|------|--------------|
+| `submit_task` | Add a task from YAML text; `matrix` expands it into variants |
+| `retry_task` | Run a finished task again (`task_id`), or many (`tasks`, `group`, `suite`, `status`, `downstream_of`) |
+| `stop_task` | End a task (`hard=true` kills it) |
+| `hold_task` | Pause a running task in place (`action=hold`) or resume it (`action=unhold`) |
+| `approve_task` | Allow one start of a task gated with `requires_approval` |
+| `patch_task` | Change priority, enabled, caps or attempts |
+| `wait_for_task` | Block until chosen tasks settle |
+| `task_result` | Outcome of one task |
+| `log_tail` | Read a task's output |
+| `list_projects` | Valid project names |
+| `inspect_task` | One task: `section=summary` (default), `why`, `progress`, `hint`; `error_code` alone explains a code |
+| `queue_overview` | The queue: `section=status` (default), `capacity`, `health`, `attention`, `plan`, `mine` |
+| `report` | Trends: `kind=summary` (default), `hygiene`, `usage` |
+| `drain_events` | New events since a cursor: `kind=tasks` (default) or `messages` |
+| `ack_message` | Close a message |
+| `maintain` | `action=archive`, `hint_reset` or `sync` |
+| `validate` | Check YAML text (`yaml_text`) or a project's queue folder (`project`) |
 
-Use this map to choose a tool. Full schemas and examples follow below.
+Workers, auth and configuration admin are CLI and HTTP only.
 
-- **Submit:** `submit_task`, `submit_matrix`, `list_projects`, `sync_project`, `validate_task_yaml`, `validate_queue`
-- **Admit:** `capacity`, `why_not_running`, `queue_plan`
-- **Run:** `enqueue_task`, `retry_task`, `retry_tasks`, `patch_task`, `stop_task`, `hold_task`, `unhold_task`, `approve_task`, `archive_tasks`
-- **Wait / notify:** `wait_for_task`, `drain_notifications`, `drain_messages`, `ack_message`
-- **Diagnose:** `diagnose`, `explain_error`, `task_result`, `report`, `hint_show`, `hint_reset`
-- **Observe:** `my_tasks`, `attention_list`, `task_health`, `queue_status`,
-  `progress_snapshot`, `log_tail`, `agent_usage_summary`
-- **Workers, auth, admin:** use the CLI and HTTP guides; MCP does not expose
-  worker registration or configuration-admin tools.
+### Original tool names (deprecated)
+
+Until 0.15.0 there were 35 tools. Their names still work: a call returns the same payload plus a `deprecated`
+field naming the replacement. Set `TQ_MCP_LEGACY_TOOLS=1` to list them too. They are removed no earlier than 0.17.
+
+| Old | New |
+|-----|-----|
+| `submit_matrix` | `submit_task(matrix=...)` |
+| `enqueue_task`, `retry_tasks` | `retry_task` |
+| `unhold_task` | `hold_task(action="unhold")` |
+| `diagnose`, `why_not_running`, `progress_snapshot`, `hint_show`, `explain_error` | `inspect_task(section=summary / why / progress / hint)`, `inspect_task(error_code=...)` |
+| `queue_status`, `capacity`, `task_health`, `attention_list`, `queue_plan`, `my_tasks` | `queue_overview(section=status / capacity / health / attention / plan / mine)` |
+| `agent_usage_summary` | `report(kind="usage")` |
+| `drain_notifications`, `drain_messages` | `drain_events(kind=tasks / messages)` |
+| `archive_tasks`, `hint_reset`, `sync_project` | `maintain(action=archive / hint_reset / sync)` |
+| `validate_task_yaml`, `validate_queue` | `validate` |
+
+## Payload reference
+
+The sections below describe each payload under its original name; the new tools return the same payloads.
 
 ### `my_tasks`
 

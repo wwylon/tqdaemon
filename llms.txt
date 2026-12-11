@@ -23,10 +23,10 @@
 ## Hard rules for agents
 
 - Long jobs (>~2 min) → YAML under a project's `experiments/operator_queue/`, not background shells.
-- Create tasks with MCP `submit_task` / `submit_matrix`, or write YAML then `tq sync`.
+- Create tasks with MCP `submit_task` (with `matrix` for variants), or write YAML then `tq sync`.
 - Wait with MCP `wait_for_task` or `tq wait` — do not sleep-poll.
 - Do not invent CLI commands or YAML keys.
-- Set `TQ_OPERATOR` for attribution (`my_tasks`).
+- Set `TQ_OPERATOR` for attribution (`queue_overview(section="mine")`).
 - Default home `~/.tqdaemon`, UI port 8765.
 
 ## Optional deeper

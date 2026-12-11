@@ -30,7 +30,7 @@ The reason is stored on the latest run as `stop_reason`. TqDaemon auto-stops (RA
 Owners see why via:
 
 - Drawer **Stop reason** / **Stopped by**
-- `tq why` / MCP `why_not_running` (`stop_summary`)
+- `tq why` / MCP `inspect_task(section="why")` (`stop_summary`)
 - MCP `task_result` (`stop_reason`, `stopped_by`, `stop_summary`)
 
 ## Hold (in-process idle)
@@ -38,7 +38,7 @@ Owners see why via:
 Use hold when you want the process to **do nothing for a while** but keep warm state (e.g. loaded model). Do **not** confuse with Block project.
 
 - CLI: `tq hold project/task --for 600 --reason cooling` · `tq unhold project/task`
-- MCP: `hold_task` / `unhold_task`
+- MCP: `hold_task` (`action="unhold"` resumes)
 - UI drawer: **Hold** / **Resume hold**
 
 The task must poll `TQ_CONTROL_FILE` (prefer [`tq_client`](../../clients/README.md) `maybe_hold` / `maybe_suspend`). Wall-clock caps still tick during hold.

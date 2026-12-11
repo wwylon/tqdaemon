@@ -15,7 +15,7 @@ When authoring a task, pick a theme in [task_standards §0](task_standards.md#0-
 
 Create work from a YAML document or submit it directly through MCP.
 
-- **MCP:** `submit_task` creates one task; `submit_matrix` creates variants;
+- **MCP:** `submit_task` creates one task; with `matrix` it creates variants;
   `list_projects` finds a registered project.
 - **CLI:** `tq init` registers a project folder, `tq add` / `tq submit` submit YAML, `tq run` one-off argv→YAML, `tq clone` copies a task as a
   template, `tq validate` checks YAML, and `tq sync` imports queue files.
@@ -26,7 +26,7 @@ Create work from a YAML document or submit it directly through MCP.
 Admission decides whether a queued task can start on available CPU, RAM, GPU,
 locks, dependencies, and project gates.
 
-- **MCP:** `capacity` shows free resources; `why_not_running` explains a task's
+- **MCP:** `queue_overview(section="capacity")` shows free resources; `inspect_task(section="why")` explains a task's
   block and dry-run verdict.
 - **CLI:** `tq capacity`, `tq plan`, `tq why`, `tq force`, `tq priority`,
   `tq locks`, `tq fair-share`, and `tq pause` / `resume` / `freeze` /
@@ -38,13 +38,13 @@ locks, dependencies, and project gates.
 The daemon starts admitted tasks locally or on workers and supports cooperative
 stop, retry, and task control.
 
-- **MCP:** `enqueue_task` and `retry_task` re-queue existing terminal tasks;
-  `retry_tasks` previews or retries suite/group/downstream selections;
+- **MCP:** `retry_task` re-queues existing terminal tasks;
+  with `tasks`/`group`/`suite`/`downstream_of` it previews or retries a selection;
   `patch_task` changes supported YAML fields; `stop_task` requests a
   cooperative stop.
 - **CLI:** `tq start`, `stop-daemon`, `restart`, `retry`, `stop`, `suspend`,
   `hold`, `unhold`, `patch`, `reverify`, `remove`, `group`, `suite`, and `tag`.
-- **MCP:** `stop_task` (optional `reason`), `hold_task`, `unhold_task`.
+- **MCP:** `stop_task` (optional `reason`), `hold_task` (`action` hold / unhold).
 - **Important:** `enabled: true` does not re-queue a terminal task. Use
   `retry_task` or `tq retry`.
 
@@ -53,7 +53,7 @@ stop, retry, and task control.
 Wait for settlement without scraping logs, then consume terminal events.
 
 - **MCP:** `wait_for_task` blocks for one task or a filtered set;
-  `drain_notifications` reads `notify.jsonl` incrementally and can long-poll.
+  `drain_events` reads `notify.jsonl` incrementally and can long-poll.
 - **CLI:** `tq wait`, `tq watch`, `tq tail`, `tq result`, and `tq logs`.
 - **Reference:** [MCP wait workflow](mcp.md#creating-a-new-task-agent-workflow).
 
@@ -61,7 +61,7 @@ Wait for settlement without scraping logs, then consume terminal events.
 
 Find out why work failed or what a run consumed.
 
-- **MCP:** `diagnose` returns the deep bundle, `explain_error` looks up a
+- **MCP:** `inspect_task` returns the deep bundle, `inspect_task(error_code=...)` looks up a
   stable error code, `task_result` returns the structured result, and
   `report` aggregates recent runs (`kind=hygiene` for churn / multi-use /
   archive proposals — never auto-archives).
@@ -93,8 +93,8 @@ for operator API access and are separate from worker auth.
 Inspect queue state, capacity, progress, logs, and usage from a terminal, the
 web UI, or an agent.
 
-- **MCP:** `my_tasks`, `attention_list`, `task_health`, `queue_status`,
-  `progress_snapshot`, `log_tail`, and `agent_usage_summary`.
+- **MCP:** `queue_overview` (`section` status, health, attention, mine),
+  `inspect_task(section="progress")`, `log_tail`, and `report(kind="usage")`.
 - **CLI:** `tq status`, `list`, `describe`, `top`, `capacity`, `my-tasks`,
   `agents`, `doctor`, `log`, `detect`, and `usage`.
 - **Web UI:** Queue, Dashboard, History, Workers, Resources, Usage, Timeline,

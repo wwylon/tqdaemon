@@ -2,23 +2,23 @@
   "version": 1,
   "capabilities": {
     "submit": {
-      "mcp": ["submit_task", "submit_matrix", "list_projects", "sync_project", "validate_task_yaml", "validate_queue"],
+      "mcp": ["submit_task", "list_projects", "validate"],
       "cli": ["init", "add", "submit", "clone", "validate", "sync"]
     },
     "admit": {
-      "mcp": ["capacity", "why_not_running", "queue_plan"],
+      "mcp": ["queue_overview", "inspect_task"],
       "cli": ["plan", "why", "limits", "start-now", "force", "priority", "pause", "resume", "freeze", "unfreeze", "set", "locks", "fair-share", "deps", "lease", "gpu"]
     },
     "run": {
-      "mcp": ["enqueue_task", "retry_task", "retry_tasks", "patch_task", "stop_task", "hold_task", "unhold_task", "approve_task", "archive_tasks"],
+      "mcp": ["retry_task", "patch_task", "stop_task", "hold_task", "approve_task", "maintain"],
       "cli": ["start", "stop-daemon", "restart", "retry", "claim", "stop", "suspend", "approve", "hold", "unhold", "patch", "reverify", "remove", "group", "suite", "tag", "run"]
     },
     "wait_notify": {
-      "mcp": ["wait_for_task", "drain_notifications", "drain_messages", "ack_message"],
+      "mcp": ["wait_for_task", "drain_events", "ack_message"],
       "cli": ["wait", "watch", "tail", "result", "logs", "messages"]
     },
     "diagnose": {
-      "mcp": ["diagnose", "task_result", "report", "explain_error", "hint_show", "hint_reset"],
+      "mcp": ["inspect_task", "task_result", "report"],
       "cli": ["diagnose", "hint", "explain", "metrics", "report", "hygiene", "diff", "health"]
     },
     "workers": {
@@ -30,7 +30,7 @@
       "cli": ["token", "config", "mcp"]
     },
     "observe": {
-      "mcp": ["my_tasks", "attention_list", "task_health", "queue_status", "progress_snapshot", "log_tail", "agent_usage_summary"],
+      "mcp": ["queue_overview", "log_tail", "report"],
       "cli": ["status", "list", "describe", "top", "capacity", "my-tasks", "agents", "doctor", "port", "version", "log", "detect", "usage"]
     },
     "admin": {

@@ -31,17 +31,17 @@ Cursor (`~/.cursor/mcp.json`):
 
 Claude Code: `claude mcp add tqdaemon --scope user -e TQDAEMON_HOME="$HOME/.tqdaemon" -e TQ_OPERATOR=YOU -- tq mcp`
 
-Set `TQ_OPERATOR` so `started_by` / `my_tasks` work.
+Set `TQ_OPERATOR` so `started_by` / `queue_overview(section="mine")` work.
 
 ## Agent workflow
 
 1. `list_projects` — discover registered roots (or ask the user to register via `projects.yaml`).
-2. Create work with `submit_task` / `submit_matrix` (preferred) or write YAML under `<project>/experiments/operator_queue/` then `sync_project` / `tq sync`.
+2. Create work with `submit_task` (preferred; `matrix` for variants) or write YAML under `<project>/experiments/operator_queue/` then `maintain(action="sync")` / `tq sync`.
 3. One-off without hand-written YAML: `tq run --project P [--ram N] [--vram N] [--cpu N] -- <cmd…>`.
-4. Wait with `wait_for_task` (short `timeout_sec`, repeat on `timed_out`) then `task_result`. Or `drain_notifications` / `tq wait`.
-5. If stuck: `why_not_running`, `diagnose`, `explain_error`, or `tq why` / `tq explain project/task`.
+4. Wait with `wait_for_task` (short `timeout_sec`, repeat on `timed_out`) then `task_result`. Or `drain_events` / `tq wait`.
+5. If stuck: `inspect_task` (`section` why / summary, or `error_code`), or `tq why` / `tq explain project/task`.
 
-`enqueue_task` / `retry_task` only re-queue **existing** terminal tasks — they do not create.
+`retry_task` only re-queues **existing** terminal tasks — they do not create.
 
 ## Progress & suspend in task scripts
 

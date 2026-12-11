@@ -23,10 +23,10 @@
 ## Hard rules for agents
 
 - Long jobs (>~2 min) → YAML under a project's `experiments/operator_queue/`, not background shells.
-- Create tasks with MCP `submit_task` / `submit_matrix`, or write YAML then `tq sync`.
+- Create tasks with MCP `submit_task` (with `matrix` for variants), or write YAML then `tq sync`.
 - Wait with MCP `wait_for_task` or `tq wait` — do not sleep-poll.
 - Do not invent CLI commands or YAML keys.
-- Set `TQ_OPERATOR` for attribution (`my_tasks`).
+- Set `TQ_OPERATOR` for attribution (`queue_overview(section="mine")`).
 - Default home `~/.tqdaemon`, UI port 8765.
 
 ## Optional deeper
@@ -232,9 +232,9 @@ tq diagnose myproject/train
 
 Over MCP, task results list each declared artifact with size and checksum, and include small text files. [Details](https://github.com/wwylon/tqdaemon/blob/main/docs/task_standards.md).
 
-### MCP tools that explain themselves *(since 0.14.2)*
+### 17 MCP tools that explain themselves *(since 0.15.0)*
 
-Every MCP tool has a title, safety hints and a when-to-use line, so agents and directories like Glama pick the right one. [Details](https://github.com/wwylon/tqdaemon/blob/main/docs/mcp.md).
+17 task-shaped MCP tools, each with a title, safety hints and a when-to-use line, so agents and directories like Glama pick the right one. [Details](https://github.com/wwylon/tqdaemon/blob/main/docs/mcp.md).
 
 ## Alerts
 
