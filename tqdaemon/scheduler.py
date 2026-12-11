@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +77,7 @@ from tqdaemon.filters import (  # noqa: F401 - re-exported for existing callers
     FilterContext,
     FilterResult,
     Node,
+    Occupancy,
     _merge_gpu_free_into_gpus,
     _norm_arch,
     _num,
@@ -1148,6 +1149,25 @@ def _record_admission(
     )
 
 
+@dataclass(frozen=True)
+class AdmitRequest:
+    """Everything one local admission pass reads (built once per tick by the daemon)."""
+
+    conn: sqlite3.Connection
+    home: Path
+    projects: dict
+    active_runs: dict
+    system_info: dict
+    cfg: dict
+    graceful_stop: float
+    shutdown: bool
+    reservation_state: dict | None = None
+    host_cpu_blocked: bool = False
+    host_cpu_reason: str = ""
+    admit_frozen: bool = False
+    admit_frozen_reason: str = ""
+
+
 def _local_admit_queued(
     conn: sqlite3.Connection,
     home: Path,
@@ -1158,33 +1178,19 @@ def _local_admit_queued(
     graceful_stop: float,
     shutdown: bool,
     reservation_state: dict | None = None,
-    *,
-    host_cpu_blocked: bool = False,
-    host_cpu_reason: str = "",
-    admit_frozen: bool = False,
-    admit_frozen_reason: str = "",
+    **flags: Any,
 ) -> None:
-    """Admit queued local tasks; batched block reasons are flushed even if the body raises."""
+    """Admit queued local tasks; batched block reasons are flushed even if the body raises.
+
+    *flags* are the keyword fields of :class:`AdmitRequest` (host_cpu_blocked, admit_frozen, ...).
+    """
+    req = AdmitRequest(
+        conn, home, projects, active_runs, system_info, cfg, graceful_stop, shutdown, reservation_state, **flags
+    )
     pending: list[tuple[str, str, str, str]] = []
     exhausted: list[tuple[str, str]] = []
     try:
-        _local_admit_queued_body(
-            conn,
-            home,
-            projects,
-            active_runs,
-            system_info,
-            cfg,
-            graceful_stop,
-            shutdown,
-            reservation_state,
-            host_cpu_blocked=host_cpu_blocked,
-            host_cpu_reason=host_cpu_reason,
-            admit_frozen=admit_frozen,
-            admit_frozen_reason=admit_frozen_reason,
-            _pending_blocks=pending,
-            _exhausted=exhausted,
-        )
+        _local_admit_queued_body(req, _pending_blocks=pending, _exhausted=exhausted)
     finally:
         try:
             _mark_attempts_exhausted(conn, exhausted)
@@ -1213,21 +1219,9 @@ def _mark_attempts_exhausted(conn, keys: list[tuple[str, str]]) -> None:
 
 
 @dataclass
-class _OccupancyState:
+class _OccupancyState(Occupancy):
     """Mutable per-tick occupancy the admit loop updates as it starts tasks."""
 
-    n_running: int = 0
-    has_exclusive: bool = False
-    exclusive_task: str = ""
-    exclusive_projects: dict[str, str] = field(default_factory=dict)
-    n_running_by_proj: dict[str, int] = field(default_factory=dict)
-    cpu_by_proj: dict[str, float] = field(default_factory=dict)
-    ram_by_proj: dict[str, float] = field(default_factory=dict)
-    gpu_by_proj: dict[str, float] = field(default_factory=dict)
-    total_cpu_declared: float = 0.0
-    total_ram_declared: float = 0.0
-    running_locks: set[str] = field(default_factory=set)
-    running_pools: dict[str, int] = field(default_factory=dict)
     n_unknown_running: int = 0
 
     @classmethod
@@ -1939,25 +1933,13 @@ def _admit_candidate(p: _AdmitPass, row: Any) -> str:
     )
 
 
-def _local_admit_queued_body(
-    conn: sqlite3.Connection,
-    home: Path,
-    projects: dict,
-    active_runs: dict,
-    system_info: dict,
-    cfg: dict,
-    graceful_stop: float,
-    shutdown: bool,
-    reservation_state: dict | None = None,
-    *,
-    host_cpu_blocked: bool = False,
-    host_cpu_reason: str = "",
-    admit_frozen: bool = False,
-    admit_frozen_reason: str = "",
-    _pending_blocks: list,
-    _exhausted: list | None = None,
-) -> None:
+def _local_admit_queued_body(req: AdmitRequest, *, _pending_blocks: list, _exhausted: list | None = None) -> None:
     """Schedule new local tasks if resources allow (one resource budget across all projects)."""
+    conn, home, projects, active_runs = req.conn, req.home, req.projects, req.active_runs
+    system_info, cfg, graceful_stop, shutdown = req.system_info, req.cfg, req.graceful_stop, req.shutdown
+    reservation_state = req.reservation_state
+    host_cpu_blocked, host_cpu_reason = req.host_cpu_blocked, req.host_cpu_reason
+    admit_frozen, admit_frozen_reason = req.admit_frozen, req.admit_frozen_reason
     if _exhausted is None:
         _exhausted = []
     # Wave B3 / F-214: shared candidate fetch+fairshare (same helper as worker claim).

@@ -1,8 +1,11 @@
 #!/usr/bin/env pwsh
 # Local CI is intentionally kept aligned with GitHub Actions while billing is paused.
-# Usage: pwsh scripts/ci.ps1 [-Mode fast|full|nightly] [-NoLint] [-NoTest] [-Serial]
+# Usage: pwsh scripts/ci.ps1 [-Mode fast|full|nightly] [-NoLint] [-NoTest] [-Serial] [-Workers N] [-Incremental]
 # full/nightly also run npm ci + eslint + tsc and the Playwright UI smoke test (fast runs eslint/tsc when node_modules exists).
-# fast/full tests run on 8 xdist workers (the suite is mostly sleeps/subprocess waits); -Serial opts out.
+# fast/full tests run on -Workers xdist workers (default 8; -Serial = 0). Queue tasks pass the cpu_cores they declare.
+# -Incremental (scripts/ci_select.py): skip when inputs match the last passing run of this lane, else run only the
+# tests importing changed modules plus last failures (a finished failing run counts as a baseline too); other changes
+# run the whole lane. Failures always run first.
 # full enforces a coverage floor (--cov-fail-under below; measured 65% on 2026-11-04; raise it as coverage improves).
 param(
     [ValidateSet("fast", "full", "nightly")]
@@ -10,6 +13,8 @@ param(
     [switch]$NoLint,
     [switch]$NoTest,
     [switch]$Serial,
+    [int]$Workers = 8,
+    [switch]$Incremental,
     [int]$MaxFail = 0  # stop after this many failing tests (0 = run all)
 )
 Set-StrictMode -Version Latest
@@ -100,20 +105,41 @@ print('ok', spec.task_id)
             "full" { "not stress and not nightly and not flaky" }
             default { "stress or slow or nightly or flaky" }
         }
-        Write-Host "==> pytest (-m `"$marker`")" -ForegroundColor Cyan
-        $pytestArgs = @("pytest", "tests/", "-q", "-m", $marker, "--durations=20")
-        if (-not $Serial -and $Mode -ne "nightly") {  # stress fixtures stay serial
-            $pytestArgs += @("-n", "8")
+        $targets = @("tests/")
+        $runTests = $true
+        if ($Incremental) {
+            $sel = uv run python scripts/ci_select.py plan --lane $Mode | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "ci_select plan failed" }
+            Write-Host "==> incremental: $($sel.mode) ($($sel.reason))" -ForegroundColor Cyan
+            if ($sel.mode -eq "skip") { $runTests = $false }
+            elseif ($sel.mode -eq "partial") { $targets = @($sel.tests) }
         }
-        if ($Mode -eq "full") {  # Wave G: nightly runs only the stress/slow/flaky subset - its coverage meant nothing
+        $partial = $targets[0] -ne "tests/"
+        Write-Host "==> pytest (-m `"$marker`")" -ForegroundColor Cyan
+        $pytestArgs = @("pytest") + $targets + @("-q", "-m", $marker, "--durations=20", "--ff")
+        if (-not $Serial -and $Workers -gt 0 -and $Mode -ne "nightly") {  # stress fixtures stay serial
+            $pytestArgs += @("-n", "$Workers")
+        }
+        if ($Mode -eq "full" -and -not $partial) {  # a partial run cannot meet the coverage floor  # Wave G: nightly runs only the stress/slow/flaky subset - its coverage meant nothing
             $pytestArgs += @("--cov=tqdaemon", "--cov-report=term-missing")
         }
-        if ($Mode -eq "full") {
+        if ($Mode -eq "full" -and -not $partial) {
             $pytestArgs += @("--cov-fail-under=64")  # nightly runs only stress/slow tests
         }
         if ($MaxFail -gt 0) { $pytestArgs += "--maxfail=$MaxFail" }
-        uv run @pytestArgs
-        if ($LASTEXITCODE -ne 0) { throw "pytest failed" }
+        if ($runTests) {
+            uv run @pytestArgs
+            $pytestExit = $LASTEXITCODE
+            # 5 = nothing collected: the selected files hold only tests this lane deselects
+            $ok = $pytestExit -eq 0 -or ($partial -and $pytestExit -eq 5)
+            # A run that finished (1 = some tests failed, no -MaxFail cut-off) proved the rest pass on these inputs:
+            # record them, so the next run is the changed tests plus pytest's last failures, not the whole lane.
+            if ($Incremental -and ($ok -or ($pytestExit -eq 1 -and $MaxFail -eq 0))) {
+                uv run python scripts/ci_select.py record --lane $Mode
+                if ($LASTEXITCODE -ne 0) { throw "ci_select record failed" }
+            }
+            if (-not $ok) { throw "pytest failed" }
+        }
     }
 
     if ($Mode -eq "full" -or $Mode -eq "nightly") {

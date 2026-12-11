@@ -6,6 +6,12 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-10
+
+### Added
+
+- MCP tools are ready for directory listings such as Glama: each has a title, the four annotation hints (read-only, destructive, idempotent, open-world), a "use this when / use X instead" line and a description for every parameter; `glama.json` names the maintainer.
+
 ## [0.14.1] - 2026-12-09
 
 ### Added

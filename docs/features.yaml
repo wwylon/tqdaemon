@@ -366,3 +366,10 @@ features:
     title: Jobs report their own numbers
     pitch: "A local job writes metrics to the file named by TQ_METRICS_PATH and they appear with the run."
     doc: docs/task_standards.md
+
+  - id: mcp-tool-listing
+    group: Agents and MCP
+    title: MCP tools that explain themselves
+    since: "0.14.2"
+    pitch: "Every MCP tool has a title, safety hints and a when-to-use line, so agents and directories like Glama pick the right one."
+    doc: docs/mcp.md

@@ -19,9 +19,8 @@ def test_f371_caps_enforced_with_empty_queue(monkeypatch, tmp_path) -> None:
     )
     seen: list = []
     monkeypatch.setattr(scheduler, "_enforce_excess_running", lambda *a, **k: seen.append(a))
-    scheduler._local_admit_queued_body(
-        None, tmp_path, {}, {}, {}, {"max_running_tasks": 2}, 30.0, False, _pending_blocks=[]
-    )
+    req = scheduler.AdmitRequest(None, tmp_path, {}, {}, {}, {"max_running_tasks": 2}, 30.0, False)
+    scheduler._local_admit_queued_body(req, _pending_blocks=[])
     assert seen, "excess-running enforcement skipped when nothing is queued"
     assert seen[0][4] == 2 and seen[0][5] == 3
 

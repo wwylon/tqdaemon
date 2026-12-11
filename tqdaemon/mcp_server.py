@@ -25,6 +25,7 @@ from tqdaemon.errors import block_kind as _block_kind
 from tqdaemon.jsonutil import json_list
 from tqdaemon.log_issues import extract_error_excerpt
 from tqdaemon.logio import tail_log_lines
+from tqdaemon.mcp_tool_meta import finish_tools
 from tqdaemon.mutations import approve_op
 from tqdaemon.project_rename import resolve_project_in_home
 from tqdaemon.queries import build_task_health, list_attention, list_operator_tasks
@@ -624,6 +625,7 @@ TOOLS = [
         },
     },
 ]
+finish_tools(TOOLS)  # titles, annotations, usage guidance (mcp_tool_meta)
 
 
 _log = logging.getLogger(__name__)

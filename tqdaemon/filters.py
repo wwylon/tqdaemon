@@ -145,8 +145,8 @@ class FilterResult:
 
 
 @dataclass
-class FilterContext:
-    """Occupancy + policy snapshot for one Filter pass against a Node."""
+class Occupancy:
+    """What is running now: counts and declared resources (shared by the admit loop and the filters)."""
 
     n_running: int = 0
     has_exclusive: bool = False
@@ -159,6 +159,14 @@ class FilterContext:
     gpu_by_proj: dict[str, float] = field(default_factory=dict)
     total_cpu_declared: float = 0.0
     total_ram_declared: float = 0.0
+    running_locks: set[str] = field(default_factory=set)
+    running_pools: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class FilterContext(Occupancy):
+    """Occupancy + policy snapshot for one Filter pass against a Node."""
+
     frozen: bool = False
     paused: bool = False
     project_limits: dict[str, Any] = field(default_factory=dict)
@@ -173,11 +181,9 @@ class FilterContext:
     dep_status: Callable[[str, str], str | None] | None = None
     force: bool = False
     skip_node_capacity: bool = False
-    running_locks: set[str] = field(default_factory=set)
     backoff_left_sec: float = 0.0  # retry_backoff_sec still to wait (tqdaemon.backoff)
     gpu_temp_max_c: float = 0.0  # thermal guard: GPU tasks wait while a GPU is this hot (0 = off)
     cpu_temp_max_c: float = 0.0
-    running_pools: dict[str, int] = field(default_factory=dict)
     pool_limits: dict[str, int] = field(default_factory=dict)
     pause_on_battery: bool = False
     slow_host_sec: float = 0.0  # host_load: no new starts while the daemon's self-check is this slow (0 = off)

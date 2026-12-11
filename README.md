@@ -59,7 +59,7 @@ builds and tests with `submit_task` and `wait_for_task`. Details: [MCP setup](#b
 | [Alerts to Telegram, Slack and Discord](docs/features.md#alerts-to-telegram-slack-and-discord-since-0130) | Webhook channels with ready formats for Slack, Discord, Telegram and ntfy, plus signed generic JSON. |
 | [Web dashboard](docs/features.md#web-dashboard) | Live queue, resources, logs, timeline and settings in the browser, with no build step and no cloud. |
 
-**New in 0.14.1:** Holds new jobs while the machine is slow. Everything it can do: [docs/features.md](docs/features.md).
+**New in 0.14.2:** MCP tools that explain themselves. Everything it can do: [docs/features.md](docs/features.md).
 
 <!-- features:end -->
 
