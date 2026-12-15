@@ -106,8 +106,34 @@ if sys.platform == "win32":
         finally:
             _kernel32.CloseHandle(proc_handle)
 
+    _PROCESS_SUSPEND_RESUME = 0x0800
+    try:
+        _nt_resume = ctypes.WinDLL("ntdll").NtResumeProcess
+        _nt_resume.argtypes = [wintypes.HANDLE]
+        _nt_resume.restype = ctypes.c_long
+        _open_process = ctypes.WinDLL("kernel32", use_last_error=True).OpenProcess
+        _open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        _open_process.restype = wintypes.HANDLE
+    except (OSError, AttributeError):  # pragma: no cover - ntdll always has it on supported Windows
+        _nt_resume = None
+
     def _resume_process(pid: int) -> None:
-        """Resume every thread of a CREATE_SUSPENDED child after job assignment."""
+        """Resume a CREATE_SUSPENDED child after job assignment.
+
+        One ``NtResumeProcess`` call on the process handle. The fallback walks a snapshot of every thread on the
+        host, which took ~1 s per task start (and stalled the scheduler tick) on a busy machine.
+        """
+        if _nt_resume is not None:
+            ph = _open_process(_PROCESS_SUSPEND_RESUME, False, pid)
+            if ph:
+                try:
+                    if _nt_resume(ph) == 0:
+                        return
+                finally:
+                    _kernel32.CloseHandle(ph)
+        _resume_by_thread_walk(pid)
+
+    def _resume_by_thread_walk(pid: int) -> None:
         snap = _kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
         if snap in (0, -1, 0xFFFFFFFF):
             return
@@ -169,7 +195,29 @@ def terminate_job(guard: Any) -> None:
 
 
 # Windows priority classes (inherited by every descendant the child starts).
-_PRIORITY_CLASS = {"below_normal": 0x00004000, "idle": 0x00000040}
+# "normal" is explicit: without a class flag a child inherits the daemon's above-normal class.
+_PRIORITY_CLASS = {"normal": 0x00000020, "below_normal": 0x00004000, "idle": 0x00000040}
+_ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
+
+
+def raise_daemon_priority(level: str | None) -> bool:
+    """Run the daemon above its tasks (config ``daemon_cpu_priority``), so a busy host still schedules.
+
+    Windows: ABOVE_NORMAL class. POSIX: lowering nice needs privileges, so this is a no-op there (tasks are
+    already reniced below the daemon). True when the priority was changed.
+    """
+    if str(level or "") != "above_normal" or sys.platform != "win32":
+        return False
+    try:
+        import psutil
+
+        psutil.Process().nice(_ABOVE_NORMAL_PRIORITY_CLASS)
+        return True
+    except Exception:  # noqa: BLE001 - best effort; the daemon still works at normal priority
+        _log.debug("could not raise daemon priority", exc_info=True)
+        return False
+
+
 _POSIX_NICE = {"below_normal": 10, "idle": 19}
 
 

@@ -61,8 +61,8 @@ def test_admission_gives_the_slot_to_a_runnable_gpu_task(tmp_path, monkeypatch):
         "gpu_vram_total_gib": 24.0,
         "gpus": [{"index": 0, "vram_gib_total": 24.0, "vram_gib_free": 24.0, "vram_used_gib": 0.0}],
     }
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 0.0)
-    monkeypatch.setattr(scheduler, "ram_used_gib", lambda: 0.0)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 0.0)
+    monkeypatch.setattr(scheduler, "ram_used_gib", lambda **_k: 0.0)
     for name, deps, expected in (("free", "[]", "gpu"), ("blocked", '["p/missing"]', "cpu")):
         conn = open_db(tmp_path / f"{name}.db")
         for tid, prio, gpu, dep in (("cpu", 90, 0, "[]"), ("gpu", 10, 4, deps)):

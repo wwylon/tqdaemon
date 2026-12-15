@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 
-from tqdaemon import host_load
+from tqdaemon import host_load, tick_profile
 
 _log = logging.getLogger(__name__)
 
@@ -91,6 +91,7 @@ class TickWatchdog:
         stalled = self._clock() - self._last
         if stalled >= self.stall_sec and not self._dumped:
             self._dumped = True
+            tick_profile.count("watchdog_tick_stall")
             try:
                 self._dump(stalled)
             except Exception:  # noqa: BLE001 - diagnostics must never take the daemon down
@@ -106,6 +107,7 @@ class TickWatchdog:
         try:
             self._http_get(self.status_url, self.http_timeout_sec)
             host_load.record_probe(time.monotonic() - t0)
+            tick_profile.record("http_self_probe", time.monotonic() - t0)
             self._http_fails = 0
             self._http_dumped = False
             return False
@@ -115,6 +117,7 @@ class TickWatchdog:
             _log.debug("HTTP self-probe failed (%s)", self._http_fails, exc_info=True)
         if self._http_fails >= self.http_fail_limit and not self._http_dumped:
             self._http_dumped = True
+            tick_profile.count("watchdog_http_fail")
             try:
                 self._http_dump(self._http_fails)
             except Exception:  # noqa: BLE001 - diagnostics must never take the daemon down

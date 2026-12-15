@@ -35,11 +35,12 @@ def build_capacity(
         cfg = get_config(conn)
     # P-6: the web handler already holds the daemon's refreshed snapshot.
     # Copy so ram_used_gib does not mutate that shared dict.
+    in_daemon = system is not None  # the daemon's own snapshot: its tick keeps the process walk fresh
     if system is None:
         system = detect_system()
     else:
         system = dict(system)
-    system["ram_used_gib"] = round(ram_used_gib(), 1)
+    system["ram_used_gib"] = round(ram_used_gib(scan=not in_daemon), 1)
     budget = ResourceBudget(system, cfg)
 
     # F-274: join last_run_id instead of a correlated subquery per running task.

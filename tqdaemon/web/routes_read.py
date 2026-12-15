@@ -453,7 +453,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             running.append(d)
 
         live_sys = dict(self._system_info)
-        live_sys["ram_used_gib"] = round(ram_used_gib(), 1)
+        live_sys["ram_used_gib"] = round(ram_used_gib(scan=False), 1)  # the tick keeps the walk fresh
 
         # W3.6: include package version, schema version and git sha in status.
         try:

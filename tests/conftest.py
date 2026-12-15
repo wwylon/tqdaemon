@@ -34,12 +34,14 @@ def _isolated_state_home(tmp_path_factory):
     home = tmp_path_factory.mktemp("tq_state_home")
     saved = {
         k: os.environ.get(k)
-        for k in ("TQDAEMON_HOME", "TASKQUEUE_HOME", "TQ_MASTER", "TQ_AUTH_TOKEN", "TQ_TASK_CPU_PRIORITY")
+        for k in ("TQDAEMON_HOME", "TASKQUEUE_HOME", "TQ_MASTER", "TQ_AUTH_TOKEN", "TQ_TASK_CPU_PRIORITY", "TQ_NO_NVML")
     }
     os.environ["TQDAEMON_HOME"] = str(home)
     # Test tasks run at normal priority: below_normal children starve behind the parallel suite.
     os.environ["TQ_TASK_CPU_PRIORITY"] = "normal"
     os.environ["TASKQUEUE_HOME"] = str(home)
+    # GPU probes go through nvidia-smi in tests (they stub it); NVML is tested with a fake in test_nvml_probe.py.
+    os.environ["TQ_NO_NVML"] = "1"
     os.environ.pop("TQ_MASTER", None)
     os.environ.pop("TQ_AUTH_TOKEN", None)
     yield home

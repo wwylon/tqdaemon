@@ -57,6 +57,11 @@ SCHEMA: dict[str, tuple[str, str]] = {
         "scheduling",
         "No new starts while anything runs and the daemon's self-check takes this many seconds or longer (0 = off).",
     ),
+    "sample_off_tick": (
+        "server",
+        "Measure tasks (processes, GPU, host RAM) on a separate thread so a slow host cannot stall scheduling. "
+        "Restart to apply.",
+    ),
     "gpu_first": ("scheduling", "Start GPU tasks before CPU tasks (whatever their priority) while no GPU task runs."),
     "reservation_max_ticks": ("scheduling", "Ticks RAM/VRAM is held for the top waiting task (0 = no holds)."),
     "admit_max_per_tick": ("scheduling", "Max tasks started per scheduler tick (0 = no cap)."),
@@ -92,6 +97,11 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "task_cpu_priority": (
         "scheduling",
         "OS priority of task processes: normal, below_normal (default; keeps the UI responsive) or idle.",
+    ),
+    "daemon_cpu_priority": (
+        "server",
+        "OS priority of the daemon: above_normal (default, Windows; keeps scheduling and the UI responsive on a busy "
+        "host) or normal. Restart to apply.",
     ),
     "placement_age_sec": ("scheduling", "Queue age after which placement prefers any free worker, s."),
     "placement_shadow_mode": ("scheduling", "Log best-fit placement decisions without applying them."),

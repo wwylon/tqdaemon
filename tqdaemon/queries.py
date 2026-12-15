@@ -151,9 +151,21 @@ def _broken_cache_put(key: tuple[str, str], fp: tuple, now: float, result: list[
 
 
 def tasks_cached(conn: sqlite3.Connection, name: str, project: str | None, compute, ttl: float = 10.0):
-    """Memoise ``compute()`` on a tasks fingerprint (row count + newest updated_at) with a TTL."""
+    """Memoise ``compute()`` on a tasks fingerprint (row count + newest updated_at) with a TTL.
+
+    While nothing was committed since the last answer on this connection (``PRAGMA data_version`` for other
+    connections, ``total_changes`` for its own writes), that answer is returned without the fingerprint query,
+    which scans the tasks table: the UI polls several endpoints a second, and on a paging host that scan can stall
+    a request thread.
+    """
     import time
 
+    now = time.monotonic()
+    stamp = (conn.execute("PRAGMA data_version").fetchone()[0], conn.total_changes)
+    fkey = (name, project or "", id(conn))
+    fresh = _FRESH_HITS.get(fkey)
+    if fresh is not None and fresh[0] is conn and fresh[1] == stamp and now - fresh[2] < ttl:
+        return fresh[3]
     row = conn.execute(
         "SELECT COUNT(*), MAX(updated_at), "  # noqa: S608
         "(SELECT file FROM pragma_database_list WHERE name = 'main') FROM tasks"
@@ -162,13 +174,21 @@ def tasks_cached(conn: sqlite3.Connection, name: str, project: str | None, compu
     ).fetchone()
     fp = (row[0], row[1])
     key = (f"{name}|{row[2]}", project or "")
-    now = time.monotonic()
     hit = _BROKEN_CACHE.get(key)
     if hit is not None and hit[0] == fp and now - hit[1] < ttl:
-        return hit[2]
-    result = compute()
-    _broken_cache_put(key, fp, now, result)
+        result = hit[2]
+    else:
+        result = compute()
+        _broken_cache_put(key, fp, now, result)
+    if len(_FRESH_HITS) > 256:
+        _FRESH_HITS.clear()
+    _FRESH_HITS[fkey] = (conn, stamp, now, result)
     return result
+
+
+# (name, project, id(conn)) -> (conn, (data_version, total_changes), monotonic, result); conn kept to rule out a
+# reused id() of a closed connection.
+_FRESH_HITS: dict[tuple[str, str, int], tuple[Any, tuple[int, int], float, Any]] = {}
 
 
 def find_broken_deps_cached(conn: sqlite3.Connection, *, project: str | None = None) -> list[dict[str, Any]]:

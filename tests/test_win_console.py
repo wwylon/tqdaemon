@@ -88,27 +88,45 @@ def test_maybe_inject_skips_when_site_hooks_off() -> None:
     assert "_win_sitecustomize" not in out["PYTHONPATH"]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows-only")
-def test_sitecustomize_strips_itself_from_pythonpath_for_children() -> None:
-    """After import, grandchild PYTHONPATH must not still list _win_sitecustomize."""
+def _run_hooked(code: str) -> str:
     env = inject_python_hide_console(os.environ.copy())
-    hide = env["PYTHONPATH"].split(os.pathsep)[0]
-    code = (
-        "import os, subprocess, sys\n"
-        "child = subprocess.run(\n"
-        "    [sys.executable, '-c', 'import os; print(os.environ.get(\"PYTHONPATH\", \"\"))'],\n"
-        "    capture_output=True, text=True,\n"
-        ")\n"
-        "sys.stdout.write(child.stdout)\n"
-    )
     proc = subprocess.run(
         [sys.executable, "-c", code],
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=60,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     assert proc.returncode == 0, proc.stderr
-    child_pp = proc.stdout.strip()
-    assert hide not in child_pp.split(os.pathsep), (child_pp, proc.stderr)
+    return proc.stdout
+
+
+_HIDE = str(Path(__file__).resolve().parents[1] / "tqdaemon" / "_win_sitecustomize")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only")
+def test_sitecustomize_leaves_os_environ_clean_but_hooks_grandchildren() -> None:
+    """os.environ drops the hook (PyInstaller); a nested Python still gets the Popen patch."""
+    out = _run_hooked(
+        "import os, subprocess, sys\n"
+        "print(os.environ.get('PYTHONPATH', ''))\n"
+        "child = subprocess.run([sys.executable, '-c', 'import subprocess; print(subprocess.Popen.__name__)'],\n"
+        "    capture_output=True, text=True)\n"
+        "print(child.stdout.strip())\n"
+    ).splitlines()
+    assert os.path.normcase(_HIDE) not in [os.path.normcase(p) for p in out[0].split(os.pathsep)]
+    assert out[1] == "_PopenNoWindow", out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only")
+def test_sitecustomize_keeps_pyinstaller_spawns_unhooked() -> None:
+    out = _run_hooked(
+        "import sitecustomize as s\n"
+        "print(s._child_env([['pyinstaller.exe', 'x.spec']], {}))\n"
+        "print(s._child_env([['tool.exe']], {'env': {'TQ_SITE_HOOKS': '0'}}))\n"
+        "e = s._child_env([['tool.exe']], {'env': {'PYTHONPATH': 'a'}})\n"
+        "print(e['PYTHONPATH'])\n"
+    ).splitlines()
+    assert out[0] == "None" and out[1] == "None"
+    assert out[2].split(os.pathsep)[1:] == ["a"]

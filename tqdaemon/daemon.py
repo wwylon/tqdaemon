@@ -22,7 +22,7 @@ from typing import Any
 
 from tqdaemon import config as tqconfig
 from tqdaemon import errors as tqerr
-from tqdaemon import sched_wake, stop_request
+from tqdaemon import sched_wake, stop_request, tick_profile
 from tqdaemon._db_runs import finish_run, mark_stale_workers_offline, reclaim_expired_leases
 from tqdaemon._db_tasks import get_task, transition_task
 from tqdaemon._fmt import fmt_duration as _fmt_duration  # H1: shared helper
@@ -31,6 +31,7 @@ from tqdaemon._time import (
     _ts,
 )
 from tqdaemon.config import Project, load_projects
+from tqdaemon.config import cfg_bool as _cfg_bool
 from tqdaemon.config import replace_registry as _replace_registry
 from tqdaemon.cron import check_cron_schedule as _check_cron_schedule
 from tqdaemon.db import (
@@ -43,6 +44,7 @@ from tqdaemon.db import (
     new_master_instance_id,
     open_db,
     prune_daemon_events,
+    record_resource_sample,
     release_master_lease,
     set_config,
     set_master_instance_id,
@@ -66,11 +68,13 @@ from tqdaemon.models import (
     STATUS_SUSPENDED,
     task_key,
 )
+from tqdaemon.platform_proc import raise_daemon_priority
 from tqdaemon.power import HostSleepState as _HostSleepState
 from tqdaemon.power import power_listener_main as _power_listener_main
 from tqdaemon.resources import detect_system, gpu_refresh_interval
 from tqdaemon.rows import has_col, row_resources, row_value
 from tqdaemon.runner import ActiveRun, build_process_children_map
+from tqdaemon.sampler import RunSampler
 from tqdaemon.scheduler import _note_block
 from tqdaemon.stall import stalled
 from tqdaemon.web import start_web_server
@@ -1050,16 +1054,26 @@ def _enforce_stops_and_caps(conn, active_runs: dict, home: Path, suspend_grace: 
 
 
 def _heartbeat_and_sanity(
-    conn, home: Path, cfg: dict, active_runs: dict, frozen_threshold: float, frozen_alerted: set
+    conn,
+    home: Path,
+    cfg: dict,
+    active_runs: dict,
+    frozen_threshold: float,
+    frozen_alerted: set,
+    *,
+    sampled: bool = False,
 ) -> None:
-    """Heartbeat: persist progress and run frozen / progress-sanity / GPU / leak checks."""
+    """Heartbeat: persist progress and run frozen / progress-sanity / GPU / leak checks.
+
+    ``sampled``: the sampler thread already measured the runs (no psutil / nvidia-smi on the tick).
+    """
     from tqdaemon.progress_sanity import sanity_snapshot
 
     # F-269: one process-table snapshot for the whole heartbeat batch.
-    _hb_children = build_process_children_map() if active_runs else None
-    for key, run in active_runs.items():
-        run.update_db_progress(conn, children_map=_hb_children)
-        cur_active = run.refresh_active_cpu()
+    _hb_children = build_process_children_map() if active_runs and not sampled else None
+    for key, run in list(active_runs.items()):
+        run.update_db_progress(conn, children_map=_hb_children, sample=not sampled)
+        cur_active = run.last_active_cpu_sec if sampled else run.refresh_active_cpu()
         task_res = row_resources(run.task_row)
         gpu_requested_gib = float(task_res.get("gpu_vram_gib", 0.0))
         gpu_requested = gpu_requested_gib > 0
@@ -1214,6 +1228,48 @@ class TickEnv:
     host_sleeping: Callable[[], bool]
     # Called with the fresh registry after each reload (re-targets the YAML file watcher).
     on_registry_change: Callable[[dict], Any] | None = None
+    # tqdaemon.sampler.RunSampler: samples runs + host RAM off the tick. None: the tick samples (tests, fallback).
+    sampler: Any = None
+    # Queue dirs the file watcher saw change (tqdaemon.daemon.ChangedDirs); None = no watcher, poll everything.
+    changed_dirs: Any = None
+
+
+class ChangedDirs:
+    """Directories with YAML changes since the last sync, filled by the file watcher thread."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._dirs: set[str] = set()
+
+    def add(self, path: str) -> None:
+        with self._lock:
+            self._dirs.add(os.path.normcase(os.path.dirname(os.path.abspath(path))))
+
+    def take(self) -> set[str]:
+        with self._lock:
+            out, self._dirs = self._dirs, set()
+        return out
+
+
+# With a file watcher, a full re-read of every project is only a safety net for missed events.
+_FULL_SYNC_SEC_WATCHED = 600.0
+_FULL_SYNC_SEC_POLLED = 60.0
+# A full sync is spread over ticks: each tick syncs whole projects until this budget is spent (at least one).
+# After a cold boot reading ~4,000 YAMLs took ~15 min; done in one go it kept the web UI and scheduler down.
+_SYNC_BUDGET_SEC = 2.0
+
+
+def _projects_for_dirs(projects: dict, dirs: set[str]) -> list | None:
+    """Projects whose queue dir holds one of ``dirs``; None when a dir belongs to no project (do a full sync)."""
+    roots = [(os.path.normcase(os.path.abspath(str(p.queue_dir))), p) for p in projects.values()]
+    hit: dict[str, Any] = {}
+    for d in dirs:
+        owners = [p for r, p in roots if d == r or d.startswith(r + os.sep)]
+        if not owners:
+            return None
+        for p in owners:
+            hit[p.name] = p
+    return list(hit.values())
 
 
 class _QueueDirWatches:
@@ -1277,6 +1333,7 @@ class TickState:
         self.interval = 5.0  # fallback if a tick fails before reading scheduler_interval_sec
         self.graceful_stop = 30
         self.last_sync = 0.0  # monotonic
+        self.sync_pending: list[str] = []  # project names still to sync in the current full pass
         self.last_log_rotate = 0.0  # monotonic
         self.last_heartbeat = 0.0
         self.last_wall = time.time()
@@ -1381,13 +1438,35 @@ def _start_hourly_maintenance(home) -> None:
     _maintenance_thread.start()
 
 
-def _resync(env: TickEnv, st: TickState) -> None:
+def _resync(env: TickEnv, st: TickState, *, full: bool = True) -> None:
     """Re-read projects.yaml and sync every project's YAML dir.
+
+    ``full=False`` (a file-watcher event): sync only the projects whose queue dir changed; it falls back to a full
+    sync when a change is outside every queue dir.
 
     ``last_sync`` is monotonic (the tick compares it with ``time.monotonic()``).
     """
     # Clear before sync so a watcher set() during sync is preserved for next tick.
     env.sync_requested.clear()
+    changed_dirs = getattr(env, "changed_dirs", None)
+    if not full and changed_dirs is not None:
+        changed = _projects_for_dirs(st.projects, changed_dirs.take())
+        if changed is not None:
+            # Same budget as a full pass: a change in a big project whose cache is still cold (just after a start)
+            # was one 9-11 s tick. A project stopped part-way joins the front of the pending full-pass queue.
+            deadline = time.monotonic() + _SYNC_BUDGET_SEC
+            pending = getattr(st, "sync_pending", None)
+            for project in changed:
+                stats = _sync_project(env.conn, project, home=env.home, deadline=deadline)
+                if isinstance(stats, dict) and stats.get("partial"):
+                    if pending is None:
+                        pending = st.sync_pending = []
+                    if project.name in pending:
+                        pending.remove(project.name)
+                    pending.insert(0, project.name)
+            return
+    elif changed_dirs is not None:
+        changed_dirs.take()
     try:
         _replace_registry(st.projects, load_projects(env.home))
     except Exception as exc:  # noqa: BLE001 - a bad projects.yaml keeps the previous registry
@@ -1397,9 +1476,79 @@ def _resync(env: TickEnv, st: TickState) -> None:
             env.on_registry_change(st.projects)
         except Exception as exc:  # noqa: BLE001 - registry hook must not stop the tick
             print(f"[queue] {_ts()} warn: registry change hook failed: {exc}", file=sys.stderr)
-    for project in st.projects.values():
-        _sync_project(env.conn, project, home=env.home)
+    st.sync_pending = list(st.projects)
     st.last_sync = time.monotonic()
+    _drain_sync(env, st)
+
+
+def _drain_sync(env: TickEnv, st: TickState, budget: float = _SYNC_BUDGET_SEC) -> None:
+    """Sync queued projects of a full pass until ``budget`` seconds are spent.
+
+    A project whose read runs past the budget (a cold cache over thousands of files) stops part-way and goes back
+    to the front of the queue; the next tick goes on from the files it has not read yet.
+    """
+    pending = getattr(st, "sync_pending", None)
+    if not pending:
+        return
+    start = time.monotonic()
+    while pending:
+        name = pending.pop(0)
+        project = st.projects.get(name)
+        if project is not None:
+            stats = _sync_project(env.conn, project, home=env.home, deadline=start + budget)
+            if isinstance(stats, dict) and stats.get("partial"):
+                pending.insert(0, name)
+                break
+        if time.monotonic() - start >= budget:
+            break
+
+
+def _sample_runs_and_flush_history(env: TickEnv, st: TickState) -> None:
+    """Per-run RAM/CPU (unless the sampler thread does it) and one batched resource_history commit."""
+    conn, active_runs = env.conn, env.active_runs
+    # Refresh live RAM + CPU for all active runs (fast psutil, no nvidia-smi)
+    # W4.8: batch resource_history inserts into one transaction.
+    # F-081: one process-table snapshot shared across all active runs.
+    _history_dirty = False
+    _t_sample = time.perf_counter()
+    if env.sampler is not None:
+        if active_runs and not env.sampler.fresh(max(30.0, 6 * st.interval)):
+            tick_profile.count("sampler_late")
+    elif active_runs:
+        st.proc_children_tick += 1
+        if st.proc_children_cache is None or st.proc_children_tick >= _PROC_CHILDREN_REFRESH_TICKS:
+            st.proc_children_cache = build_process_children_map()
+            st.proc_children_tick = 0
+        _proc_children = st.proc_children_cache
+    else:
+        _proc_children = None
+        st.proc_children_cache = None
+        st.proc_children_tick = 0
+    for run in list(active_runs.values()):
+        if env.sampler is None:
+            run.refresh_ram_cpu(children_map=_proc_children)
+        # C2: flush pending resource history sample
+        if run._pending_history_sample is not None:
+            try:
+                record_resource_sample(conn, run.run_id, *run._pending_history_sample, commit=False)
+                _history_dirty = True
+            except sqlite3.Error as _hist_exc:
+                # F-129: do not silently drop history; tick continues.
+                print(
+                    f"[queue] {_ts()} warn: resource_history sample failed run={run.run_id}: {_hist_exc}",
+                    file=sys.stderr,
+                )
+            run._pending_history_sample = None
+    if _history_dirty:
+        try:
+            conn.commit()
+        except sqlite3.Error as _hist_commit_exc:
+            print(
+                f"[queue] {_ts()} warn: resource_history commit failed: {_hist_commit_exc}",
+                file=sys.stderr,
+            )
+
+    tick_profile.record("sample_runs", time.perf_counter() - _t_sample)
 
 
 def daemon_tick(env: TickEnv, st: TickState) -> bool:
@@ -1434,7 +1583,8 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
     # Refresh GPU/CPU snapshot periodically (multi-GPU free VRAM drifts).
     # Failed probes retry on a short backoff; success uses 60s.
     # Windows resume forces an immediate re-probe.
-    st.hw.maybe_refresh(system_info, now, env.hw_refresh_now)
+    with tick_profile.phase("hw_refresh"):
+        st.hw.maybe_refresh(system_info, now, env.hw_refresh_now)
     # P7: update CPU EMA every tick. psutil.cpu_percent(percpu=True) is
     # non-blocking and cheap; the first call returns 0.0 which the EMA
     # absorbs without distorting the steady state.
@@ -1522,47 +1672,18 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
         rotate_own_log(env.home)
 
     # Re-read registry + sync every project's YAML dir every 60s or on file change (I-07)
-    if now - st.last_sync > 60 or env.sync_requested.is_set():
-        _resync(env, st)
+    _full_every = _FULL_SYNC_SEC_POLLED if env.changed_dirs is None else _FULL_SYNC_SEC_WATCHED
+    if now - st.last_sync > _full_every:
+        with tick_profile.phase("yaml_sync"):
+            _resync(env, st)
+    elif st.sync_pending:
+        with tick_profile.phase("yaml_sync"):
+            _drain_sync(env, st)
+    if env.sync_requested.is_set():
+        with tick_profile.phase("yaml_sync_changed"):
+            _resync(env, st, full=False)
 
-    # Refresh live RAM + CPU for all active runs (fast psutil, no nvidia-smi)
-    # W4.8: batch resource_history inserts into one transaction.
-    # F-081: one process-table snapshot shared across all active runs.
-    _history_dirty = False
-    if active_runs:
-        st.proc_children_tick += 1
-        if st.proc_children_cache is None or st.proc_children_tick >= _PROC_CHILDREN_REFRESH_TICKS:
-            st.proc_children_cache = build_process_children_map()
-            st.proc_children_tick = 0
-        _proc_children = st.proc_children_cache
-    else:
-        _proc_children = None
-        st.proc_children_cache = None
-        st.proc_children_tick = 0
-    for run in list(active_runs.values()):
-        run.refresh_ram_cpu(children_map=_proc_children)
-        # C2: flush pending resource history sample
-        if run._pending_history_sample is not None:
-            try:
-                from tqdaemon.db import record_resource_sample
-
-                record_resource_sample(conn, run.run_id, *run._pending_history_sample, commit=False)
-                _history_dirty = True
-            except sqlite3.Error as _hist_exc:
-                # F-129: do not silently drop history; tick continues.
-                print(
-                    f"[queue] {_ts()} warn: resource_history sample failed run={run.run_id}: {_hist_exc}",
-                    file=sys.stderr,
-                )
-            run._pending_history_sample = None
-    if _history_dirty:
-        try:
-            conn.commit()
-        except sqlite3.Error as _hist_commit_exc:
-            print(
-                f"[queue] {_ts()} warn: resource_history commit failed: {_hist_commit_exc}",
-                file=sys.stderr,
-            )
+    _sample_runs_and_flush_history(env, st)
 
     # I-17: hung remote task detection
     _detect_hung_remote(conn, cfg, st.hung_state, tick_sec=st.interval, home=home)
@@ -1571,11 +1692,11 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
     frozen_threshold = float(cfg.get("frozen_threshold_sec", 600))
     suspend_grace = float(cfg.get("suspend_grace_sec", 10))
 
-    _revalidate_running_deps(conn, home, active_runs)
-    _enforce_stops_and_caps(conn, active_runs, home, suspend_grace)
-
-    # Collect finished runs (before heavy tick work — PR4 handoff)
-    _collect_finished_runs(conn, active_runs, home, frozen_alerted=st.frozen_alerted)
+    with tick_profile.phase("stops_and_reap"):
+        _revalidate_running_deps(conn, home, active_runs)
+        _enforce_stops_and_caps(conn, active_runs, home, suspend_grace)
+        # Collect finished runs (before heavy tick work — PR4 handoff)
+        _collect_finished_runs(conn, active_runs, home, frozen_alerted=st.frozen_alerted)
 
     # R9/R10: accumulate GPU/CPU usage for fair-share and hourly snapshot
     st.usage.accumulate(active_runs, st.interval, host_sleeping=env.host_sleeping())
@@ -1587,10 +1708,14 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
 
     # Heartbeat + frozen / progress-sanity (active CPU time, not wall idle alone)
     if now - st.last_heartbeat > heartbeat_sec:
-        _heartbeat_and_sanity(conn, home, cfg, active_runs, frozen_threshold, st.frozen_alerted)
+        with tick_profile.phase("heartbeat"):
+            _heartbeat_and_sanity(
+                conn, home, cfg, active_runs, frozen_threshold, st.frozen_alerted, sampled=env.sampler is not None
+            )
         st.last_heartbeat = now
 
-    _frozen_until = _enforce_hard_pressure(conn, cfg, system_info, active_runs, now)
+    with tick_profile.phase("pressure"):
+        _frozen_until = _enforce_hard_pressure(conn, cfg, system_info, active_runs, now)
     if _frozen_until is not None:
         st.admit_frozen_until = _frozen_until
     # F-192: clear recovery freeze once host RAM is back under the soft limit
@@ -1625,8 +1750,10 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
     set_prevent_sleep(bool(active_runs) and cfg_bool(cfg, "prevent_sleep", True))
 
     # S3: re-queue tasks whose cron schedule fired
-    _check_cron_schedule(conn, st.cron_state)
+    with tick_profile.phase("cron"):
+        _check_cron_schedule(conn, st.cron_state)
 
+    _t_alerts = time.perf_counter()
     try:
         from tqdaemon.system_alerts import evaluate_all_done, evaluate_gpu_idle
 
@@ -1637,6 +1764,7 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
         _evaluate_message_signals(conn, home)
     except Exception as exc:  # noqa: BLE001 - system alerts must not stop the tick
         print(f"[queue] {_ts()} warn: system alert evaluation failed: {exc}", file=sys.stderr)
+    tick_profile.record("alerts", time.perf_counter() - _t_alerts)
 
     # Schedule new tasks if resources allow (one budget across all projects).
     # D9: recovering from a pressure stop — the victim's memory is not
@@ -1654,21 +1782,22 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
         _preempt_scavenger(conn, home, active_runs, st.scav_state, cfg, now)
     except Exception as _spe:  # noqa: BLE001 - scavenger preemption must not stop the tick
         print(f"[queue] {_ts()} warn: scavenger preempt failed: {_spe}", file=sys.stderr)
-    st.cooldown_logged = _run_local_admission(
-        conn,
-        home,
-        st.projects,
-        active_runs,
-        system_info,
-        cfg,
-        st.graceful_stop,
-        env.is_shutdown(),
-        now=now,
-        admit_frozen_until=st.admit_frozen_until,
-        cooldown_logged=st.cooldown_logged,
-        reservation_state=st.reservation_state,
-        cpu_ema=st.cpu_ema,
-    )
+    with tick_profile.phase("admission"):
+        st.cooldown_logged = _run_local_admission(
+            conn,
+            home,
+            st.projects,
+            active_runs,
+            system_info,
+            cfg,
+            st.graceful_stop,
+            env.is_shutdown(),
+            now=now,
+            admit_frozen_until=st.admit_frozen_until,
+            cooldown_logged=st.cooldown_logged,
+            reservation_state=st.reservation_state,
+            cpu_ema=st.cpu_ema,
+        )
 
     # Hourly maintenance runs on its own thread + connection: retention deletes and log
     # rotation must not stall the scheduler tick.
@@ -1696,7 +1825,7 @@ def idle_wait_and_fast_admit(env: TickEnv, st: TickState) -> None:
         if not env.is_shutdown() and not env.host_sleeping() and not env.lease_lost.is_set():
             # T-200: YAML wake must sync before admit so new tasks are visible.
             if env.sync_requested.is_set():
-                _resync(env, st)
+                _resync(env, st, full=False)
             st.cooldown_logged = _fast_reap_and_admit(
                 conn,
                 home,
@@ -1962,6 +2091,9 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
 
     conn = open_db(tqconfig.db_path(home))
 
+    if raise_daemon_priority(str(get_config(conn).get("daemon_cpu_priority", "above_normal"))):
+        print(f"[queue] {_ts()} daemon priority: above normal (tasks run below it)", flush=True)
+
     boot = classify_daemon_boot(home, conn)
     if boot.prev_alive:
         print(
@@ -2055,9 +2187,8 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
 
     _recover_previous_session(conn, home, projects, active_runs, instance_id=_my_instance, lease_epoch=_lease_epoch)
 
-    # Initial sync
-    for project in projects.values():
-        _sync_project(conn, project, home=home)
+    # No blocking initial sync: the first tick starts a full pass that _drain_sync spreads over ticks, so the web UI
+    # and the scheduler are up at once (the DB already holds every task from the previous run).
 
     # I-07: file-watch triggered sync — supplement the 60s poll with instant YAML change detection
     import threading as _threading
@@ -2066,13 +2197,18 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
     _hw_refresh_now = _threading.Event()
     _watchdog_observer = None
     _queue_watches: _QueueDirWatches | None = None
+    _changed_dirs: ChangedDirs | None = ChangedDirs()
     try:
         from watchdog.events import FileSystemEventHandler as _WdHandler  # type: ignore
         from watchdog.observers import Observer as _WdObserver  # type: ignore
 
         class _YamlWatcher(_WdHandler):
             def on_any_event(self, ev):  # type: ignore
-                if not ev.is_directory and str(getattr(ev, "src_path", "")).endswith((".yaml", ".yml")):
+                paths = [str(getattr(ev, a, "") or "") for a in ("src_path", "dest_path")]
+                yamls = [x for x in paths if x.endswith((".yaml", ".yml"))]
+                if not ev.is_directory and yamls:
+                    for x in yamls:
+                        _changed_dirs.add(x)
                     _sync_requested.set()
                     try:
                         from tqdaemon.sched_wake import wake_scheduler
@@ -2087,6 +2223,7 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
         _watchdog_observer.start()
         print(f"[queue] {_ts()} file-watch active for {watched} project queue dir(s)", flush=True)
     except ImportError:
+        _changed_dirs = None
         print(f"[queue] {_ts()} watchdog not installed — using 60s poll for YAML sync", flush=True)
 
     _host = _HostSleepState()
@@ -2294,8 +2431,17 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
         is_shutdown=lambda: shutdown,
         host_sleeping=lambda: _host.sleeping,
         on_registry_change=_queue_watches.update if _queue_watches is not None else None,
+        changed_dirs=_changed_dirs,
     )
     st = TickState(projects)
+
+    if _cfg_bool(get_config(conn), "sample_off_tick", True):
+        env.sampler = RunSampler(
+            active_runs,
+            interval=lambda: st.interval,
+            heartbeat=lambda: float((st.cfg or {}).get("heartbeat_sec", 30)),
+        )
+        env.sampler.start()
 
     from tqdaemon.tick_watchdog import TickWatchdog
 
@@ -2328,7 +2474,10 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
     while not shutdown:
         _tick_wd.beat()
         try:
-            if not daemon_tick(env, st):
+            with tick_profile.phase("tick_total"):
+                _ticked = daemon_tick(env, st)
+            tick_profile.sample_cpu()
+            if not _ticked:
                 time.sleep(st.interval)
                 continue
             idle_wait_and_fast_admit(env, st)
@@ -2346,6 +2495,9 @@ def run_daemon(home: Path, *, claim_master: bool = False) -> None:  # noqa: C901
             time.sleep(st.interval)
 
     _tick_wd.stop()
+    if env.sampler is not None:
+        env.sampler.stop()
+        env.sampler.join(5)
     _daemon_shutdown(
         conn,
         home,

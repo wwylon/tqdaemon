@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
+from tqdaemon import tick_profile as _tick_profile
 from tqdaemon.sse_ticket import is_stream_path, redeem_ticket
 
 from .context import HandlerContext
@@ -931,7 +932,7 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
     "/static/help-bundle.en.json": lambda h: h._serve_file(_STATIC / "help-bundle.en.json", "application/json"),
     "/api/help": lambda h: h._serve_help_api(),
     "/api/status": lambda h: h._json(h._get_status()),
-    "/api/health": lambda h: h._json({**h._get_health(), "sse": _sse_stats_now()}),
+    "/api/health": lambda h: h._json({**h._get_health(), "sse": _sse_stats_now(), "daemon": _tick_profile.snapshot()}),
     "/api/dashboard": lambda h: h._get_dashboard_route(),
     "/api/queue": lambda h: h._json(h._get_queue()),
     "/api/tags": lambda h: h._get_tags_route(),
@@ -951,7 +952,9 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/workers": lambda h: h._json(h._get_workers()),
     "/api/attention": lambda h: h._json(h._get_attention()),
     "/api/failures/summary": lambda h: h._json(h._get_failure_summary()),
-    "/api/capacity": lambda h: h._json(build_capacity(h._rconn(), get_config(h._rconn()))),
+    "/api/capacity": lambda h: h._json(
+        build_capacity(h._rconn(), get_config(h._rconn()), system=h._system_info or None)
+    ),
     "/api/leases": lambda h: h._get_leases(),
     "/api/messages": lambda h: h._get_messages(),
     "/api/messages/config": lambda h: h._get_messages_config(),

@@ -348,3 +348,7 @@ matrix:
 ### Jobs report their own numbers
 
 A local job writes metrics to the file named by TQ_METRICS_PATH and they appear with the run. [Details](https://github.com/wwylon/tqdaemon/blob/main/docs/task_standards.md).
+
+### Steady on a busy machine *(since 0.16.0)*
+
+Starts in seconds, keeps scheduling without stalls when the host is loaded, and Ctrl+K searches every task. [Details](https://github.com/wwylon/tqdaemon/blob/main/docs/scheduler.md).

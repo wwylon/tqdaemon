@@ -43,7 +43,7 @@ import { _sparkScale, _sparkUnit, _sparkFmt, _sparkCaption, tqClearSparks, tqRec
 import { _tlClock, _tlAt, _tlTicks, loadTimeline, _loadTimelineNow } from './views/timeline.js';
 import { _activePageTab, _helpTopicHtml, openHelp, closeHelp, tqOpenGuide, loadDocsPage, tqDocsJump, loadDoc } from './views/docs.js';
 import { tqApplyQueueColumns, tqToggleColumnsMenu, tqSetQueueColumn, tqSetQueueColumnFromBox, tqHiddenQueueCols, tqQueueColumnClasses, tqSetHiddenQueueCols } from './components/columns.js';
-import { tqPaletteItems, tqPaletteFilter } from './components/palette.js';
+import { tqPaletteItems, tqPaletteFilter, tqPaletteSearch, tqPaletteMerge } from './components/palette.js';
 import { tqFindTask, tqOnTaskCellClick, tqOpenDrawer, tqCloseDrawer, tqSyncDrawerLive, tqPaintDrawerHead, tqDrawerPrio, tqDrawerToggleEnabled, tqDrawerTab, tqPaintDrawerBody, tqDrawerToggleYaml, tqDrawerSaveYaml, tqDrawerCopyYaml, tqDrawerAction, tqDrawerWhy, metricSparkSvg } from './components/drawer.js';
 import { tqApplyTheme, tqApplyFont, togglePrefs, tqSyncPrefs, tqSetQuietHours, tqInQuietHours, tqSetOperator, tqSetMineScope, tqSetApiToken } from './components/prefs.js';
 import { toggleNotifPanel, _notifMarkRead, tqAlertDetailHtml, tqToggleAlertDetail, _openAlertsTab, _fetchNotifications, _renderNotifPanel, tqSetNotifTypeFilter, tqSetNotifProjectFilter, tqSyncQuietIndicator, tqNotifKey, tqDedupeAlertToasts } from './components/notifications.js';
@@ -57,7 +57,7 @@ const _exports = {
   tqSetLogFilter, tqSetLogLevel, tqToggleLogWrap, tqDownloadLog, tqLogFilterRegex, tqToggleLogPause,
   tqApplyQueueColumns, tqToggleColumnsMenu, tqSetQueueColumn, tqSetQueueColumnFromBox, tqHiddenQueueCols, tqQueueColumnClasses, tqSetHiddenQueueCols,
   showUndoToast,
-  tqPaletteItems, tqPaletteFilter,
+  tqPaletteItems, tqPaletteFilter, tqPaletteSearch, tqPaletteMerge,
   loadResources, loadHardware, renderClusterUsage, renderResourceBars, renderHardware, gpuProcessesHtml, saveResLimits, toggleResPanel,
   _closeGenModal, openModal, openAlert, openConfirm, openYamlModal, closeYamlModal, yamlModalToggleEdit, yamlModalSave, yamlModalCheck, yamlModalLoadPrevious, getResourceModalRunId, _resourceModalBodyHtml, showResourceModal, compareRun, closeResourceModal, yamlModalCopy, showToast, showAnchorToast,
   openNewTaskModal, closeNewTaskModal, newTaskApplyPreset, newTaskSubmit, NEW_TASK_PRESETS,

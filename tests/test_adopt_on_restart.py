@@ -18,6 +18,8 @@ from tqdaemon.daemon import _collect_finished_runs, _detach_adoptable_runs, adop
 from tqdaemon.db import open_db, parse_task_yaml
 from tqdaemon.runner import ActiveRun
 
+pytestmark = pytest.mark.timing  # real process trees and deadlines: CI runs these serially
+
 
 def _wrapper(log: Path, exit_file: Path, *cmd: str) -> subprocess.Popen:
     return subprocess.Popen(adopt.wrap_argv(list(cmd), log, exit_file), stdin=subprocess.DEVNULL)

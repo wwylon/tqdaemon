@@ -34,7 +34,7 @@ def _fake_detect(n: int):
 @pytest.mark.parametrize("n", [0, 1, 3])
 def test_capacity_gpu_count(tmp_path: Path, monkeypatch, n: int) -> None:
     monkeypatch.setattr("tqdaemon.capacity.detect_system", _fake_detect(n))
-    monkeypatch.setattr("tqdaemon.capacity.ram_used_gib", lambda: 4.0)
+    monkeypatch.setattr("tqdaemon.capacity.ram_used_gib", lambda **_k: 4.0)
     db = open_db(tmp_path / "q.db")
     cap = build_capacity(db, {"cpu_limit_pct": 100, "gpu_limit_pct": 100, "ram_limit_pct": 100})
     assert len(cap["master"]["gpus"]) == n

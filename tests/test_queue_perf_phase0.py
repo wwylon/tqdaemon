@@ -25,7 +25,8 @@ def test_task_cpu_priority_config_enum() -> None:
 def test_apply_task_priority_windows_flags() -> None:
     kw = platform_proc.apply_task_priority({"creationflags": 0x200}, "below_normal")
     assert kw["creationflags"] == 0x200 | 0x4000
-    assert platform_proc.apply_task_priority({}, "normal") == {}
+    # explicit NORMAL class: a task must not inherit the daemon's above-normal class
+    assert platform_proc.apply_task_priority({}, "normal") == {"creationflags": 0x20}
 
 
 def test_status_sort_uses_expression_index(tmp_path: Path) -> None:

@@ -35,7 +35,7 @@ def test_capacity_local_vram_max_live_declared(tmp_path: Path, monkeypatch) -> N
         }
 
     monkeypatch.setattr("tqdaemon.capacity.detect_system", _detect)
-    monkeypatch.setattr("tqdaemon.capacity.ram_used_gib", lambda: 4.0)
+    monkeypatch.setattr("tqdaemon.capacity.ram_used_gib", lambda **_k: 4.0)
     db = open_db(tmp_path / "q.db")
     _seed_running(db, gpu_vram_gib=5.0)
     cap = build_capacity(db, {"cpu_limit_pct": 100, "gpu_limit_pct": 100, "ram_limit_pct": 100})
@@ -59,7 +59,7 @@ def test_capacity_does_not_double_count_when_live_covers_declared(tmp_path: Path
         }
 
     monkeypatch.setattr("tqdaemon.capacity.detect_system", _detect)
-    monkeypatch.setattr("tqdaemon.capacity.ram_used_gib", lambda: 4.0)
+    monkeypatch.setattr("tqdaemon.capacity.ram_used_gib", lambda **_k: 4.0)
     db = open_db(tmp_path / "q.db")
     _seed_running(db, gpu_vram_gib=5.0)
     cap = build_capacity(db, {"cpu_limit_pct": 100, "gpu_limit_pct": 100, "ram_limit_pct": 100})

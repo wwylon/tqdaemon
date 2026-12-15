@@ -82,6 +82,7 @@ VALID_CONFIG_KEYS = {
     "cpu_temp_max_c": (int, 0, 110),
     "pause_on_battery": (int, 0, 1),
     "slow_host_sec": (float, 0.0, 60.0),
+    "sample_off_tick": (int, 0, 1),
     "pools": (str, 0, 500),
     "admission_drain": (int, 0, 1),
     "ollama_unload_url": (str, 0, 253),
@@ -140,6 +141,7 @@ VALID_CONFIG_KEYS = {
     "placement_mode": (str, 1, 32),
     # OS priority for task processes; below_normal keeps the daemon/UI responsive under load.
     "task_cpu_priority": (str, 1, 32),
+    "daemon_cpu_priority": (str, 1, 32),
     "placement_age_sec": (int, 0, 86400),
     "placement_shadow_mode": (int, 0, 1),
     "placement_prefer_last_worker": (int, 0, 1),
@@ -169,6 +171,7 @@ _ENUM_CONFIG: dict[str, frozenset[str]] = {
     "frozen_action": frozenset({"log", "stop", "restart"}),
     "placement_mode": frozenset({"binpack", "first_fit"}),
     "task_cpu_priority": frozenset({"normal", "below_normal", "idle"}),
+    "daemon_cpu_priority": frozenset({"normal", "above_normal"}),
 }
 
 _FALSE_STRINGS = frozenset({"", "0", "false", "no", "off"})

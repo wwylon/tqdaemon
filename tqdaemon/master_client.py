@@ -208,15 +208,18 @@ def via_master(
         local_daemon = True
 
     resp: dict[str, Any] | None
-    if (
-        timeout > _PROBE_THRESHOLD_SEC
-        and path != "/api/status"
-        and api_request(home, "GET", "/api/status", timeout=_PROBE_TIMEOUT_SEC) is None
-    ):
+    probe: dict[str, Any] | None = {}
+    if timeout > _PROBE_THRESHOLD_SEC and path != "/api/status":
+        probe = api_request(home, "GET", "/api/status", timeout=_PROBE_TIMEOUT_SEC)
+    if probe is None:
         # F-323: the probe only saves a long wait. A failed probe used to return None (= "offline"), which let
         # callers write SQLite directly next to a live (merely busy) daemon or an explicit TQ_MASTER. Fall through
         # to the same unreachable guards as a failed call.
         resp = None
+    elif probe.get("foreign_port_holder"):
+        # Something that is not tqdaemon holds the port: report that instead of sending it the real request and
+        # turning its connection reset into a generic "did not answer".
+        resp = probe
     else:
         resp = api_request(home, method, path, body=body, timeout=timeout)
     if resp is None and local_daemon:

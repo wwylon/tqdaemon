@@ -21,7 +21,7 @@ def _add(db, tid, *, prio=0, ram=1.0, status="queued", deps="[]"):
 
 def test_plan_orders_and_blocks_on_resources_and_deps(tmp_path, monkeypatch):
     _, db, _ = make_handler_env(tmp_path)
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 0.0)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 0.0)
     _add(db, "big", prio=5, ram=100.0)
     _add(db, "small", prio=1, ram=1.0)
     _add(db, "dep", prio=0, deps='["p/small"]')
@@ -42,7 +42,7 @@ def test_plan_endpoint(tmp_path):
 
 def test_plan_marks_paused_project_blocked(tmp_path, monkeypatch):
     _, db, _ = make_handler_env(tmp_path)
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 0.0)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 0.0)
     monkeypatch.setattr("tqdaemon.db.blocked_projects", lambda conn: ["p"])
     _add(db, "a")
     plan = build_plan(db, CFG, SYSTEM)
@@ -52,7 +52,7 @@ def test_plan_marks_paused_project_blocked(tmp_path, monkeypatch):
 
 def test_plan_gpu_daily_budget_blocks_gpu_task_only(tmp_path, monkeypatch):
     _, db, _ = make_handler_env(tmp_path)
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 0.0)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 0.0)
     monkeypatch.setattr("tqdaemon.plan.get_all_project_limits", lambda c: None, raising=False)
     monkeypatch.setattr("tqdaemon.db.get_all_project_limits", lambda c: {"p": {"max_gpu_hours_day": 2.0}})
     monkeypatch.setattr("tqdaemon.db.gpu_hours_today", lambda c, p: 2.5)
@@ -74,7 +74,7 @@ def test_plan_gpu_daily_budget_blocks_gpu_task_only(tmp_path, monkeypatch):
 def test_plan_reports_need_and_free_headroom(tmp_path, monkeypatch):
     """Wave 6: each resource-checked entry shows what it needs vs what was free when its turn came."""
     _, db, _ = make_handler_env(tmp_path)
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 4.0)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 4.0)
     _add(db, "first", prio=5, ram=50.0)
     _add(db, "second", prio=1, ram=20.0)
     plan = build_plan(db, CFG, SYSTEM)
@@ -90,7 +90,7 @@ def test_plan_reports_need_and_free_headroom(tmp_path, monkeypatch):
 
 def test_plan_lists_idle_gpu_task_before_higher_priority_cpu(tmp_path, monkeypatch):
     _, db, _ = make_handler_env(tmp_path)
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 0.0)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 0.0)
     _add(db, "cpu", prio=90)
     _add(db, "gpu", prio=10)
     db.execute('UPDATE tasks SET resources=\'{"cpu_cores":1,"ram_gib":1,"gpu_vram_gib":2}\' WHERE task_id=\'gpu\'')

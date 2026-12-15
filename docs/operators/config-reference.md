@@ -102,9 +102,11 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 | `allowed_hosts` | str | Extra Host names the API accepts while no auth_token is set (comma-separated; DNS-rebinding guard). Local names and IP addresses are always accepted. |
 | `auth_token` | str | API token required for writes (empty = none). |
 | `bind_host` | str | Address the web server listens on (restart to apply). |
+| `daemon_cpu_priority` | str | OS priority of the daemon: above_normal (default, Windows; keeps scheduling and the UI responsive on a busy host) or normal. Restart to apply. |
 | `heartbeat_sec` | int | Worker heartbeat interval, s. |
 | `link_hosts` | str | Extra host names whose URLs in a task's metadata the web UI shows as links (comma-separated). Loopback and the host serving the UI always are; any other URL stays plain text. |
 | `require_token_local` | int | Require the API token from loopback clients too (default: local processes skip it). |
+| `sample_off_tick` | int | Measure tasks (processes, GPU, host RAM) on a separate thread so a slow host cannot stall scheduling. Restart to apply. |
 | `scheduler_interval_sec` | int | Seconds between scheduler ticks. |
 | `service_probe_background` | int | Probe required services in the background. |
 | `usage_tracking` | int | Count agent/API usage (see docs/security.md). |

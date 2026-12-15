@@ -46,7 +46,7 @@ def _seed(db) -> dict[str, float]:
 
 def test_plan_with_1000_queued_tasks(tmp_path, monkeypatch):
     _, db, _ = make_handler_env(tmp_path)
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 0.0)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 0.0)
     rams = _seed(db)
 
     t0 = time.perf_counter()

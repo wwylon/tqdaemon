@@ -39,8 +39,8 @@ def _setup(tmp_path, monkeypatch, *, live: float, small_ram: float = 4.0):
         "_start_local_run",
         lambda c, h, p, row, key, r, g: started.append(key) or SimpleNamespace(run_id=None),
     )
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: live)
-    monkeypatch.setattr(scheduler, "ram_used_gib", lambda: live)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: live)
+    monkeypatch.setattr(scheduler, "ram_used_gib", lambda **_k: live)
     projects = {"p": Project(name="p", root=tmp_path, queue_dir=tmp_path / "q")}
     return conn, projects, started
 

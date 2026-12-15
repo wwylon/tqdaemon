@@ -1,9 +1,11 @@
 // @ts-check
 // Command palette (Ctrl+K / Cmd+K): type to jump to a page, open a task's drawer, or run a
-// common action. Items are built on open from the sidebar's data-tab buttons and the loaded queue.
+// common action. Items are built on open from the sidebar's data-tab buttons and the loaded queue;
+// typing also searches every task in every project on the server (/api/tasks?q=).
 // Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
 import { escHtml } from '../util/format.js';
+import { fetchJson } from '../core/api.js';
 import { tqOpenDrawer } from './drawer.js';
 import { tqRetryAllFailed } from './queuefilters.js';
 import { tqToggleShortcuts } from './shortcuts.js';
@@ -13,7 +15,12 @@ import { refresh } from '../core/refresh.js';
 import { setQueueFilter } from '../views/queue.js';
 
 let _items = [];
+let _remote = [];
+let _remoteFor = '';
+let _searchTimer = null;
 let _sel = 0;
+const _SEARCH_DELAY_MS = 200;
+const _SEARCH_LIMIT = 30;
 let _returnFocus = null;
 
 function _el() {
@@ -33,7 +40,7 @@ function _el() {
   document.body.appendChild(root);
   root.addEventListener('click', e => { if (e.target === root) tqClosePalette(); });
   const input = /** @type {HTMLInputElement | null} */ (root.querySelector('#tq-palette-input'));
-  input.addEventListener('input', () => { _sel = 0; _render(input.value); });
+  input.addEventListener('input', () => { _sel = 0; _render(input.value); _scheduleSearch(input.value); });
   input.addEventListener('keydown', _onKey);
   root.querySelector('#tq-palette-list').addEventListener('click', e => {
     const li = /** @type {HTMLElement} */ (e.target).closest && /** @type {HTMLElement} */ (e.target).closest('li[data-idx]');
@@ -104,7 +111,48 @@ export function tqPaletteFilter(items, query) {
   return scored.slice(0, 50).map(x => x[3]);
 }
 
-function _filtered(q) { return tqPaletteFilter(_items, q); }
+/** The text sent to the server: what follows the last '/', since the server matches task_id/description. */
+export function tqPaletteSearchTerm(query) {
+  const q = String(query || '').trim();
+  const term = q.includes('/') ? q.slice(q.lastIndexOf('/') + 1).trim() : q;
+  return term.length >= 2 ? term : '';
+}
+
+/** Tasks in any project whose task_id or description contains the query, as palette items. */
+export async function tqPaletteSearch(query) {
+  const term = tqPaletteSearchTerm(query);
+  if (!term) return [];
+  const data = await fetchJson(`/api/tasks?q=${encodeURIComponent(term)}&limit=${_SEARCH_LIMIT}`, 5000, true);
+  const proj = String(query || '').includes('/') ? String(query).slice(0, String(query).lastIndexOf('/')).trim().toLowerCase() : '';
+  return ((data && data.tasks) || [])
+    .filter(t => !proj || String(t.project).toLowerCase().includes(proj))
+    .map(t => ({
+      kind: 'task', label: `${t.project}/${t.task_id}`, hint: String(t.status || ''),
+      run: () => tqOpenDrawer(t.project, t.task_id),
+    }));
+}
+
+/** Local matches first, then server matches not already listed; at most 50 rows. */
+export function tqPaletteMerge(local, remote) {
+  const seen = new Set(local.map(i => i.label));
+  return local.concat(remote.filter(i => !seen.has(i.label))).slice(0, 50);
+}
+
+function _scheduleSearch(q) {
+  if (_searchTimer) clearTimeout(_searchTimer);
+  if (!tqPaletteSearchTerm(q)) { _remote = []; _remoteFor = ''; return; }
+  _searchTimer = setTimeout(async () => {
+    const rows = await tqPaletteSearch(q);
+    const input = /** @type {HTMLInputElement | null} */ (document.getElementById('tq-palette-input'));
+    if (!input || input.value !== q) return; // the user typed on; a newer search follows
+    _remote = rows; _remoteFor = q;
+    _render(q);
+  }, _SEARCH_DELAY_MS);
+}
+
+function _filtered(q) {
+  return tqPaletteMerge(tqPaletteFilter(_items, q), q === _remoteFor ? _remote : []);
+}
 
 function _render(q) {
   const list = document.getElementById('tq-palette-list');
@@ -136,6 +184,7 @@ export function tqOpenPalette() {
   const root = _el();
   _returnFocus = document.activeElement;
   _items = tqPaletteItems();
+  _remote = []; _remoteFor = '';
   _sel = 0;
   root.hidden = false;
   const input = /** @type {HTMLInputElement | null} */ (root.querySelector('#tq-palette-input'));

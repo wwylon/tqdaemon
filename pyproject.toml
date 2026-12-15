@@ -1,6 +1,6 @@
 [project]
 name = "tqdaemon"
-version = "0.15.0"
+version = "0.16.0"
 description = "Local resource-aware task queue daemon (CLI, web UI, MCP, remote workers)"
 license = "MIT"
 readme = "README.md"
@@ -175,6 +175,7 @@ markers = [
     "slow: >5 s each (process-table scans, compilers, large fixtures); skip with -m 'not slow' for a quick run",
     "nightly: scale and high-rate edge cases (not run in fast/full CI)",
     "flaky: quarantined; passes alone but failed in a loaded full run (excluded from fast/full, runs in nightly)",
+    "timing: waits on real processes, sockets or deadlines; CI runs them in a serial pass after the parallel one",
     "js: web UI tests that run JavaScript under node (auto-applied to tests/test_js_*.py); -m 'not js' for a quick Python loop",
 ]
 

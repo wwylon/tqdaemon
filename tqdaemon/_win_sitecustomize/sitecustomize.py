@@ -6,18 +6,48 @@ already sets that flag on the root process; this patches subprocess so nested
 spawns inherit the same behavior.
 
 After patching, this directory is removed from ``os.environ["PYTHONPATH"]`` so
-grandchild interpreters (PyInstaller analysis, etc.) do not re-import the hook
-or bundle ``sitecustomize``. The in-process ``Popen`` patch still covers children
-of this interpreter. Tasks that must not patch at all set YAML ``site_hooks: false``.
+PyInstaller analysis does not bundle ``sitecustomize``. Each spawn then puts the
+directory back in the child's own environment, so a nested Python (a grandchild
+under ``pythonw``) hides its console programs too. The exception is PyInstaller:
+a spawn whose command names it, or any spawn from a process that has imported it,
+gets no hook. Tasks that must not patch at all set YAML ``site_hooks: false``.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
+import sys
 
 if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
     _real_popen = subprocess.Popen
+    _here = os.path.dirname(os.path.abspath(__file__))
+
+    def _norm(p: str) -> str:
+        return os.path.normcase(os.path.abspath(p))
+
+    def _without_us(pp: str) -> list[str]:
+        return [p for p in pp.split(os.pathsep) if p and _norm(p) != _norm(_here)]
+
+    def _is_pyinstaller(args, kwargs) -> bool:  # type: ignore[no-untyped-def]
+        if "PyInstaller" in sys.modules:
+            return True
+        cmd = args[0] if args else kwargs.get("args")
+        text = cmd if isinstance(cmd, (str, bytes)) else " ".join(map(str, cmd or ()))
+        if isinstance(text, bytes):
+            text = text.decode(errors="replace")
+        return "pyinstaller" in (text + " " + str(kwargs.get("executable") or "")).lower()
+
+    def _child_env(args, kwargs):  # type: ignore[no-untyped-def]
+        """The child's env with this directory first on PYTHONPATH, or None to leave it alone."""
+        if len(args) >= 10 or _is_pyinstaller(args, kwargs):  # env passed positionally: leave it
+            return None
+        env = kwargs.get("env")
+        env = dict(os.environ if env is None else env)
+        if str(env.get("TQ_SITE_HOOKS", "1")).strip().lower() in ("0", "false", "no", "off"):
+            return None
+        env["PYTHONPATH"] = os.pathsep.join([_here, *_without_us(env.get("PYTHONPATH", ""))])
+        return env
 
     class _PopenNoWindow(_real_popen):  # type: ignore[misc]
         """subprocess.Popen subclass that forces CREATE_NO_WINDOW on every spawn.
@@ -44,17 +74,17 @@ if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
                     except OSError:
                         continue
                     kwargs[name] = fd
+            env = _child_env(args, kwargs)
+            if env is not None:
+                kwargs["env"] = env
             super().__init__(*args, **kwargs)
 
     subprocess.Popen = _PopenNoWindow  # type: ignore[assignment]
 
-    # Drop ourselves from PYTHONPATH so nested Python processes do not inherit the hook.
-    _here = os.path.dirname(os.path.abspath(__file__))
+    # Drop ourselves from os.environ's PYTHONPATH (PyInstaller); _child_env adds it back per spawn.
     _pp = os.environ.get("PYTHONPATH", "")
     if _pp:
-        _kept = [
-            p for p in _pp.split(os.pathsep) if p and os.path.normcase(os.path.abspath(p)) != os.path.normcase(_here)
-        ]
+        _kept = _without_us(_pp)
         if _kept:
             os.environ["PYTHONPATH"] = os.pathsep.join(_kept)
         else:

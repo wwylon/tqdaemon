@@ -373,3 +373,10 @@ features:
     since: "0.15.0"
     pitch: "17 task-shaped MCP tools, each with a title, safety hints and a when-to-use line, so agents and directories like Glama pick the right one."
     doc: docs/mcp.md
+
+  - id: busy-host-steady
+    group: Operations
+    title: Steady on a busy machine
+    since: "0.16.0"
+    pitch: "Starts in seconds, keeps scheduling without stalls when the host is loaded, and Ctrl+K searches every task."
+    doc: docs/scheduler.md

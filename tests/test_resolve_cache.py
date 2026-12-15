@@ -30,3 +30,19 @@ def test_ttl_expiry_resolves_again(monkeypatch, tmp_path: Path) -> None:
     first = yaml_sync._resolved(str(tmp_path))
     monkeypatch.setattr(yaml_sync, "_RESOLVE_TTL_SEC", -1.0)
     assert yaml_sync._resolved(str(tmp_path)) == first
+
+
+def test_in_queue_dir_matches_direct_children_only(tmp_path: Path) -> None:
+    q = tmp_path / "queue"
+    q.mkdir()
+    (q / "sub").mkdir()
+    qres = Path(yaml_sync._resolved(str(q)))
+    assert yaml_sync._in_queue_dir(str(q / "a.yaml"), str(q), qres, {})
+    assert not yaml_sync._in_queue_dir(str(q / "sub" / "a.yaml"), str(q), qres, {})
+    assert not yaml_sync._in_queue_dir(str(tmp_path / "a.yaml"), str(q), qres, {})
+
+
+def test_in_queue_dir_at_a_drive_root_keeps_dirname_semantics() -> None:
+    root = Path(Path.cwd().anchor)  # "C:\\" on Windows, "/" elsewhere
+    key = str(root / "a.yaml")
+    assert yaml_sync._in_queue_dir(key, str(root), root, {})

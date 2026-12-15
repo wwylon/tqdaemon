@@ -57,6 +57,7 @@ _CORE_CONFIG_KEYS = (
     "cpu_temp_max_c",
     "pause_on_battery",
     "slow_host_sec",
+    "sample_off_tick",
     "pools",
     "admission_drain",
     "ollama_unload_url",
@@ -447,6 +448,8 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "cpu_temp_max_c": 0,
     "pause_on_battery": 0,
     "slow_host_sec": 2.0,
+    # Process / GPU / host-RAM sampling on its own thread: a slow host cannot stall the scheduler tick.
+    "sample_off_tick": 1,
     "pools": "",
     # `tq drain on`: no new starts; running tasks finish.
     "admission_drain": 0,
@@ -524,6 +527,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     # aging lets any feasible worker take a long-waiting task (anti-starvation).
     "placement_mode": "binpack",
     "task_cpu_priority": "below_normal",
+    "daemon_cpu_priority": "above_normal",
     "placement_age_sec": 120,
     "placement_shadow_mode": 0,
     "placement_prefer_last_worker": 1,

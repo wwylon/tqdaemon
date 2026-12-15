@@ -1228,14 +1228,37 @@ class ActiveRun:
         self.peak_cpu_pct = max(self.peak_cpu_pct, self.current_cpu_pct)
         return live_pids
 
+    def _sample_guard(self) -> threading.Lock:
+        """Serialises tree sampling between the sampler thread and the tick (psutil handle cache, peaks)."""
+        return self.__dict__.setdefault("_sample_lock", threading.Lock())
+
+    def sample(self, children_map: dict[int, list[int]] | None, *, heartbeat: bool) -> None:
+        """Sampler thread (``tqdaemon.sampler``): RAM/CPU every pass; GPU and active CPU on heartbeats.
+
+        Writes only in-memory fields; the tick flushes ``_pending_history_sample`` and the heartbeat persists.
+        """
+        with self._sample_guard():
+            live_pids = self._sample_tree(children_map)
+            if live_pids is None:
+                return
+            self._note_history_sample()
+            if heartbeat:
+                self._update_gpu(live_pids)
+        if heartbeat:
+            self.refresh_active_cpu()
+
     def refresh_ram_cpu(self, children_map: dict[int, list[int]] | None = None) -> None:
         """Fast psutil-only sample of RAM and CPU — called every scheduler tick.
 
         No nvidia-smi subprocess here; VRAM is updated on the slower
         update_resources() heartbeat path.
         """
-        if self._sample_tree(children_map) is None:
-            return
+        with self._sample_guard():
+            if self._sample_tree(children_map) is None:
+                return
+            self._note_history_sample()
+
+    def _note_history_sample(self) -> None:
         # C2: record resource history sample every 10s
         now = time.time()
         if now - self._last_history_ts >= 10:
@@ -1254,10 +1277,13 @@ class ActiveRun:
         F-269: prefer a shared ``children_map`` (tick or heartbeat batch) over
         ``children(recursive=True)`` per run.
         """
-        live_pids = self._sample_tree(children_map)
-        if live_pids is None:
-            return
+        with self._sample_guard():
+            live_pids = self._sample_tree(children_map)
+            if live_pids is not None:
+                self._update_gpu(live_pids)
 
+    def _update_gpu(self, live_pids: set[int]) -> None:
+        """VRAM and GPU utilisation of this run's tree (nvidia-smi, shared across runs for a few seconds)."""
         if not self._needs_gpu_probe:
             return
 
@@ -1343,9 +1369,15 @@ class ActiveRun:
         self._drain_metrics_file()
         self._write_progress(conn, force=True)
 
-    def update_db_progress(self, conn=None, children_map: dict[int, list[int]] | None = None) -> None:
-        """Heartbeat: sample resources (incl. GPU), then persist progress and peaks."""
-        self.update_resources(children_map)
+    def update_db_progress(
+        self, conn=None, children_map: dict[int, list[int]] | None = None, *, sample: bool = True
+    ) -> None:
+        """Heartbeat: sample resources (incl. GPU), then persist progress and peaks.
+
+        ``sample=False``: the sampler thread already sampled; persist what it found.
+        """
+        if sample:
+            self.update_resources(children_map)
         self._drain_metrics_file()
         self._write_progress(conn, force=True)
 

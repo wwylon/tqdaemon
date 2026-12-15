@@ -1022,6 +1022,8 @@ def _doctor_version(
             print(f"daemon_rss:        {_fmt_bytes(rss)}")
         except (OSError, psutil.Error) as e:
             print(f"started_at:        (unavailable: {e})")
+        if http_ok:
+            _doctor_daemon_cost(home)
     else:
         print("daemon:            not running")
     print(
@@ -1044,6 +1046,29 @@ def _doctor_version(
     _doctor_spec_blocks(home)
     if schema_from_db is not None and schema_from_db != SCHEMA_VERSION:
         print("WARNING:           database schema differs from this code; restart the daemon (`tq restart`)")
+
+
+def _doctor_daemon_cost(home: Path) -> None:
+    """The daemon's own CPU and slowest tick phases (``/api/health`` key ``daemon``): is it the daemon or the host?"""
+    from tqdaemon.master_client import api_request
+
+    d = (api_request(home, "GET", "/api/health", timeout=3.0) or {}).get("daemon")
+    if not isinstance(d, dict):
+        return
+    cpu, avg = d.get("cpu_pct_one_core"), d.get("cpu_pct_avg_one_core")
+    print(f"daemon_cpu:        {cpu if cpu is not None else '?'}% of one core now, {avg}% average")
+    phases = d.get("tick_phases") or {}
+    tick = phases.get("tick_total")
+    if tick:
+        slow = sorted(
+            ((k, v) for k, v in phases.items() if k != "tick_total"), key=lambda kv: kv[1]["p95_ms"], reverse=True
+        )[:3]
+        worst = ", ".join(f"{k} {v['p95_ms']:.0f}" for k, v in slow)
+        print(f"tick_ms:           p50 {tick['p50_ms']:.0f}, p95 {tick['p95_ms']:.0f}, max {tick['max_ms']:.0f}")
+        print(f"                   slowest phases (p95 ms): {worst}")
+    events = d.get("events") or {}
+    if events:
+        print("watchdog:          " + ", ".join(f"{k}={v}" for k, v in sorted(events.items())))
 
 
 def _doctor_spec_blocks(home: Path) -> None:

@@ -111,7 +111,7 @@ class PressureRun:
 def test_hard_ram_pressure_stops_victim_and_freezes_admission(monkeypatch):
     run = PressureRun(ram=30.0)
     runs = {("p", "t"): run}
-    monkeypatch.setattr(pressure, "ram_used_gib", lambda: 98.0)
+    monkeypatch.setattr(pressure, "ram_used_gib", lambda **_k: 98.0)
     monkeypatch.setattr(pressure, "_split_dying", lambda ar, attr: (dict(ar), 0.0))
     monkeypatch.setattr(
         pressure,
@@ -127,7 +127,7 @@ def test_hard_ram_pressure_stops_victim_and_freezes_admission(monkeypatch):
 
 
 def test_no_pressure_returns_none(monkeypatch):
-    monkeypatch.setattr(pressure, "ram_used_gib", lambda: 10.0)
+    monkeypatch.setattr(pressure, "ram_used_gib", lambda **_k: 10.0)
     out = daemon._enforce_hard_pressure(object(), {}, {"ram_total_gib": 100.0}, {("p", "t"): PressureRun(ram=1.0)}, 5.0)
     assert out is None
 
@@ -149,7 +149,7 @@ class HbRun:
         self.stopped = False
         self.db_updates = 0
 
-    def update_db_progress(self, conn, children_map=None):
+    def update_db_progress(self, conn, children_map=None, sample=True):
         self.db_updates += 1
 
     def refresh_active_cpu(self):

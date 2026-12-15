@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from types import SimpleNamespace
 
+import pytest
+
 from tests.test_daemon_tick_helpers import PressureRun
-from tqdaemon import daemon, pressure
+from tqdaemon import _win_procmem, daemon, pressure
 from tqdaemon.resources import ResourceBudget, last_ram_holders, ram_used_gib, reset_ram_ws_cache
+
+
+@pytest.fixture(autouse=True)
+def _psutil_walk(monkeypatch, request):
+    """These tests fake psutil; the Windows bulk snapshot would bypass the fakes."""
+    if request.node.name != "test_real_bulk_snapshot_lists_this_process":
+        monkeypatch.setattr("tqdaemon.resources._win_procmem.snapshot", lambda: None)
 
 
 def _mem(*, rss: int, private: int | None = None, vms: int = 0):
@@ -109,3 +120,25 @@ def test_hard_stop_block_reason_names_holders(monkeypatch):
     reason = seen[0][1]
     assert "python:37732 ws=50.0 priv=80.0" in reason
     assert "chrome:900 ws=40.0 priv=45.0" in reason
+
+
+def test_bulk_snapshot_drives_the_walk(monkeypatch):
+    reset_ram_ws_cache()
+    gib = 1024**3
+    phys = SimpleNamespace(used=50 * gib, total=64 * gib, percent=78.0)
+    monkeypatch.setattr("tqdaemon.resources.psutil.virtual_memory", lambda: phys)
+    monkeypatch.setattr(
+        "tqdaemon.resources._win_procmem.snapshot",
+        lambda: [(0, "", 0, 0), (10, "big.exe", 20 * gib, 22 * gib), (11, "small.exe", 1 << 20, 1 << 20)],
+    )
+    monkeypatch.setattr("tqdaemon.resources.psutil.process_iter", lambda *a, **k: pytest.fail("psutil walk used"))
+    assert abs(ram_used_gib() - 20.0) < 0.01
+    assert last_ram_holders() == [{"pid": 10, "name": "big.exe", "rss_gib": 20.0, "private_gib": 22.0}]
+
+
+@pytest.mark.skipif(not (os.name == "nt" and sys.maxsize > 2**32), reason="64-bit Windows only")
+def test_real_bulk_snapshot_lists_this_process():
+    snap = _win_procmem.snapshot()
+    assert snap is not None
+    mine = [row for row in snap if row[0] == os.getpid()]
+    assert mine and mine[0][1].lower().startswith("python") and mine[0][2] > 0 and mine[0][3] > 0

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -49,13 +50,26 @@ def http_answers(home: Path, timeout: float = 3.0) -> bool:
         return False
 
 
+# The web UI asks for health several times a second; on a loaded host each file read can stall a request
+# thread. Keep the answer for a few seconds; this process's own write_ack updates it at once, another process's
+# (a CLI ack without a daemon) shows within the TTL.
+_ACK_TTL_SEC = 10.0
+_ack_cache: dict[str, tuple[float, str | None]] = {}
+
+
 def read_ack(home: Path) -> str | None:
+    key, now = str(home), time.monotonic()
+    hit = _ack_cache.get(key)
+    if hit is not None and now - hit[0] < _ACK_TTL_SEC:
+        return hit[1]
     try:
         data = json.loads((home / ACK_FILE).read_text(encoding="utf-8"))
+        ack = data.get("ack_at") if isinstance(data, dict) else None
+        ack = ack if isinstance(ack, str) else None
     except (OSError, ValueError):
-        return None
-    ack = data.get("ack_at") if isinstance(data, dict) else None
-    return ack if isinstance(ack, str) else None
+        ack = None
+    _ack_cache[key] = (now, ack)
+    return ack
 
 
 def write_ack(home: Path, operator: str | None = None, *, now: datetime | None = None) -> str:
@@ -63,6 +77,7 @@ def write_ack(home: Path, operator: str | None = None, *, now: datetime | None =
     tmp = home / (ACK_FILE + ".tmp")
     tmp.write_text(json.dumps({"ack_at": ack_at, "by": operator}), encoding="utf-8")
     tmp.replace(home / ACK_FILE)
+    _ack_cache[str(home)] = (time.monotonic(), ack_at)
     return ack_at
 
 

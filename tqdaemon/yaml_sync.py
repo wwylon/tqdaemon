@@ -43,14 +43,37 @@ _yaml_cache_bytes = 0
 _SYNC_COMMIT_SLICE_SEC = 0.25
 
 
-def iter_queue_files(queue_dir: Path):
-    """F-061: canonical queue definition enumeration (.yaml and .yml)."""
-    from itertools import chain
+def scan_queue_dir(queue_dir: Path) -> list[tuple[Path, os.stat_result | None]]:
+    """One ``os.scandir`` of a queue dir: (path, stat) per .yaml/.yml file, sorted by lowercase name.
 
-    yield from sorted(
-        chain(queue_dir.glob("*.yaml"), queue_dir.glob("*.yml")),
-        key=lambda p: p.name.lower(),
-    )
+    On Windows the stat comes from the directory listing itself (no extra syscall per file), so an unchanged
+    project costs one listing instead of two globs plus two ``stat()`` calls per file. Raises OSError when the
+    directory cannot be listed (callers must not treat that as "no files").
+    """
+    out: list[tuple[Path, os.stat_result | None]] = []
+    with os.scandir(queue_dir) as it:
+        for entry in it:
+            if not entry.name.lower().endswith((".yaml", ".yml")):
+                continue
+            try:
+                if not entry.is_file():
+                    continue
+                st: os.stat_result | None = entry.stat()
+            except OSError:
+                st = None
+            out.append((Path(entry.path), st))
+    out.sort(key=lambda item: item[0].name.lower())
+    return out
+
+
+def iter_queue_files(queue_dir: Path):
+    """F-061: canonical queue definition enumeration (.yaml and .yml); a missing dir yields nothing."""
+    try:
+        items = scan_queue_dir(queue_dir)
+    except FileNotFoundError:
+        return
+    for path, _st in items:
+        yield path
 
 
 def clear_yaml_mtime_cache() -> None:
@@ -58,6 +81,7 @@ def clear_yaml_mtime_cache() -> None:
     global _yaml_cache_bytes, _yaml_cache_hits, _yaml_cache_misses
     _yaml_mtime_cache.clear()
     _FAILED_YAML.clear()
+    _RESUME_AT.clear()
     _yaml_cache_bytes = 0
     _yaml_cache_hits = 0
     _yaml_cache_misses = 0
@@ -81,7 +105,12 @@ def _in_queue_dir(key: str, qdir_str: str, qdir_resolved: Path, memo: dict[str, 
     ``memo`` caches the answer per parent directory: the cache holds every project's YAMLs, so
     without it each project's cleanup resolved thousands of foreign paths (minutes per tick on Windows).
     """
-    parent = os.path.dirname(key)
+    # Keys are str(Path), so one separator: rpartition is ~10x cheaper than ntpath.dirname, and every project's
+    # cleanup checks every key in the shared cache (207k calls, ~9 s of a 11 s full pass on 2026-12-14).
+    # Fall back to dirname for a drive root ("C:\\x" -> "C:\\"), where the two differ.
+    parent = key.rpartition(os.sep)[0]
+    if not parent or parent.endswith(":"):
+        parent = os.path.dirname(key)
     if parent == qdir_str:
         return True
     if memo is not None and parent in memo:
@@ -115,6 +144,8 @@ def _resolved(path_str: str) -> str:
 # The tick and HTTP threads (/api/sync, relocate) both sync projects: serialize them so the
 # module caches above and the existing-vs-scanned reconcile never interleave (audit 2026-11).
 _SYNC_LOCK = threading.RLock()
+# Queue dir -> listing index a deadline-stopped sync reached (see _scan_files).
+_RESUME_AT: dict[str, int] = {}
 
 
 def _sync_project(*args, **kwargs) -> dict:
@@ -476,14 +507,19 @@ def _note_invalid_file(s: _Sync, yaml_path: Path, exc: Exception) -> None:
         )
 
 
-def _sync_one_file(s: _Sync, yaml_path: Path) -> None:
-    """Reconcile one YAML file: skip it (oversized / unchanged / unchanged failure) or parse and upsert it."""
+def _sync_one_file(s: _Sync, yaml_path: Path, st: os.stat_result | None = None) -> None:
+    """Reconcile one YAML file: skip it (oversized / unchanged / unchanged failure) or parse and upsert it.
+
+    ``st`` is the stat from the directory listing (scan_queue_dir); without it the file is stat'ed once here.
+    """
     global _yaml_cache_hits, _yaml_cache_misses
     try:
-        try:
-            yaml_size = yaml_path.stat().st_size
-        except OSError:
-            yaml_size = 0
+        if st is None:
+            try:
+                st = yaml_path.stat()
+            except OSError:
+                st = None
+        yaml_size = st.st_size if st is not None else 0
         if yaml_size > _YAML_SIZE_CAP:
             print(
                 f"[queue] {_ts()} warn: {s.project.name}: skipping {yaml_path.name} "
@@ -494,10 +530,7 @@ def _sync_one_file(s: _Sync, yaml_path: Path) -> None:
             return
         # W4.3: skip re-parsing files that haven't changed since last sync.
         key = str(yaml_path)
-        try:
-            mtime_ns = yaml_path.stat().st_mtime_ns
-        except OSError:
-            mtime_ns = None
+        mtime_ns = st.st_mtime_ns if st is not None else None
         failed = _FAILED_YAML.get(key)
         if not s.force and mtime_ns is not None and failed is not None and failed[0] == mtime_ns:
             _skip_unchanged_failure(s, yaml_path, failed)
@@ -671,6 +704,36 @@ def _end_locked_pass(s: _Sync) -> dict:
     return {"upserted": s.upserted, "deleted": 0, "db_error": s.db_locked}
 
 
+def _scan_files(s: _Sync, listing: list[tuple[Path, os.stat_result | None]], deadline: float | None) -> bool:
+    """Sync each listed file; True when ``deadline`` stopped the loop before the end of the listing.
+
+    A stopped call records its position, and the next one may only stop past it, so every call gets further even
+    when files are never cache hits (over the queued cap, broken) or the deadline has already passed.
+    """
+    slice_start = time.monotonic()
+    key = str(s.project.queue_dir)
+    floor = _RESUME_AT.pop(key, 0)
+    for i, (yaml_path, st) in enumerate(listing):
+        _sync_one_file(s, yaml_path, st)
+        if s.db_locked:
+            return False
+        slice_start = _maybe_end_slice(s, slice_start)
+        if deadline is not None and not s.preserve_status and i >= floor and time.monotonic() >= deadline:
+            if i + 1 < len(listing):
+                _RESUME_AT[key] = i + 1
+                return True
+    return False
+
+
+def _end_partial_pass(s: _Sync) -> dict:
+    """Keep what a deadline-stopped pass read; no cleanup, since the listing was not finished."""
+    _commit_batch(s)
+    if s.pending_msgs and s.home is not None:
+        _emit_spec_messages(s.home, s.project.name, s.pending_msgs)
+    _store_pending_cache(s)
+    return {"upserted": s.upserted, "deleted": 0, "partial": True}
+
+
 def _sync_project_unlocked(
     conn,
     project: Project,
@@ -680,6 +743,7 @@ def _sync_project_unlocked(
     force: bool = False,
     delete_missing: bool = True,
     preserve_status: bool = False,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """Reconcile one project's YAMLs into the DB. ``force`` ignores the mtime cache (re-parse all).
     ``delete_missing=False`` never unregisters tasks whose YAML is absent; ``preserve_status=True`` keeps every
@@ -689,6 +753,8 @@ def _sync_project_unlocked(
 
     Stages: guard the folder, load what the DB already has, scan each file (`_sync_one_file`), commit once, emit
     messages, remember parsed files, unregister vanished tasks, forget vanished files.
+    ``deadline`` (monotonic) stops the file loop: what was read is kept, cleanup skipped, ``"partial": True``
+    returned; the next call re-walks the folder with cache hits, so a cold folder is read over several ticks.
     Returns ``{"upserted": n, "deleted": m}`` for this call (F-119 metrics).
     """
     empty = {"upserted": 0, "deleted": 0}
@@ -733,7 +799,7 @@ def _sync_project_unlocked(
     # F-079: materialize the listing first. Path.glob on a vanished dir returns [] (no OSError); if we then DELETE
     # every missing task_id we wipe the project.
     try:
-        yaml_paths = list(iter_queue_files(project.queue_dir))
+        listing = scan_queue_dir(project.queue_dir)
     except OSError as exc:
         print(
             f"[queue] {_ts()} warn: {project.name}: queue dir listing failed ({exc}) — skipping sync cleanup",
@@ -747,15 +813,12 @@ def _sync_project_unlocked(
             file=sys.stderr,
         )
         return empty
-
-    slice_start = time.monotonic()
-    for yaml_path in yaml_paths:
-        _sync_one_file(s, yaml_path)
-        if s.db_locked:
-            break
-        slice_start = _maybe_end_slice(s, slice_start)
+    yaml_paths = [path for path, _st in listing]
+    partial = _scan_files(s, listing, deadline)
     if s.db_locked:
         return _end_locked_pass(s)
+    if partial:
+        return _end_partial_pass(s)
     _log_cap_summary(s)
     _commit_batch(s)
     if s.pending_msgs and home is not None:

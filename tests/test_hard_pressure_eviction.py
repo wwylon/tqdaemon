@@ -5,7 +5,7 @@ from tqdaemon import daemon, pressure
 
 
 def _patch(monkeypatch, *, host_used=98.0):
-    monkeypatch.setattr(pressure, "ram_used_gib", lambda: host_used)
+    monkeypatch.setattr(pressure, "ram_used_gib", lambda **_k: host_used)
     errs = []
     monkeypatch.setattr(pressure, "set_task_error", lambda *a, **k: errs.append((a[1:3], a[3])))
 
@@ -82,7 +82,7 @@ def test_vram_below_hard_limit_is_left_alone(monkeypatch):
 
 def test_pressure_block_reason_text_is_stable(monkeypatch, capsys):
     """Wave 4.3 (PressureSpec): operator-facing wording of RAM / VRAM stops is unchanged."""
-    monkeypatch.setattr(pressure, "ram_used_gib", lambda: 98.0)
+    monkeypatch.setattr(pressure, "ram_used_gib", lambda **_k: 98.0)
     seen = []
     monkeypatch.setattr(
         pressure, "set_task_error", lambda conn, p, t, code, block_reason=None: seen.append((code, block_reason))

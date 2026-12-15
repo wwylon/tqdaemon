@@ -180,7 +180,7 @@ def test_success_clears_stale() -> None:
 def _budget(system: dict, monkeypatch) -> ResourceBudget:
     import tqdaemon.resources as R
 
-    monkeypatch.setattr(R, "ram_used_gib", lambda: 1.0)
+    monkeypatch.setattr(R, "ram_used_gib", lambda **_k: 1.0)
     cfg = {"cpu_limit_pct": 100, "gpu_limit_pct": 100, "ram_limit_pct": 80}
     b = ResourceBudget(system, cfg)
     b.ram_reserved = 1.0
@@ -242,7 +242,7 @@ def test_capacity_exposes_probe_error(tmp_path: Path, monkeypatch) -> None:
             "gpu_processes": [],
         },
     )
-    monkeypatch.setattr("tqdaemon.capacity.ram_used_gib", lambda: 4.0)
+    monkeypatch.setattr("tqdaemon.capacity.ram_used_gib", lambda **_k: 4.0)
     db = open_db(tmp_path / "q.db")
     cap = build_capacity(db, {"cpu_limit_pct": 100, "gpu_limit_pct": 100, "ram_limit_pct": 100})
     assert cap["master"]["gpu_probe_error"] == "nvidia-smi timed out (5s)"
@@ -648,7 +648,7 @@ def test_capacity_includes_gpu_processes(tmp_path: Path, monkeypatch) -> None:
             ],
         },
     )
-    monkeypatch.setattr("tqdaemon.capacity.ram_used_gib", lambda: 4.0)
+    monkeypatch.setattr("tqdaemon.capacity.ram_used_gib", lambda **_k: 4.0)
     db = open_db(tmp_path / "q.db")
     cap = build_capacity(db, {"cpu_limit_pct": 100, "gpu_limit_pct": 100, "ram_limit_pct": 100})
     assert cap["master"]["gpu_processes"][0]["name"] == "ollama.exe"

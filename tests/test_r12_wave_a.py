@@ -19,7 +19,7 @@ from tqdaemon.worker_api import _svc_key
 
 
 def test_f137_cpu_budget_is_max_of_ema_and_declared(monkeypatch) -> None:
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 8.0)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 8.0)
     system = {
         "cpu_total_cores": 8,
         "ram_total_gib": 64.0,

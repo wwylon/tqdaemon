@@ -28,9 +28,9 @@ def test_scan_commits_in_slices(tmp_path: Path, monkeypatch) -> None:
     seen: list[bool] = []
     orig = yaml_sync._sync_one_file
 
-    def spy(s, path):
+    def spy(s, path, st=None):
         seen.append(s.conn.in_transaction)  # open at the start of a file = held over from the previous one
-        orig(s, path)
+        orig(s, path, st)
 
     monkeypatch.setattr(yaml_sync, "_sync_one_file", spy)
     stats = _sync_project(db, load_projects(home)["p"], home=home)
@@ -50,9 +50,9 @@ def test_relocate_keeps_one_transaction(tmp_path: Path, monkeypatch) -> None:
     seen: list[bool] = []
     orig = yaml_sync._sync_one_file
 
-    def spy(s, path):
+    def spy(s, path, st=None):
         seen.append(s.conn.in_transaction)
-        orig(s, path)
+        orig(s, path, st)
 
     monkeypatch.setattr(yaml_sync, "_sync_one_file", spy)
     _sync_project(db, load_projects(home)["p"], home=home, preserve_status=True)

@@ -35,7 +35,7 @@ def test_wait_for_empty_keys_not_ok():
 
 
 def test_gpu_hold_credit_allows_pack_on_single_device(monkeypatch):
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 10.0)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 10.0)
     system = {
         "cpu_total_cores": 8,
         "ram_total_gib": 64.0,

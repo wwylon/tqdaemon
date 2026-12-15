@@ -23,6 +23,7 @@ CACHES: tuple[tuple[str, str], ...] = (
     ("tqdaemon.yaml_sync", "_SYNC_ERRORS_SEEN"),
     ("tqdaemon.lock_diag", "_LAST_REPORT"),
     ("tqdaemon.yaml_sync", "_RESOLVE_CACHE"),
+    ("tqdaemon.yaml_sync", "_RESUME_AT"),
     ("tqdaemon.messages", "_YAML_CACHE"),
     ("tqdaemon.queries", "_BROKEN_CACHE"),
     ("tqdaemon.scheduler", "_ollama_ps_cache"),
@@ -50,6 +51,11 @@ CACHES: tuple[tuple[str, str], ...] = (
     ("tqdaemon.web.routes_worker", "_LOG_SEQ"),
     ("tqdaemon.web.handler", "_GZIP_CACHE"),
     ("tqdaemon.worker", "_gpu_free_cache"),
+    # load-resilience (2026-12): HTTP read caches and the daemon tick profile.
+    ("tqdaemon.health", "_ack_cache"),
+    ("tqdaemon.queries", "_FRESH_HITS"),
+    ("tqdaemon.tick_profile", "_counters"),
+    ("tqdaemon.tick_profile", "_phases"),
 )
 
 # Caches that need more than .clear(): (module, function to call).

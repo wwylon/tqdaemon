@@ -17,6 +17,7 @@ from typing import Any
 
 import psutil
 
+from tqdaemon import _win_procmem
 from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.rows import has_col
 from tqdaemon.win_console import hide_console_check_output_kwargs
@@ -317,8 +318,106 @@ class GpuDeviceSample:
     util_pct: float | None  # first readable device
 
 
+# --- NVML (in-process GPU queries) ---
+# The two probes that run on every sampling pass (device memory/util, per-process VRAM) ask NVML directly
+# instead of spawning nvidia-smi: a spawn costs 100 ms+ normally and seconds when the host is short of RAM
+# (8 of the 77 watchdog dumps of 2026-12-10 were stuck in nvidia-smi). nvidia-smi stays the fallback when NVML
+# cannot load (no driver DLL, old driver) and for the cached inventory in probe_gpus. TQ_NO_NVML=1 turns it off.
+_NVML_RETRY_SEC = 300.0
+_nvml_lock = threading.Lock()
+_nvml_state: dict[str, Any] = {"mod": None, "failed_at": None}
+
+
+def _nvml() -> Any:
+    """The initialized ``pynvml`` module, or None (disabled, not installed, or init failed recently)."""
+    if os.environ.get("TQ_NO_NVML", "").strip() not in ("", "0"):
+        return None
+    with _nvml_lock:
+        mod = _nvml_state["mod"]
+        if mod is not None:
+            return mod
+        failed_at = _nvml_state["failed_at"]
+        if failed_at is not None and time.monotonic() - failed_at < _NVML_RETRY_SEC:
+            return None
+        try:
+            import pynvml  # type: ignore[import]
+
+            pynvml.nvmlInit()
+        except Exception:  # noqa: BLE001 - any NVML load/init failure means "use nvidia-smi"
+            _nvml_state["failed_at"] = time.monotonic()
+            return None
+        _nvml_state["mod"] = pynvml
+        return pynvml
+
+
+def _nvml_broken() -> None:
+    """A query failed after init (driver reset, device lost): drop NVML and fall back for a while."""
+    with _nvml_lock:
+        _nvml_state["mod"] = None
+        _nvml_state["failed_at"] = time.monotonic()
+
+
+def _nvml_device_sample(nv: Any) -> GpuDeviceSample | None:
+    try:
+        total = 0
+        util_pct: float | None = None
+        count = nv.nvmlDeviceGetCount()
+        for i in range(count):
+            handle = nv.nvmlDeviceGetHandleByIndex(i)
+            total += int(nv.nvmlDeviceGetMemoryInfo(handle).used)
+            if util_pct is None:
+                try:
+                    util_pct = float(nv.nvmlDeviceGetUtilizationRates(handle).gpu)
+                except Exception:  # noqa: BLE001 - utilization is optional on some boards
+                    util_pct = None
+    except Exception:  # noqa: BLE001 - fall back to nvidia-smi
+        _nvml_broken()
+        return None
+    mem = round(total / 1024.0**3, 3) if count else None
+    return GpuDeviceSample(mem, util_pct)
+
+
+def _nvml_compute_apps(nv: Any) -> GpuProcessProbe | None:
+    try:
+        used: dict[int, int | None] = {}
+        for i in range(nv.nvmlDeviceGetCount()):
+            handle = nv.nvmlDeviceGetHandleByIndex(i)
+            for proc in nv.nvmlDeviceGetComputeRunningProcesses(handle):
+                pid = int(proc.pid)
+                mem = getattr(proc, "usedGpuMemory", None)
+                prev = used.get(pid)
+                if mem is None:
+                    used.setdefault(pid, None)
+                else:
+                    used[pid] = (prev or 0) + int(mem)
+    except Exception:  # noqa: BLE001 - fall back to nvidia-smi
+        _nvml_broken()
+        return None
+    rows: list[dict[str, Any]] = []
+    for pid, mem_bytes in used.items():
+        meta = _gpu_proc_meta(pid)
+        name = meta["name"] or f"pid:{pid}"
+        rows.append(
+            {
+                "pid": pid,
+                "name": name,
+                "smi_name": meta["name"],
+                "cmdline_short": meta["cmdline_short"] or name,
+                "vram_gib": round(mem_bytes / 1024.0**3, 3) if mem_bytes is not None else 0.0,
+                "vram_unknown": mem_bytes is None,
+            }
+        )
+    rows.sort(key=lambda r: r["vram_gib"], reverse=True)
+    return GpuProcessProbe(processes=rows, ok=True)
+
+
 def probe_gpu_device_sample(*, timeout: float = 2.0) -> GpuDeviceSample:
-    """Query ``memory.used`` and ``utilization.gpu`` in a single nvidia-smi process."""
+    """Device ``memory.used`` and ``utilization.gpu``: NVML in-process, else one nvidia-smi process."""
+    nv = _nvml()
+    if nv is not None:
+        sample = _nvml_device_sample(nv)
+        if sample is not None:
+            return sample
     path = resolve_nvidia_smi()
     if not path:
         return GpuDeviceSample(None, None)
@@ -388,9 +487,14 @@ def shared_gpu_probe(kind: str, fn, ttl: float = _SHARED_PROBE_TTL_SEC):
 def probe_gpu_compute_apps(*, timeout: float = 5.0) -> GpuProcessProbe:
     """Per-process CUDA VRAM from nvidia-smi compute-apps.
 
-    ``ok`` means the binary ran; an empty ``processes`` list with ``ok=True``
+    ``ok`` means the probe ran (NVML or the binary); an empty ``processes`` list with ``ok=True``
     is a machine with no CUDA apps, not a probe failure.
     """
+    nv = _nvml()
+    if nv is not None:
+        probe = _nvml_compute_apps(nv)
+        if probe is not None:
+            return probe
     path = resolve_nvidia_smi()
     if not path:
         return GpuProcessProbe(
@@ -701,6 +805,7 @@ _WS_CACHE_TTL_SEC = 5.0
 _WS_SCAN_BUDGET_SEC = 1.0
 _WS_HOLDER_KEEP = 8
 _ws_lock = threading.Lock()
+_ws_scan_lock = threading.Lock()  # single flight: one process walk at a time, everyone else reads the cache
 # Slot avoids `global` on assign: (monotonic_at, complete, physical_gib, ws_sum_gib, holders).
 _ws_cache: list[tuple[float, bool, float, float, list[dict[str, Any]]] | None] = [None]
 
@@ -728,12 +833,28 @@ def _proc_private_bytes(mem: Any) -> int:
     return int(priv)
 
 
+def _holders_from_snapshot(snap: list[tuple[int, str, int, int]]) -> tuple[bool, float, list[dict[str, Any]]]:
+    """(complete, ws_sum_gib, holders) from one Windows bulk snapshot; always complete."""
+    gib = 1024**3
+    ws_sum = sum(ws for _pid, _name, ws, _priv in snap) / gib
+    big = [(max(ws, priv), pid, name, ws, priv) for pid, name, ws, priv in snap if pid and max(ws, priv) >= 0.05 * gib]
+    big.sort(reverse=True)
+    holders = [
+        {"pid": pid, "name": name, "rss_gib": round(ws / gib, 2), "private_gib": round(priv / gib, 2)}
+        for _key, pid, name, ws, priv in big[:_WS_HOLDER_KEEP]
+    ]
+    return True, ws_sum, holders
+
+
 def _scan_working_sets(*, budget_sec: float) -> tuple[bool, float, list[dict[str, Any]]]:
     """Walk processes for RSS (+ private). Return (complete, ws_sum_gib, holders).
 
     Holders are sorted by ``max(rss, private)`` descending. No command lines —
     names only — so the scan stays cheap on Windows.
     """
+    snap = _win_procmem.snapshot()
+    if snap is not None:
+        return _holders_from_snapshot(snap)
     deadline = time.monotonic() + budget_sec
     ws_sum = 0.0
     rows: list[tuple[float, float, float, int, Any]] = []  # sort_key, rss, priv, pid, proc
@@ -780,33 +901,68 @@ def _scan_working_sets(*, budget_sec: float) -> tuple[bool, float, list[dict[str
     return complete, ws_sum, holders
 
 
-def ram_used_gib() -> float:
+def ram_used_gib(*, scan: bool = True) -> float:
     """Current system RAM used in GiB for admission and hard-stop.
 
     Uses ``min(physical_used, working_set_sum)`` when a process walk finishes
     within budget — a large private commit with a small working set must not
     look like a full host. An incomplete or failed walk returns physical used
     (fail closed). Raises RuntimeError if physical memory cannot be read.
+
+    ``scan=False`` never walks processes: it uses the last walk however old (display paths such as HTTP
+    handlers, which must answer fast on a loaded host). Only one walk runs at a time; a caller that finds a
+    walk in progress uses the cache instead of starting a second one.
     """
     try:
         physical = psutil.virtual_memory().used / (1024**3)
     except Exception as exc:  # pragma: no cover - platform dependent
         raise RuntimeError(f"cannot read host RAM: {exc}") from exc
 
+    def _from(cached: tuple[float, bool, float, float, list[dict[str, Any]]] | None) -> float:
+        return min(physical, cached[3]) if cached is not None and cached[1] else physical
+
     now = time.monotonic()
     with _ws_lock:
         cached = _ws_cache[0]
-        if cached is not None and now - cached[0] < _WS_CACHE_TTL_SEC:
-            if cached[1]:
-                return min(physical, cached[3])
-            return physical
+    if not scan or (cached is not None and now - cached[0] < _WS_CACHE_TTL_SEC):
+        return _from(cached)
+    if _background_walker[0] and cached is not None and now - cached[0] < _WS_BACKGROUND_STALE_SEC:
+        return _from(cached)  # the sampler thread walks; a late walk is better than a walk on the caller's thread
+    done = _walk(physical)
+    return _from(cached) if done is None else _from(done)
 
-    complete, ws_sum, holders = _scan_working_sets(budget_sec=_WS_SCAN_BUDGET_SEC)
-    with _ws_lock:
-        _ws_cache[0] = (now, complete, physical, ws_sum, holders)
-    if complete:
-        return min(physical, ws_sum)
-    return physical
+
+_WS_BACKGROUND_STALE_SEC = 60.0
+_background_walker = [False]
+
+
+def set_background_walker(active: bool) -> None:
+    """The daemon's sampler thread keeps the working-set walk fresh (``refresh_working_sets``)."""
+    _background_walker[0] = active
+
+
+def _walk(physical: float) -> tuple[float, bool, float, float, list[dict[str, Any]]] | None:
+    """One working-set walk into the cache; None when another walk is already running (single flight)."""
+    if not _ws_scan_lock.acquire(blocking=False):
+        return None
+    try:
+        now = time.monotonic()
+        complete, ws_sum, holders = _scan_working_sets(budget_sec=_WS_SCAN_BUDGET_SEC)
+        entry = (now, complete, physical, ws_sum, holders)
+        with _ws_lock:
+            _ws_cache[0] = entry
+        return entry
+    finally:
+        _ws_scan_lock.release()
+
+
+def refresh_working_sets() -> None:
+    """Walk processes now (sampler thread). Raises RuntimeError if physical memory cannot be read."""
+    try:
+        physical = psutil.virtual_memory().used / (1024**3)
+    except Exception as exc:  # pragma: no cover - platform dependent
+        raise RuntimeError(f"cannot read host RAM: {exc}") from exc
+    _walk(physical)
 
 
 def top_ram_consumers(

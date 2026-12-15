@@ -238,3 +238,37 @@ _STAGES = (
     "_note_invalid_file", "_sync_one_file", "_log_cap_summary", "_commit_batch", "_store_pending_cache",
     "_forget_gone_cache_entries", "_unregister_missing",
 )  # fmt: skip
+
+
+def test_a_deadline_reads_a_cold_folder_over_several_calls(env) -> None:
+    """Past the deadline a pass keeps what it read and skips cleanup; repeated calls finish the folder."""
+    home, db, q, project = env
+    for i in range(5):
+        _write(q, f"t{i}.yaml", f"t{i}")
+    _sync_project(db, project, home=home)  # register all five
+    (q / "t4.yaml").unlink()  # a real deletion, which only a finished pass may act on
+    clear_yaml_mtime_cache()  # cold, as after a restart
+    first = _sync_project(db, project, home=home, deadline=0.0)  # already passed: one file per call
+    assert first == {"upserted": 1, "deleted": 0, "partial": True}
+    assert _status(db, "t4") == "queued"  # no cleanup from an unfinished listing
+    calls = 1
+    while _sync_project(db, project, home=home, deadline=0.0).get("partial"):
+        calls += 1
+        assert calls < 10
+    assert calls == 3  # each call gets one file further; the fourth reads the last file and finishes
+    assert db.execute("SELECT 1 FROM tasks WHERE project='p' AND task_id='t4'").fetchone() is None
+
+
+def test_a_deadline_still_finishes_when_no_file_is_ever_a_cache_hit(env, monkeypatch) -> None:
+    """Files over the queued cap are re-read every pass; the saved position must still move forward."""
+    import tqdaemon.yaml_sync as ys
+
+    home, db, q, project = env
+    for i in range(4):
+        _write(q, f"t{i}.yaml", f"t{i}")
+    monkeypatch.setattr(ys, "_store_pending_cache", lambda s: s.pending_cache.clear())  # nothing gets cached
+    calls = 1
+    while _sync_project(db, project, home=home, deadline=0.0).get("partial"):
+        calls += 1
+        assert calls < 10
+    assert calls == 4

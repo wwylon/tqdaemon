@@ -127,9 +127,22 @@ print('ok', spec.task_id)
             $pytestArgs += @("--cov-fail-under=64")  # nightly runs only stress/slow tests
         }
         if ($MaxFail -gt 0) { $pytestArgs += "--maxfail=$MaxFail" }
+        # Timing tests (real processes, sockets, deadlines) run in a second, serial pass: in the parallel pass they
+        # competed with the lane's own workers and failed on a busy host (0.15.0 private check).
+        $timingPass = $runTests -and ($pytestArgs -contains "-n") -and $Mode -ne "nightly"
+        if ($timingPass) { $pytestArgs[$pytestArgs.IndexOf("-m") + 1] = "($marker) and not timing" }
         if ($runTests) {
             uv run @pytestArgs
             $pytestExit = $LASTEXITCODE
+            if ($timingPass -and ($pytestExit -eq 0 -or $pytestExit -eq 1 -or $pytestExit -eq 5)) {
+                Write-Host "==> pytest timing tests (serial)" -ForegroundColor Cyan
+                uv run pytest @targets -q -m "($marker) and timing" --durations=10 -p no:randomly
+                $timingExit = $LASTEXITCODE
+                # combine: any failure wins; "nothing collected" only when both collected nothing
+                if ($timingExit -eq 1 -or $pytestExit -eq 1) { $pytestExit = 1 }
+                elseif ($pytestExit -eq 5) { $pytestExit = $timingExit }
+                elseif ($timingExit -ne 0 -and $timingExit -ne 5) { $pytestExit = $timingExit }
+            }
             # 5 = nothing collected: the selected files hold only tests this lane deselects
             $ok = $pytestExit -eq 0 -or ($partial -and $pytestExit -eq 5)
             # A run that finished (1 = some tests failed, no -MaxFail cut-off) proved the rest pass on these inputs:

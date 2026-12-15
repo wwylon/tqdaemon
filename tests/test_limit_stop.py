@@ -90,8 +90,8 @@ def test_stopped_task_restarts_only_when_the_cap_allows(tmp_path: Path, monkeypa
         "_start_local_run",
         lambda c, h, p, row, key, r, g: started.append(key) or SimpleNamespace(run_id=None),
     )
-    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda: 0.0)
-    monkeypatch.setattr(scheduler, "ram_used_gib", lambda: 0.0)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 0.0)
+    monkeypatch.setattr(scheduler, "ram_used_gib", lambda **_k: 0.0)
     system = {"cpu_total_cores": 16, "ram_total_gib": 64.0, "gpu_vram_total_gib": 0.0, "gpus": []}
     projects = {"p": Project(name="p", root=tmp_path, queue_dir=tmp_path / "q")}
     for cap, expected in ((1, []), (2, [("p", "victim")])):

@@ -6,6 +6,38 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-15
+
+### Added
+- Web UI: the Ctrl+K palette searches every task in every project, not just the loaded queue page (task id or description; `project/text` narrows by project).
+
+### Changed
+- Windows: the host RAM walk reads every process from one system call instead of psutil per process. On a host with ~750 processes a walk took ~8 s (6 s of CPU), never finished within its 1 s budget, and so fell back to physical used; it now takes ~0.1 s and finishes. Daemon CPU drops accordingly.
+- The daemon no longer reads every queue YAML before it starts: the web UI and scheduler come up at once, and the full read is spread over scheduler ticks (2 s each). After a cold boot the old blocking read of ~4,000 files took about 15 min.
+- The daemon keeps working on a busy host. Process, GPU and host-RAM sampling run on their own thread
+  (`sample_off_tick`, default on), so a paging or saturated machine no longer stalls scheduling for minutes.
+  HTTP endpoints (`/api/status`, `/api/health`, `/api/capacity`) answer from memory instead of walking
+  processes or running nvidia-smi per request.
+- A YAML change re-reads only its own project; the full re-read of every project runs every 10 min while the
+  file watcher works (60 s without it).
+- The daemon runs above its tasks on Windows (`daemon_cpu_priority`, default `above_normal`).
+  `task_cpu_priority: normal` now sets NORMAL explicitly instead of inheriting the daemon's class.
+- Starting a task on Windows resumes it with one call instead of scanning every thread on the host
+  (about 1 s per start on a busy machine).
+- GPU memory, utilization and per-process VRAM are read in-process through NVML (`nvidia-ml-py`, already a dependency) on every sampling pass; `nvidia-smi` is only the fallback when NVML cannot load. `TQ_NO_NVML=1` turns NVML off.
+- The first YAML read after a start is spread over ticks inside a big project too: a project's read stops at the tick's 2 s budget and the next tick goes on from where it stopped. A cold read of a 1,811-file project was one 12 s tick; it is now six ticks of at most ~3 s. Tasks of a deleted YAML are only removed once a read of the whole folder has finished. A file change in a project uses the same budget.
+- The periodic full YAML re-read of all projects takes ~0.5 s instead of ~6 s when nothing changed: each project's cache cleanup checked every cached path of every project with `os.path.dirname` (~200k calls a pass); it now uses a plain string split.
+- YAML sync lists each queue folder once with `os.scandir` and reuses the listing's file times and sizes, instead of two globs plus two `stat()` calls per file.
+
+### Added
+- `tq doctor` and `/api/health` (`daemon` key) show the daemon's own CPU, scheduler-tick timings per phase
+  (p50/p95/max) and how often the stall watchdog fired.
+
+### Fixed
+- Windows: console programs started by a nested Python in a task (a grandchild under `pythonw`) no longer flash a window. The console hook now passes itself on to each child's own environment; PyInstaller spawns still get no hook, and `site_hooks: false` still turns it off.
+- A client talking to a port held by another program now says so even when that program resets the
+  connection, instead of a generic "master did not answer".
+
 ## [0.15.0] - 2026-12-11
 
 ### Changed
