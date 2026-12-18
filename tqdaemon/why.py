@@ -10,6 +10,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from tqdaemon.preempt import candidates as preempt_candidates
+
 _TERMINAL = ("completed", "failed", "interrupted", "cancelled")
 
 
@@ -87,6 +89,7 @@ def explain_task(conn: sqlite3.Connection, project: str, task_id: str, *, system
             reasons.append(f"max_attempts reached ({n}/{max_a})")
     if out["block_reason"]:
         reasons.append(f"scheduler: {out['block_reason']}")
+    _add_preempt_reason(conn, project, task_id, out, reasons)
     if status in ("queued", "stopped"):
         from tqdaemon.estimate import explain_ram_hint
         from tqdaemon.rows import row_resources
@@ -115,6 +118,21 @@ def explain_task(conn: sqlite3.Connection, project: str, task_id: str, *, system
     if not reasons:
         reasons.append("no blocking condition found")
     return out
+
+
+def _add_preempt_reason(
+    conn: sqlite3.Connection, project: str, task_id: str, out: dict[str, Any], reasons: list[str]
+) -> None:
+    """A waiting task that could pause a preemptible run (phase 1: the daemon only logs it)."""
+    if out["status"] not in ("queued", "stopped"):
+        return
+    try:
+        pair = next((p for p in preempt_candidates(conn) if p.contender == f"{project}/{task_id}"), None)
+    except sqlite3.Error:
+        return
+    if pair is not None:
+        out["would_preempt"] = pair.victim
+        reasons.append(f"could pause preemptible {pair.victim} (dry run only; preemption is not switched on yet)")
 
 
 def format_explanation(info: dict[str, Any]) -> str:

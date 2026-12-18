@@ -8,7 +8,7 @@ import { projStyle } from '../util/projcolor.js';
 import { etaText, escHtml, taskKey, qrowId, domIdPart, fmt, dur, isMobileLayout, onLayoutChange, progressHealthHtml } from '../util/format.js';
 import { _taskCopyIconBtn, badge, needsApproval, waitReasonHtml, res, _updateSortTh } from '../util/labels.js';
 import { showToast } from '../components/modals.js';
-import { _gpuBadgeHtml, _logChipsHtml, _etaRemainingSec, _usageHtml } from '../components/runmetrics.js';
+import { _gpuBadgeHtml, _preemptBadgeHtml, _logChipsHtml, _etaRemainingSec, _usageHtml } from '../components/runmetrics.js';
 import { _ansiToHtml } from '../components/runlogs.js';
 import { tqSyncDrawerLive } from '../components/drawer.js';
 import { tqSyncQueueChrome, tqSyncSelectAll, tqSyncStatusChips } from '../components/queuefilters.js';
@@ -413,7 +413,7 @@ export function _buildQueueRow(t, statusMap) {
       }
     }
     const qrowIdAttr = escHtml(qrowId(t.project, t.task_id));
-    const gpuBadge = _gpuBadgeHtml(t);
+    const gpuBadge = _gpuBadgeHtml(t) + _preemptBadgeHtml(t);
     const logSrc = (activeRun && activeRun.log) ? activeRun.log : t.log;
     const logChips = t.run_id ? _logChipsHtml(
       { log: logSrc, run_id: t.run_id, project: t.project, task_id: t.task_id },

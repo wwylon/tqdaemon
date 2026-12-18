@@ -76,12 +76,19 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 | `max_concurrent_unknown` | int | Max running tasks with no RAM estimate yet (0 = no cap). |
 | `max_queued_tasks_per_project` | int | Max queued tasks per project; extra YAMLs are skipped. |
 | `ollama_unload_url` | str | Ollama base URL (e.g. http://127.0.0.1:11434): unload its resident models when a GPU task is blocked on VRAM (empty = off). |
+| `operator_max_failed_day` | int | Max failed runs today (UTC) per started_by before new starts wait (0 = off). |
+| `operator_max_gpu_hours_day` | float | Max GPU-hours today (UTC) per started_by from usage_snapshot (0 = off). |
+| `operator_max_running` | int | Max concurrent running tasks per started_by operator/agent (0 = off). |
+| `operator_max_wall_hours_day` | float | Max wall-clock hours today (UTC) per started_by from runs (0 = off). |
 | `pause_on_battery` | int | No new starts while this machine runs on battery. |
 | `placement_age_sec` | int | Queue age after which placement prefers any free worker, s. |
 | `placement_mode` | str | Remote worker placement: binpack or first_fit. |
 | `placement_prefer_last_worker` | int | Prefer the worker that ran the task last. |
 | `placement_shadow_mode` | int | Log best-fit placement decisions without applying them. |
 | `pools` | str | Sizes of resource pools used by resources.pools, e.g. hf_api=1,db=2. |
+| `preempt_checkpoint_wait_sec` | int | preempt_mode at_checkpoint: seconds a paused run may take to finish its unit and save before it is stopped. |
+| `preempt_cooldown_sec` | int | Min seconds between priority preemptions. |
+| `preempt_enabled` | int | Pause a preemptible run for a waiting task 10+ priority points higher (off: only log what it would pause). |
 | `reservation_max_ticks` | int | Ticks RAM/VRAM is held for the top waiting task (0 = no holds). |
 | `resource_predict_runs` | int | Past runs used to predict a task's RAM/VRAM. |
 | `scavenger_preempt_cooldown_sec` | int | Min seconds between scavenger preemptions. |

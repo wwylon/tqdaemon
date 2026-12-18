@@ -33,6 +33,7 @@ from tqdaemon._db_tasks import (
     set_task_error,
 )
 from tqdaemon.backoff import backoff_left_bulk as _backoff_left_bulk
+from tqdaemon.content_cache import try_content_cache_skip
 from tqdaemon.db import (
     get_config,
 )
@@ -45,6 +46,11 @@ from tqdaemon.models import (
     STATUS_STOPPED,
     STATUS_SUSPENDED,
     task_key,
+)
+from tqdaemon.operator_quotas import (
+    operator_failed_runs_today,
+    operator_gpu_hours_today,
+    operator_wall_hours_today,
 )
 from tqdaemon.project_limits import set_paths_from_projects as _spfp
 from tqdaemon.resources import (
@@ -87,6 +93,7 @@ from tqdaemon.filters import (  # noqa: F401 - re-exported for existing callers
     build_filter_context,
     build_set_checker,
     declared_resources,
+    evaluate_task,
     exclusive_drain_target,
     filter_deps,
     filter_dispatch,
@@ -617,6 +624,7 @@ def occupancy_from_running_rows(
     exclusive_projects: dict[str, str] = {}
     running_locks: set[str] = set()
     running_pools: dict[str, int] = {}
+    n_running_by_operator: dict[str, int] = {}
     for r in running_rows:
         proj = str(_row_get(r, "project", ""))
         if r is not None and _row_get(r, "exclusive", False):
@@ -626,6 +634,9 @@ def occupancy_from_running_rows(
         if r is not None and _row_get(r, "exclusive_project", False) and proj:
             if proj not in exclusive_projects:
                 exclusive_projects[proj] = f"{proj}/{_row_get(r, 'task_id', '')}"
+        op = str(_row_get(r, "started_by", "") or "").strip()
+        if op:
+            n_running_by_operator[op] = n_running_by_operator.get(op, 0) + 1
         res0 = row_resources(r) if hasattr(r, "keys") else _parse_resources(_row_get(r, "resources", "{}"))
         cpu0 = float(res0.get("cpu_cores", 1))
         ram0 = float(res0.get("ram_gib", 0.0))
@@ -648,6 +659,7 @@ def occupancy_from_running_rows(
         "exclusive_task": exclusive_task,
         "exclusive_projects": exclusive_projects,
         "n_running_by_proj": n_running_by_proj,
+        "n_running_by_operator": n_running_by_operator,
         "cpu_by_proj": cpu_by_proj,
         "ram_by_proj": ram_by_proj,
         "gpu_by_proj": gpu_by_proj,
@@ -880,29 +892,16 @@ def _p6_reserve_top(
                     # task whose process tree has not released RAM yet — live already
                     # includes that footprint; reserving full est again double-counts
                     # in block_reason as live + hold + est).
+                    # F-427: only credit overlap from the task's own live RSS in active_runs.
+                    # Host-wide ram_live >= peak*0.8 on a busy machine falsely zeroed the hold
+                    # for a STATUS_STOPPED top task whose process was already gone.
                     _p6_overlap = 0.0
                     if _top_key in active_runs:
                         _p6_overlap = float(active_runs[_top_key].current_ram_gib or 0.0)
-                    elif _top_last and _top_last["status"] == STATUS_STOPPED:
-                        _peak = float(_top_last["peak_ram_gib"] or 0.0)
-                        if _peak > 0 and budget.ram_live >= _peak * 0.8:
-                            _p6_overlap = min(
-                                float(_top_est["ram_gib"]),
-                                _peak,
-                            )
                     _p6_hold_ram = max(0.0, float(_top_est["ram_gib"]) - _p6_overlap)
                     _p6_overlap_vram = 0.0
                     if _top_key in active_runs:
                         _p6_overlap_vram = float(active_runs[_top_key].current_vram_gib or 0.0)
-                    elif _top_last and _top_last["status"] == STATUS_STOPPED:
-                        _peak_vram = float(_top_last["peak_vram_gib"] or 0.0)
-                        if _peak_vram > 0:
-                            _live_vram = sum(float(g.get("vram_used_gib", 0.0)) for g in budget.gpus)
-                            if _live_vram >= _peak_vram * 0.8:
-                                _p6_overlap_vram = min(
-                                    float(_top_gpu_admit),
-                                    _peak_vram,
-                                )
                     _p6_hold_vram = max(0.0, float(_top_gpu_admit) - _p6_overlap_vram)
                     if _p6_hold_ram > 0.0 or _p6_hold_vram > 0.0:
                         budget.reserve(0, _p6_hold_vram, _p6_hold_ram)
@@ -1062,6 +1061,14 @@ def _start_local_run(conn, home: Path, project, row, key, use_resume: bool, grac
     full = get_task(conn, row["project"], row["task_id"])
     if full is not None:
         row = full
+    # C-033: idempotent content-addressed skip before spawn.
+    skipped = try_content_cache_skip(conn, row["project"], row["task_id"], root=project.root)
+    if skipped:
+        print(
+            f"[queue] {_ts()} OK {task_key(*key)} -> completed (cache hit) [{tqerr.RUN_CACHE_HIT}]",
+            flush=True,
+        )
+        return None
     run = ActiveRun(
         conn=conn,
         task_row=row,
@@ -1232,6 +1239,7 @@ class _OccupancyState(Occupancy):
             exclusive_task=str(occ.get("exclusive_task") or ""),
             exclusive_projects=dict(occ["exclusive_projects"]),
             n_running_by_proj=dict(occ["n_running_by_proj"]),
+            n_running_by_operator=dict(occ.get("n_running_by_operator") or {}),
             cpu_by_proj=dict(occ["cpu_by_proj"]),
             ram_by_proj=dict(occ["ram_by_proj"]),
             gpu_by_proj=dict(occ["gpu_by_proj"]),
@@ -1249,6 +1257,7 @@ class _OccupancyState(Occupancy):
             "exclusive_task": self.exclusive_task,
             "exclusive_projects": self.exclusive_projects,
             "n_running_by_proj": self.n_running_by_proj,
+            "n_running_by_operator": self.n_running_by_operator,
             "cpu_by_proj": self.cpu_by_proj,
             "ram_by_proj": self.ram_by_proj,
             "gpu_by_proj": self.gpu_by_proj,
@@ -1274,12 +1283,16 @@ class _OccupancyState(Occupancy):
         exclusive: bool,
         exclusive_project: bool,
         pools: dict[str, int] | None = None,
+        started_by: str | None = None,
     ) -> None:
         self.n_running += 1
         self.running_locks.update(locks)
         for pool, n in (pools or {}).items():
             self.running_pools[pool] = self.running_pools.get(pool, 0) + int(n)
         self.n_running_by_proj[project] = self.n_running_by_proj.get(project, 0) + 1
+        op = (started_by or "").strip()
+        if op:
+            self.n_running_by_operator[op] = self.n_running_by_operator.get(op, 0) + 1
         self.cpu_by_proj[project] = self.cpu_by_proj.get(project, 0.0) + cpu
         self.gpu_by_proj[project] = self.gpu_by_proj.get(project, 0.0) + gpu
         self.total_cpu_declared += cpu
@@ -1566,6 +1579,9 @@ class _AdmitPass:
     _max_per_tick: Any
     _max_unknown: Any
     _nb: Any
+    _op_failed: Any
+    _op_gpu_hours: Any
+    _op_wall_hours: Any
     _p6_hold_key: Any
     _p6_hold_ram: Any
     _p6_hold_vram: Any
@@ -1725,6 +1741,7 @@ def _fit_and_start(p: _AdmitPass, row: Any, c: _Candidate) -> str:
         unknown=bool(c._est["unknown"]),
         exclusive=c.exclusive,
         exclusive_project=c.exclusive_project,
+        started_by=str(_row_get(row, "started_by", "") or ""),
     )
     _record_admission(
         p.conn, run, row, c.key, c.ram, c.gpu, c._est["source"], p.budget, resumed=use_resume, forced=c.force
@@ -1755,6 +1772,10 @@ def _filter_fit_start(p: _AdmitPass, row: Any, c: _Candidate) -> str:
         "max_running_tasks": p.max_tasks,
         "max_cpu_cores": p.g_max_cpu,
         "max_ram_gib": p.g_max_ram,
+        "operator_max_running": int(p.cfg.get("operator_max_running") or 0),
+        "operator_max_gpu_hours_day": float(p.cfg.get("operator_max_gpu_hours_day") or 0),
+        "operator_max_failed_day": int(p.cfg.get("operator_max_failed_day") or 0),
+        "operator_max_wall_hours_day": float(p.cfg.get("operator_max_wall_hours_day") or 0),
     }
     ctx = build_filter_context(
         _occ_snapshot,
@@ -1790,6 +1811,9 @@ def _filter_fit_start(p: _AdmitPass, row: Any, c: _Candidate) -> str:
             if p._set_checker
             else None
         ),
+        operator_gpu_hours_today=getattr(p, "_op_gpu_hours", None) or {},
+        operator_failed_today=getattr(p, "_op_failed", None) or {},
+        operator_wall_hours_today=getattr(p, "_op_wall_hours", None) or {},
     )
     fr = filter_task(row, p.local_node, ctx, cpu=c.cpu, ram=c.ram, gpu=c.gpu)
     if not fr.ok:
@@ -2175,6 +2199,11 @@ def _local_admit_queued_body(req: AdmitRequest, *, _pending_blocks: list, _exhau
         _max_per_tick=_max_per_tick,
         _max_unknown=_max_unknown,
         _nb=_nb,
+        _op_failed=(operator_failed_runs_today(conn) if int(cfg.get("operator_max_failed_day") or 0) > 0 else {}),
+        _op_gpu_hours=(operator_gpu_hours_today(conn) if float(cfg.get("operator_max_gpu_hours_day") or 0) > 0 else {}),
+        _op_wall_hours=(
+            operator_wall_hours_today(conn) if float(cfg.get("operator_max_wall_hours_day") or 0) > 0 else {}
+        ),
         _p6_hold_key=_p6_hold_key,
         _p6_hold_ram=_p6_hold_ram,
         _p6_hold_vram=_p6_hold_vram,

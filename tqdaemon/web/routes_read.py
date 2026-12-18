@@ -9,14 +9,17 @@ from typing import Any
 from urllib.parse import unquote
 
 from tqdaemon import yaml_history
+from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon._db_tasks import bulk_prior_run_seconds, get_task
 from tqdaemon._time import parse_iso as _parse_iso
+from tqdaemon.checkpoints import list_checkpoints
 from tqdaemon.daemon_state import lifecycle_info
 from tqdaemon.failure_summary import failure_summary
 from tqdaemon.log_issues import extract_error_excerpt
 from tqdaemon.logio import tail_log_lines
 from tqdaemon.rows import has_col, row_get
 from tqdaemon.web.responses import format_server_timing
+from tqdaemon.worker_accept import diagnose_worker_accept
 
 # Broad shared namespace so method bodies keep working with minimal churn.
 from .deps import (
@@ -526,7 +529,12 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         if hit is not None and hit[0] == change_token and change_token is not None:
             return hit[1]
         result = lock_contention_summary(self._rconn())
-        _LOCK_CONTENTION_CACHE[key] = (change_token, result)
+        put_bounded(
+            _LOCK_CONTENTION_CACHE,
+            key,
+            (change_token, result),
+            maxsize=bounds_maxsize("tqdaemon.web.routes_read", "_LOCK_CONTENTION_CACHE"),
+        )
         return result
 
     def _send_dashboard_bytes(
@@ -1345,6 +1353,36 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             }
         )
 
+    def _get_worker_accept(self) -> dict[str, Any]:
+        """C-047: dry-run why a worker can/cannot accept project/task_id."""
+        qs = self._query()
+        worker_id = (qs.get("worker_id") or [None])[0]
+        project = (qs.get("project") or [None])[0]
+        task_id = (qs.get("task_id") or [None])[0]
+        if not worker_id or not project or not task_id:
+            return {
+                "ok": False,
+                "error": "worker_id, project, and task_id are required",
+                "_http_status": 400,
+            }
+        return diagnose_worker_accept(self._rconn(), worker_id, project, task_id)
+
+    def _get_checkpoints(self) -> dict[str, Any]:
+        """C-045: list checkpoint-like files under a registered project root."""
+        qs = self._query()
+        project = (qs.get("project") or [None])[0]
+        if not project:
+            return {"ok": False, "error": "project required", "checkpoints": [], "_http_status": 400}
+        try:
+            limit = int((qs.get("limit") or ["50"])[0])
+        except (TypeError, ValueError):
+            limit = 50
+        proj = self._projects_ref().get(project)
+        if proj is None or not getattr(proj, "root", None):
+            return {"ok": False, "error": f"unknown project {project!r}", "checkpoints": [], "_http_status": 404}
+        items = list_checkpoints(Path(proj.root), limit=limit)
+        return {"ok": True, "project": project, "checkpoints": items}
+
     def _get_workers(self) -> list[dict[str, Any]]:
         db_key = str(getattr(self, "_db_path", "") or "")
         _cached_at, _cached = _workers_cache_by_db.get(db_key, (0.0, []))
@@ -1384,7 +1422,12 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             # F-074: age-based health distinct from stored status (stale "online")
             d["health"] = worker_health(d.get("last_seen"), heartbeat_sec=heartbeat_sec)
             out.append(d)
-        _workers_cache_by_db[db_key] = (time.monotonic(), out)
+        put_bounded(
+            _workers_cache_by_db,
+            db_key,
+            (time.monotonic(), out),
+            maxsize=bounds_maxsize("tqdaemon.web.routes_read", "_workers_cache_by_db"),
+        )
         return out
 
     def _serve_run_history(self, run_id: int) -> None:

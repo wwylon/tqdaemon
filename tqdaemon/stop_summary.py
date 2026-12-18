@@ -18,6 +18,7 @@ _STOP_REASON_LABELS: dict[str, str] = {
     "stalled": "no output for progress_timeout_sec",
     "deps_invalidated": "dependency invalidated while running",
     "scavenger_preempt": "scavenger preempted for other work",
+    "priority_preempt": "paused for a higher-priority task",
     "evicted": "evicted (limit decrease)",
     "over_limit": "running-task limit lowered (restarts when there is room)",
     "daemon_shutdown": "daemon shutdown",

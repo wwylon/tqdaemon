@@ -611,3 +611,67 @@ export async function newTaskSubmit() {
     if (err) { err.textContent = i18n.t('yaml.saveFailed', { error: String(e) }); err.style.display = 'block'; }
   }
 }
+
+/** C-050: clone drawer task via POST /api/cli/clone with optional RAM/VRAM/priority. */
+export function openCloneTaskModal(project, taskId) {
+  const src = String(taskId || '');
+  const suggested = src ? `${src}-copy` : 'cloned-task';
+  const body = document.createElement('div');
+  body.innerHTML =
+    `<p class="muted">${escHtml(String(project))}/${escHtml(src)}</p>`
+    + `<label class="cfg-label" for="clone-new-id">${escHtml(i18n.t('drawer.cloneNewId'))}</label>`
+    + `<input id="clone-new-id" type="text" class="cfg-input" value="${escHtml(suggested)}" autocomplete="off">`
+    + `<label class="cfg-label" for="clone-ram">${escHtml(i18n.t('drawer.cloneRam'))}</label>`
+    + `<input id="clone-ram" type="number" class="cfg-input" min="0" step="0.5" placeholder="—">`
+    + `<label class="cfg-label" for="clone-vram">${escHtml(i18n.t('drawer.cloneVram'))}</label>`
+    + `<input id="clone-vram" type="number" class="cfg-input" min="0" step="0.5" placeholder="—">`
+    + `<label class="cfg-label" for="clone-prio">${escHtml(i18n.t('drawer.clonePriority'))}</label>`
+    + `<input id="clone-prio" type="number" class="cfg-input" min="0" max="100" step="1" placeholder="—">`;
+  openModal({
+    title: i18n.t('drawer.cloneModalTitle'),
+    body,
+    actions: [
+      { label: i18n.t('btn.cancel') },
+      {
+        label: i18n.t('drawer.cloneSubmit'),
+        primary: true,
+        onClick: async () => {
+          const newId = (/** @type {HTMLInputElement | null} */ (document.getElementById('clone-new-id'))?.value || '').trim();
+          if (!newId || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(newId)) {
+            showToast(i18n.t('drawer.cloneNewId'), 'info');
+            return;
+          }
+          /** @type {Record<string, any>} */
+          const overrides = {};
+          const ram = parseFloat(/** @type {HTMLInputElement} */ (document.getElementById('clone-ram')).value);
+          const vram = parseFloat(/** @type {HTMLInputElement} */ (document.getElementById('clone-vram')).value);
+          const prio = parseInt(/** @type {HTMLInputElement} */ (document.getElementById('clone-prio')).value, 10);
+          const resources = {};
+          if (Number.isFinite(ram) && ram > 0) resources.ram_gib = ram;
+          if (Number.isFinite(vram) && vram > 0) resources.gpu_vram_gib = vram;
+          if (Object.keys(resources).length) overrides.resources = resources;
+          if (Number.isFinite(prio) && prio >= 0) overrides.priority = prio;
+          const r = await fetch('/api/cli/clone', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-TQ-Via': 'web' },
+            body: JSON.stringify({ project, task_id: taskId, new_task_id: newId, overrides }),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.ok) {
+            showToast(j.error || i18n.t('modal.httpError', { status: r.status }), 'err');
+            return;
+          }
+          showToast(i18n.t('toast.cloned', { id: newId }), 'ok');
+          try {
+            const { refresh } = await import('../core/refresh.js');
+            await refresh();
+          } catch (_) { /* toast is enough */ }
+        },
+      },
+    ],
+  });
+  setTimeout(() => {
+    const el = /** @type {HTMLInputElement | null} */ (document.getElementById('clone-new-id'));
+    if (el) { el.focus(); el.select(); }
+  }, 0);
+}

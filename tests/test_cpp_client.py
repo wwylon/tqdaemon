@@ -1,5 +1,6 @@
 """C++ client header: compiles, prints regex-friendly progress, rejects temporaries in progress_range."""
 
+import os
 import re
 import shutil
 import subprocess
@@ -124,3 +125,19 @@ def test_report_metrics_appends_json_lines_and_is_silent_outside_tq(tmp_path):
     out = tmp_path / "m.jsonl"
     subprocess.run([str(exe)], env={**env, "TQ_METRICS_PATH": str(out)}, timeout=30, check=True)
     assert [json.loads(ln) for ln in out.read_text().splitlines()] == [{"pct": 40, "loss": 0.5}, {"checkpoint": 1}]
+
+
+def test_on_suspend_runs_before_exit_75_and_reads_the_mode(tmp_path):
+    ctl = tmp_path / "ctl.json"
+    ctl.write_text('{"action": "suspend", "mode": "at_checkpoint", "deadline": 1}', encoding="utf-8")
+    src = (
+        '#include "tq_client.hpp"\n'
+        'int main(){ tq::on_suspend([]{ std::cout << "saved " << tq::suspend_mode() << std::endl; });'
+        " tq::maybe_suspend(); return 0; }\n"
+    )
+    res, exe = _compile(tmp_path, src)
+    assert res.returncode == 0, res.stderr
+    env = {**os.environ, "TQ_CONTROL_FILE": str(ctl)}
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, env=env)
+    assert run.returncode == 75
+    assert run.stdout.splitlines()[0] == "saved at_checkpoint"

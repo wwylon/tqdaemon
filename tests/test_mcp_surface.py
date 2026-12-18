@@ -1,4 +1,4 @@
-"""The public MCP surface: 17 tools routed to the original handlers; original names still work, flagged deprecated."""
+"""The public MCP surface: tools routed to the original handlers; original names still work, flagged deprecated."""
 
 from __future__ import annotations
 
@@ -12,11 +12,11 @@ from tqdaemon import mcp_server
 from tqdaemon.mcp_surface import LEGACY_HINTS, PUBLIC_NAMES, route
 
 
-def test_tools_list_shows_the_17_public_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tools_list_shows_the_public_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TQ_MCP_LEGACY_TOOLS", raising=False)
     tools = mcp_server.listed_tools()
     assert [t["name"] for t in tools] == list(PUBLIC_NAMES)
-    assert len(tools) == 17
+    assert len(tools) == len(PUBLIC_NAMES)
     for t in tools:
         assert t["title"] and t["annotations"]["openWorldHint"] is False, t["name"]
         assert len(t["description"]) > 60, t["name"]
@@ -27,7 +27,7 @@ def test_tools_list_shows_the_17_public_tools(monkeypatch: pytest.MonkeyPatch) -
 def test_legacy_names_are_listed_only_on_request(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TQ_MCP_LEGACY_TOOLS", "1")
     names = [t["name"] for t in mcp_server.listed_tools()]
-    assert len(names) == len(set(names)) == 17 + len(LEGACY_HINTS)
+    assert len(names) == len(set(names)) == len(PUBLIC_NAMES) + len(LEGACY_HINTS)
     assert "diagnose" in names and "inspect_task" in names
 
 

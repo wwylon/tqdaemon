@@ -9,6 +9,7 @@ from typing import Any
 from tqdaemon import config as tqconfig
 from tqdaemon._db_tasks import get_task
 from tqdaemon.errors import describe
+from tqdaemon.failure_signature import classify_failure_signature
 from tqdaemon.log_issues import extract_error_excerpt
 
 
@@ -72,12 +73,15 @@ def build_diagnose(
         metrics = build_run_metrics(conn, project, task_id, home=home, samples=60)
     except Exception:  # noqa: BLE001 - metrics are optional in the diagnose bundle
         metrics = None
+    exit_code = int(last["exit_code"]) if last and last["exit_code"] is not None else None
+    failure = classify_failure_signature(error_code=err, exit_code=exit_code, excerpt=excerpt)
     return {
         "project": project,
         "task_id": task_id,
         "task": dict(task) if task else None,
         "error_description": describe(err),
         "error_excerpt": excerpt,
+        "failure_signature": failure,
         "runs": [dict(r) for r in runs],
         "last_run": dict(last) if last else None,
         "worker": worker,

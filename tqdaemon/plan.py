@@ -1,9 +1,9 @@
 """Read-only admission dry-run: which queued tasks the scheduler would start next.
 
-Approximation of one scheduler tick: queue order is the real one (priority, fairshare),
-dependency and project-pause gates are applied, then each candidate is charged its
-*declared* resources against the live budget. Learned estimates, services and
-the P6 hold are not simulated, so a task shown as ``start`` may still be held back.
+Uses the shared ``evaluate_task`` decision engine (C-039) with a simulated occupancy
+walk, then charges each accept against the host soft ``ResourceBudget`` (declared
+resources only). Learned estimates, live service probes and the P6 hold are not
+simulated, so a task shown as ``start`` may still be held back.
 
 Responses include ``approximate: true`` so callers (``tq why``, UI) do not treat a
 ``start`` verdict as a hard promise.
@@ -14,12 +14,13 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from tqdaemon.filters import pool_limits, pool_size
-from tqdaemon.rows import row_resources
+from tqdaemon.db import with_gpu_usage
+from tqdaemon.filters import build_filter_context, evaluate_task, node_from_system
+from tqdaemon.rows import row_get, row_resources
 from tqdaemon.sched_score import format_breakdown, order_queued
 
 
-def _locks(row: sqlite3.Row) -> set[str]:
+def _locks(row: Any) -> set[str]:
     return {str(x) for x in (row_resources(row).get("locks") or [])}
 
 
@@ -44,6 +45,36 @@ def _gpu_budgets(conn: sqlite3.Connection, limits: dict[str, dict[str, float]]) 
     return out
 
 
+def _note_plan_admit(occ: dict[str, Any], row: Any, *, cpu: float, ram: float, gpu: float) -> None:
+    """Mutate the occupancy snapshot as if ``row`` had just started (dry-run walk)."""
+    proj = str(row["project"])
+    occ["n_running"] = int(occ.get("n_running") or 0) + 1
+    by = occ.setdefault("n_running_by_proj", {})
+    by[proj] = int(by.get(proj, 0)) + 1
+    occ.setdefault("cpu_by_proj", {})[proj] = float(occ["cpu_by_proj"].get(proj, 0.0)) + cpu
+    occ.setdefault("ram_by_proj", {})[proj] = float(occ["ram_by_proj"].get(proj, 0.0)) + ram
+    occ.setdefault("gpu_by_proj", {})[proj] = float(occ["gpu_by_proj"].get(proj, 0.0)) + gpu
+    occ["total_cpu_declared"] = float(occ.get("total_cpu_declared") or 0.0) + cpu
+    occ["total_ram_declared"] = float(occ.get("total_ram_declared") or 0.0) + ram
+    locks = occ.setdefault("running_locks", set())
+    locks |= _locks(row)
+    pools = occ.setdefault("running_pools", {})
+    for name, n in (row_resources(row).get("pools") or {}).items():
+        pools[name] = int(pools.get(name, 0)) + int(n)
+    op = str(row_get(row, "started_by", "") or "").strip()
+    if op:
+        ops = occ.setdefault("n_running_by_operator", {})
+        ops[op] = int(ops.get(op, 0)) + 1
+    if row_get(row, "exclusive", False):
+        occ["has_exclusive"] = True
+        if not occ.get("exclusive_task"):
+            occ["exclusive_task"] = f"{proj}/{row['task_id']}"
+    if row_get(row, "exclusive_project", False) and proj:
+        xp = occ.setdefault("exclusive_projects", {})
+        if proj not in xp:
+            xp[proj] = f"{proj}/{row['task_id']}"
+
+
 def build_plan(
     conn: sqlite3.Connection,
     cfg: dict[str, Any] | None = None,
@@ -57,7 +88,6 @@ def build_plan(
         get_config,
         get_queued_tasks,
         get_running_tasks,
-        unmet_dependency_label,
     )
     from tqdaemon.resources import ResourceBudget, detect_system
     from tqdaemon.scheduler import (
@@ -67,7 +97,8 @@ def build_plan(
     )
 
     cfg = get_config(conn) if cfg is None else cfg
-    budget = ResourceBudget(system if system is not None else detect_system(), cfg)
+    system_info = system if system is not None else detect_system()
+    budget = ResourceBudget(system_info, cfg)
     status_map = build_task_status_map(conn)
     paused = set(blocked_projects(conn))
     running = get_running_tasks(conn)
@@ -82,15 +113,27 @@ def build_plan(
         occ,
         cfg,
     )
-    limits = get_all_project_limits(conn)
-    caps = pool_limits(cfg.get("pools") or "")
-    used_pools: dict[str, int] = {}
-    for r in running:
-        for name, n in (row_resources(r).get("pools") or {}).items():
-            used_pools[name] = used_pools.get(name, 0) + int(n)
-    held_locks: set[str] = set().union(*(_locks(r) for r in running)) if running else set()
-    gpu_budget = _gpu_budgets(conn, limits)
-    started_by_proj: dict[str, int] = {}
+    raw_limits = get_all_project_limits(conn)
+    limits = {p: with_gpu_usage(conn, p, dict(lim)) for p, lim in raw_limits.items()}
+    gpu_budget = _gpu_budgets(conn, raw_limits)
+    local = node_from_system(system_info)
+    op_gpu = op_failed = op_wall = None
+    if float(cfg.get("operator_max_gpu_hours_day") or 0) > 0:
+        from tqdaemon.operator_quotas import operator_gpu_hours_today
+
+        op_gpu = operator_gpu_hours_today(conn)
+    if int(cfg.get("operator_max_failed_day") or 0) > 0:
+        from tqdaemon.operator_quotas import operator_failed_runs_today
+
+        op_failed = operator_failed_runs_today(conn)
+    if float(cfg.get("operator_max_wall_hours_day") or 0) > 0:
+        from tqdaemon.operator_quotas import operator_wall_hours_today
+
+        op_wall = operator_wall_hours_today(conn)
+
+    def _dep_status(proj: str, tid: str) -> str | None:
+        return status_map.get((proj, tid))
+
     entries: list[dict[str, Any]] = []
     for row in queued[: max(1, int(limit))]:
         proj, tid = row["project"], row["task_id"]
@@ -98,48 +141,35 @@ def build_plan(
         if (proj, tid) in scores:
             entry["score"] = scores[(proj, tid)]
             entry["score_text"] = format_breakdown(row["priority"], scores[(proj, tid)])
-        dep = unmet_dependency_label(conn, proj, tid, status_map=status_map, row=row)
-        cap = int(float((limits.get(proj) or {}).get("max_tasks", 0) or 0))
-        running_n = sum(1 for r in running if r["project"] == proj) + started_by_proj.get(proj, 0)
-        if proj in paused:
-            entry.update(verdict="blocked", reason="project paused or frozen")
-        elif dep:
-            entry.update(verdict="blocked", reason=f"waiting on {dep}")
-        elif cap > 0 and running_n >= cap:
-            entry.update(verdict="blocked", reason=f"project limit: {running_n}/{cap} running")
-        elif _locks(row) & held_locks:
-            entry.update(verdict="blocked", reason=f"lock(s) held: {', '.join(sorted(_locks(row) & held_locks))}")
-        elif full := [
-            n
-            for n, w in (row_resources(row).get("pools") or {}).items()
-            if used_pools.get(n, 0) + w > (pool_size(n, caps) or 0)
-        ]:
-            entry.update(verdict="blocked", reason=f"pool(s) full: {', '.join(full)}")
-        elif row["requires_approval"] and not row["approved"]:
-            entry.update(verdict="blocked", reason="waiting for approval")
+        cpu, ram, gpu = declared_resources(row)
+        ctx = build_filter_context(
+            occ,
+            cfg,
+            frozen=proj in paused,
+            paused=proj in paused,
+            project_limits=limits.get(proj) or {},
+            dep_status=_dep_status,
+            online_workers=1,
+            skip_node_capacity=True,  # host soft fit stays on ResourceBudget (declared only)
+            running_locks=set(occ.get("running_locks") or set()),
+            operator_gpu_hours_today=op_gpu,
+            operator_failed_today=op_failed,
+            operator_wall_hours_today=op_wall,
+        )
+        fr = evaluate_task(row, local, ctx, cpu=cpu, ram=ram, gpu=gpu)
+        if not fr.ok:
+            entry.update(verdict="blocked", reason=fr.reason or "blocked")
+            entries.append(entry)
+            continue
+        entry["need"] = {"cpu_cores": round(cpu, 2), "ram_gib": round(ram, 2), "gpu_vram_gib": round(gpu, 2)}
+        entry["free"] = budget.headroom()  # after the starts ranked ahead of it
+        ok, why = budget.fits(cpu, gpu, ram)
+        if ok:
+            budget.reserve(cpu, gpu, ram)
+            _note_plan_admit(occ, row, cpu=cpu, ram=ram, gpu=gpu)
+            entry.update(verdict="start", reason="")
         else:
-            cpu, ram, gpu = declared_resources(row)
-            b = gpu_budget.get(proj)
-            if gpu > 0 and b and b["remaining_hours"] <= 0:
-                entry.update(
-                    verdict="blocked",
-                    reason=f"project max_gpu_hours_day={b['limit_hours']:g} reached "
-                    f"({b['used_hours']:.2f} h used today, UTC)",
-                )
-                entries.append(entry)
-                continue
-            entry["need"] = {"cpu_cores": round(cpu, 2), "ram_gib": round(ram, 2), "gpu_vram_gib": round(gpu, 2)}
-            entry["free"] = budget.headroom()  # after the starts ranked ahead of it
-            ok, why = budget.fits(cpu, gpu, ram)
-            if ok:
-                budget.reserve(cpu, gpu, ram)
-                held_locks |= _locks(row)
-                for name, n in (row_resources(row).get("pools") or {}).items():
-                    used_pools[name] = used_pools.get(name, 0) + int(n)
-                started_by_proj[proj] = started_by_proj.get(proj, 0) + 1
-                entry.update(verdict="start", reason="")
-            else:
-                entry.update(verdict="blocked", reason=why)
+            entry.update(verdict="blocked", reason=why)
         entries.append(entry)
     for n, e in enumerate((e for e in entries if e["verdict"] == "start"), 1):
         e["start_order"] = n

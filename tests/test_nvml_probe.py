@@ -60,7 +60,7 @@ def test_device_sample_uses_nvml_without_spawning(nvml, monkeypatch):
     _no_smi(monkeypatch)
     sample = resources.probe_gpu_device_sample()
     assert sample.memory_used_gib == 3.0  # 1 GiB + 2 GiB
-    assert sample.util_pct == 40.0  # first device
+    assert sample.util_pct == 41.0  # F-424: max across devices (40 + 41)
 
 
 def test_compute_apps_sums_vram_per_pid_across_devices(nvml, monkeypatch):

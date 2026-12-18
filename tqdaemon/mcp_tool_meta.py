@@ -37,6 +37,7 @@ _HINTS: dict[str, tuple[str, bool, bool, bool]] = {
     "submit_task": ("Submit a task", False, False, False),
     "submit_matrix": ("Submit a task matrix", False, False, False),
     "list_projects": ("List projects", True, False, True),
+    "clone_task": ("Clone a task", False, False, False),
     "wait_for_task": ("Wait for tasks to finish", True, False, True),
     "agent_usage_summary": ("Usage analytics", True, False, True),
     "task_result": ("Task result", True, False, True),
@@ -96,6 +97,8 @@ _GUIDANCE: dict[str, str] = {
     "submit_matrix": "Use this for many variants of one task; use submit_task for a single task. "
     "Writes one YAML that expands into a task per variant.",
     "list_projects": "Use this to find valid project names for other tools. Returns {projects: [{name, queue_dir, root, set}], count}.",
+    "clone_task": "Use this to copy an existing task to a new id with overrides; use submit_task for a brand-new YAML. "
+    "Writes the clone and syncs. Returns {ok, project, task_id, path}.",
     "wait_for_task": "Use this to block until chosen tasks finish; use drain_notifications to follow all task ends.",
     "agent_usage_summary": "Use this to see how tools and agents use the queue; use report for run outcomes.",
     "task_result": "Use this for the outcome of one task; use diagnose when you need to find out why it failed. "

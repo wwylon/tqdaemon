@@ -1,5 +1,5 @@
 // @ts-check
-// Task drawer (info / YAML / history / audit tabs, retry/force/stop/log actions). State lives in S.drawerTask, S.drawerTab,
+// Task drawer (info / YAML / history / checkpoints / audit tabs, retry/force/stop/log actions). State lives in S.drawerTask, S.drawerTab,
 // S.drawerYamlMtime. Uses globals at call time: i18n, badge, res, _fetchJson, _isRestartStatus,
 // _progressPct, _lastRunProgressHtml, tqSetPriority, tqSetEnabled, retryTaskNew, forceTask, startNowTask, stopTask, killTask, tqQueueActive,
 // toggleCardLog, toggleQueueLog, toggleDashLog, toggleHistoryCardLog, toggleHistoryLog, tqOpenLogPanel.
@@ -8,7 +8,7 @@ import { S } from '../core/state.js';
 import { latest, fetchJson as _fetchJson } from '../core/api.js';
 import { _isRestartStatus, _requeueLabel } from '../core/nav.js';
 import { escHtml, dur, fmt, taskKey, etaText } from '../util/format.js';
-import { showToast, openModal } from './modals.js';
+import { showToast, openModal, openCloneTaskModal } from './modals.js';
 import { _depMeta, _depTagsHtml, _progressPct, _lastRunProgressHtml } from '../views/queue.js';
 import { act as tqAct } from '../core/actions.js';
 import { tqOpenLogPanel } from './logdock.js';
@@ -342,6 +342,11 @@ export function tqPaintDrawerBody() {
     tqDrawerLoadYaml();
     return;
   }
+  if (S.drawerTab === 'checkpoints') {
+    body.innerHTML = `<div class="tq-muted">${escHtml(i18n.t('drawer.checkpointsLoading'))}</div>`;
+    tqDrawerLoadCheckpoints();
+    return;
+  }
   if (S.drawerTab === 'audit') {
     body.innerHTML = `<div class="tq-muted">${escHtml(i18n.t('drawer.auditLoading'))}</div>`;
     tqDrawerLoadAudit();
@@ -349,6 +354,76 @@ export function tqPaintDrawerBody() {
   }
   body.innerHTML = `<div data-style="color:var(--muted);font-size:12px">${escHtml(i18n.t('drawer.historyLoading'))}</div>`;
   tqDrawerLoadHistory();
+}
+
+/** C-045: list checkpoint-like files under the project root; restore copies over a path. */
+export async function tqDrawerLoadCheckpoints() {
+  const t = S.drawerTask;
+  const body = document.getElementById('tq-drawer-body');
+  if (!t || !body || S.drawerTab !== 'checkpoints') return;
+  const live = latest('drawer-ckpt');
+  try {
+    const q = `project=${encodeURIComponent(t.project)}&limit=50`;
+    const data = await _fetchJson('/api/checkpoints?' + q, 8000, true);
+    if (!live() || S.drawerTask !== t || S.drawerTab !== 'checkpoints') return;
+    const items = (data && data.checkpoints) || [];
+    if (!items.length) {
+      body.innerHTML = `<div class="tq-muted">${escHtml(i18n.t('drawer.checkpointsEmpty'))}</div>`;
+      return;
+    }
+    body.innerHTML = items.map(c => {
+      const path = String(c.path || '');
+      const size = c.size != null ? `${Math.round(Number(c.size) / 1024)} KiB` : '';
+      const keys = Array.isArray(c.keys) && c.keys.length ? ` · ${c.keys.slice(0, 6).join(', ')}` : '';
+      return `<div class="tq-audit-row">
+        <div class="tq-audit-detail"><code>${escHtml(path)}</code>${escHtml(keys)}</div>
+        <span class="tq-audit-ts">${escHtml(fmt(c.mtime))} · ${escHtml(size)}</span>
+        <button type="button" class="cfg-btn" data-click="${tqAct([['tqDrawerRestoreCheckpoint', path]])}">${escHtml(i18n.t('drawer.checkpointRestore'))}</button>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    if (!live()) return;
+    body.innerHTML = `<div class="tq-audit-err">${escHtml(String(e.message || e))}</div>`;
+  }
+}
+
+export function tqDrawerRestoreCheckpoint(sourcePath) {
+  const t = S.drawerTask;
+  if (!t || !sourcePath) return;
+  const body = document.createElement('div');
+  body.innerHTML =
+    `<p class="muted"><code>${escHtml(String(sourcePath))}</code></p>`
+    + `<label class="cfg-label" for="ckpt-dest">${escHtml(i18n.t('drawer.checkpointDest'))}</label>`
+    + `<input id="ckpt-dest" type="text" class="cfg-input" value="${escHtml(String(sourcePath))}" autocomplete="off">`;
+  openModal({
+    title: i18n.t('drawer.checkpointRestoreTitle'),
+    body,
+    actions: [
+      { label: i18n.t('btn.cancel') },
+      {
+        label: i18n.t('drawer.checkpointRestore'),
+        primary: true,
+        onClick: async () => {
+          const dest = (/** @type {HTMLInputElement | null} */ (document.getElementById('ckpt-dest'))?.value || '').trim();
+          if (!dest) {
+            showToast(i18n.t('drawer.checkpointDest'), 'info');
+            return;
+          }
+          const r = await fetch('/api/checkpoints/restore', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-TQ-Via': 'web' },
+            body: JSON.stringify({ project: t.project, source: sourcePath, dest }),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.ok) {
+            showToast(j.error || i18n.t('modal.httpError', { status: r.status }), 'err');
+            return;
+          }
+          showToast(i18n.t('drawer.checkpointRestored', { path: j.path || dest }), 'ok');
+        },
+      },
+    ],
+  });
 }
 
 /** Audit tab: operator actions recorded for this task (retry, stop, priority, hold, ...), newest first. */
@@ -630,6 +705,7 @@ export function tqDrawerAction(kind) {
   }
   const btn = document.getElementById('tq-drawer-' + kind);
   if (kind === 'retry') retryTaskNew(t.project, t.task_id, btn);
+  else if (kind === 'clone') openCloneTaskModal(t.project, t.task_id);
   else if (kind === 'force') forceTask(btn, t.project, t.task_id);
   else if (kind === 'approve') approveTask(btn, t.project, t.task_id);
   else if (kind === 'startnow') startNowTask(btn, t.project, t.task_id);

@@ -2,11 +2,34 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
 
 from tests.helpers.master_worker import make_handler_env
+
+
+@pytest.fixture(scope="session")
+def migrated_db_template(tmp_path_factory) -> Path:
+    """C-041: one migrated empty DB per session; tests copy it instead of re-migrating."""
+    from tqdaemon.db import open_db
+
+    path = tmp_path_factory.mktemp("db_template") / "template.db"
+    open_db(path).close()
+    return path
+
+
+@pytest.fixture
+def fresh_migrated_db(migrated_db_template: Path, tmp_path: Path):
+    """Per-test copy of the session template DB (migrate=False)."""
+    from tqdaemon.db import open_db
+
+    dest = tmp_path / "queue.db"
+    shutil.copy2(migrated_db_template, dest)
+    conn = open_db(dest, migrate=False)
+    yield conn
+    conn.close()
 
 
 @pytest.fixture

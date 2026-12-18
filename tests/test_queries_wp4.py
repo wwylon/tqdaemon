@@ -31,11 +31,20 @@ def test_list_attention_and_operator_tasks(tmp_path: Path) -> None:
     _seed(db, "p", "leak", status="queued", started_by="bob")
     db.execute("UPDATE tasks SET last_error_code = 'E_TEST' WHERE project='p' AND task_id='bad'")
     db.execute("UPDATE tasks SET last_error_code = 'E_LEAK' WHERE project='p' AND task_id='leak'")
+    log = tmp_path / "bad.log"
+    log.write_text('Traceback (most recent call last):\n  File "x.py", line 1\nValueError: boom\n', encoding="utf-8")
+    cur = db.execute(
+        "INSERT INTO runs (project, task_id, started_at, finished_at, status, exit_code, log_path) "
+        "VALUES ('p','bad','2026-01-01T00:00:00+00:00','2026-01-01T00:01:00+00:00','failed',1,?)",
+        (str(log),),
+    )
+    db.execute("UPDATE tasks SET last_run_id = ? WHERE project='p' AND task_id='bad'", (cur.lastrowid,))
     db.commit()
 
     attn = list_attention(db, operator="alice")
     assert [a["task_id"] for a in attn] == ["bad"]
     assert attn[0]["error_description"]
+    assert attn[0].get("error_excerpt") == "ValueError: boom"
     # Bob's errored queued task must not leak into alice's filter (SQL precedence).
     assert all(a["started_by"] == "alice" for a in attn)
 

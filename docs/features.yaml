@@ -90,6 +90,17 @@ features:
     example: |
       depends_on: [preprocess]
 
+  - id: priority-preemption
+    group: Ordering
+    headline: true
+    title: Urgent jobs can pause long ones
+    since: "0.17.0"
+    pitch: "A long job that opts in with preemptible: true is asked to save and exit when a job 10+ priority points higher waits for its room, then resumes from its checkpoint. Off until preempt_enabled=1; until then the daemon only logs what it would pause."
+    doc: docs/scheduler.md
+    example: |
+      preemptible: true
+      resume_args: [train.py, --resume]
+
   - id: stop-choice
     group: Ordering
     since: "0.12.0"
@@ -369,7 +380,7 @@ features:
 
   - id: mcp-tool-listing
     group: Agents and MCP
-    title: 17 MCP tools that explain themselves
+    title: 18 MCP tools that explain themselves
     since: "0.15.0"
     pitch: "17 task-shaped MCP tools, each with a title, safety hints and a when-to-use line, so agents and directories like Glama pick the right one."
     doc: docs/mcp.md
@@ -380,3 +391,34 @@ features:
     since: "0.16.0"
     pitch: "Starts in seconds, keeps scheduling without stalls when the host is loaded, and Ctrl+K searches every task."
     doc: docs/scheduler.md
+
+  - id: operator-quotas
+    group: Operations
+    title: Per-operator quotas
+    since: "0.18.0"
+    headline: true
+    pitch: "Cap how many jobs one agent or person can run at once, and how much GPU or wall time they use in a day."
+    doc: docs/scheduler.md
+
+  - id: task-clone
+    group: Operations
+    title: Clone a task and tweak it
+    since: "0.18.0"
+    headline: true
+    pitch: "Copy a task from the drawer or CLI, override RAM, VRAM or priority, and queue the copy."
+    doc: docs/operators/cli.md
+
+  - id: checkpoint-browser
+    group: Restart and recovery
+    title: Browse and restore checkpoints
+    since: "0.18.0"
+    headline: true
+    pitch: "List checkpoint files for a project in the task drawer and restore one over another path."
+    doc: docs/operators/web-ui.md
+
+  - id: init-templates
+    group: Operations
+    title: Project templates
+    since: "0.18.0"
+    pitch: "tq init --template scaffolds pytest, cmake, ml-train, llm-batch, ffmpeg or whisper queues."
+    doc: docs/operators/cli.md

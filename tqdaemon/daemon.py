@@ -39,6 +39,8 @@ from tqdaemon.db import (
     DAEMON_EVENT_DIRTY_RESTART,
     DAEMON_EVENT_ORPHAN_REQUEUE,
     DAEMON_EVENT_START,
+    apply_cap_auto_retry,
+    apply_transient_auto_retry,
     get_config,
     insert_daemon_event,
     new_master_instance_id,
@@ -46,10 +48,12 @@ from tqdaemon.db import (
     prune_daemon_events,
     record_resource_sample,
     release_master_lease,
+    request_stop,
     set_config,
     set_master_instance_id,
 )
 from tqdaemon.exit_log import run_logged
+from tqdaemon.failure_signature import classify_failure_signature
 from tqdaemon.gpu_lock import holders_from_active_runs, sync_from_holders
 from tqdaemon.lease import (  # noqa: F401  (re-exported for callers/tests)
     MasterLease,
@@ -58,6 +62,9 @@ from tqdaemon.lease import (  # noqa: F401  (re-exported for callers/tests)
     _cas_master_lease,
     _start_lease_renew_thread,
 )
+from tqdaemon.log_issues import extract_error_excerpt
+from tqdaemon.logio import tail_log_lines
+from tqdaemon.messages import emit as emit_message
 from tqdaemon.models import (
     EXIT_SUSPENDED,
     STATUS_COMPLETED,
@@ -71,6 +78,8 @@ from tqdaemon.models import (
 from tqdaemon.platform_proc import raise_daemon_priority
 from tqdaemon.power import HostSleepState as _HostSleepState
 from tqdaemon.power import power_listener_main as _power_listener_main
+from tqdaemon.preempt import candidates as preempt_candidates
+from tqdaemon.preempt import log_dry_run as preempt_dry_run
 from tqdaemon.resources import detect_system, gpu_refresh_interval
 from tqdaemon.rows import has_col, row_resources, row_value
 from tqdaemon.runner import ActiveRun, build_process_children_map
@@ -122,6 +131,9 @@ def _control_requester(home: Path, project: str, task_id: str) -> str | None:
 DAEMON_LOG_MAX_BYTES = 50 * 1024 * 1024
 
 
+_ROTATE_LOG_LOCK = threading.Lock()
+
+
 def rotate_own_log(home: Path, max_bytes: int = DAEMON_LOG_MAX_BYTES) -> bool:
     """Keep daemon.log bounded while the daemon runs: copy it to daemon.log.1, then truncate it.
 
@@ -139,21 +151,24 @@ def rotate_own_log(home: Path, max_bytes: int = DAEMON_LOG_MAX_BYTES) -> bool:
         out = os.fstat(sys.stdout.fileno())
         if (out.st_dev, out.st_ino) != (st.st_dev, st.st_ino):
             return False
-        sys.stdout.flush()
-        sys.stderr.flush()
-        shutil.copyfile(path, path.with_name("daemon.log.1"))
-        # The inherited handle is not in append mode on Windows: seek back too, or the next
-        # write lands at the old offset and leaves a zero-filled gap.
-        os.ftruncate(sys.stdout.fileno(), 0)
-        os.lseek(sys.stdout.fileno(), 0, os.SEEK_SET)
-        try:
-            err = os.fstat(sys.stderr.fileno())
-            if (err.st_dev, err.st_ino) == (st.st_dev, st.st_ino):
-                os.ftruncate(sys.stderr.fileno(), 0)
-                os.lseek(sys.stderr.fileno(), 0, os.SEEK_SET)
-        except (OSError, ValueError):
-            pass
-        print(f"[queue] {_ts()} daemon.log rotated ({st.st_size / 1024**2:.0f} MiB -> daemon.log.1)", flush=True)
+        # F-429: hold the lock across flush+copy+truncate so a concurrent print cannot
+        # land between copy and truncate (those bytes would be lost).
+        with _ROTATE_LOG_LOCK:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            shutil.copyfile(path, path.with_name("daemon.log.1"))
+            # The inherited handle is not in append mode on Windows: seek back too, or the next
+            # write lands at the old offset and leaves a zero-filled gap.
+            os.ftruncate(sys.stdout.fileno(), 0)
+            os.lseek(sys.stdout.fileno(), 0, os.SEEK_SET)
+            try:
+                err = os.fstat(sys.stderr.fileno())
+                if (err.st_dev, err.st_ino) == (st.st_dev, st.st_ino):
+                    os.ftruncate(sys.stderr.fileno(), 0)
+                    os.lseek(sys.stderr.fileno(), 0, os.SEEK_SET)
+            except (OSError, ValueError):
+                pass
+            print(f"[queue] {_ts()} daemon.log rotated ({st.st_size / 1024**2:.0f} MiB -> daemon.log.1)", flush=True)
         return True
     except (OSError, ValueError, AttributeError):
         return False
@@ -197,7 +212,23 @@ def _evict_one_suspend(
     from tqdaemon.db import request_stop
     from tqdaemon.victim import pick_victim as _pick
 
-    evict_key, scored = _pick(conn, [(k, active_runs[k]) for k in keys if k in active_runs], resource="ram")
+    # F-422: skip keys already draining (stop_reason / stop_requested) — same idea as scavenger.
+    candidates: list[tuple] = []
+    for k in keys:
+        run = active_runs.get(k)
+        if run is None:
+            continue
+        if getattr(run, "stop_reason", None):
+            continue
+        candidates.append((k, run))
+    if candidates:
+        flagged = {
+            (r["project"], r["task_id"])
+            for r in _rows_for_keys(conn, "project, task_id, stop_requested", [c[0] for c in candidates])
+            if int(r["stop_requested"] or 0)
+        }
+        candidates = [c for c in candidates if c[0] not in flagged]
+    evict_key, scored = _pick(conn, candidates, resource="ram")
     if evict_key is None:
         return
     runner_up = f"; runner-up {task_key(*scored[1][0])} score={scored[1][1]:.2f}" if len(scored) > 1 else ""
@@ -210,6 +241,50 @@ def _evict_one_suspend(
     if run:
         run.stop_reason = reason
         run.request_cooperative_suspend(home)
+
+
+def _preempt_for_priority(conn: sqlite3.Connection, home: Path, active_runs: dict, st: Any, cfg: dict) -> bool:
+    """Pause one ``preemptible`` run for a waiting task 10+ priority points higher (plan/priority_preemption.md).
+
+    ``preempt_enabled=0``: only log each pair once (dry run). Otherwise one pause per ``preempt_cooldown_sec``,
+    none while an earlier victim is still stopping. True when a run was asked to suspend.
+    """
+    mono = time.monotonic()
+    enabled = int(cfg.get("preempt_enabled", 0) or 0) == 1
+    cooldown = float(cfg.get("preempt_cooldown_sec", 60)) if enabled else 60.0
+    if mono - st.preempt_at < cooldown:
+        return False
+    st.preempt_at = mono
+    if not enabled:
+        for line in preempt_dry_run(conn, st.preempt_seen):
+            print(f"[queue] {_ts()} {line}", flush=True)
+        return False
+    if any(getattr(r, "stop_reason", None) == "priority_preempt" for r in active_runs.values()):
+        return False
+    pair = next((p for p in preempt_candidates(conn) if tuple(p.victim.split("/", 1)) in active_runs), None)
+    if pair is None:
+        return False
+    key = tuple(pair.victim.split("/", 1))
+    print(f"[queue] {_ts()} preempt: suspending {pair.describe()}", flush=True)
+    request_stop(conn, *key)
+    run = active_runs[key]
+    run.stop_reason = "priority_preempt"
+    wait = float(cfg.get("preempt_checkpoint_wait_sec", 900)) if pair.mode == "at_checkpoint" else None
+    run.request_cooperative_suspend(home, checkpoint_wait_sec=wait)
+    ckpt = (
+        f"Its last checkpoint was {pair.checkpoint_age_sec / 60:.0f} min ago."
+        if pair.checkpoint_age_sec is not None
+        else "It never reported a checkpoint, so work since its start may be redone."
+    )
+    emit_message(
+        home, "task.preempted", key[0], task_id=key[1], run_id=pair.victim_run_id,
+        title=f"{key[1]} paused for {pair.contender} (priority {pair.contender_priority})",
+        summary=f"asked to save and exit after {pair.elapsed_sec / 60:.0f} min; it resumes with resume_args "
+        "once there is room again",
+        body=f"{ckpt} Pausing is opt-in (`preemptible: true`); see docs/scheduler.md.",
+        dedupe_key=f"task.preempted:{pair.victim_run_id}", conn=conn,
+    )  # fmt: skip
+    return True
 
 
 def _preempt_scavenger(
@@ -443,6 +518,10 @@ def decide_terminal_status(
         # suspend/complete — peer work was invalidated mid-run.
         status = STATUS_STOPPED
         err_code = tqerr.STOP_DEPS
+    elif stop_reason == "priority_preempt" and code != 0:
+        # Same as a scavenger: exit 75 lands ``stopped`` so it restarts with resume_args once there is room.
+        status = STATUS_STOPPED
+        err_code = tqerr.STOP_PREEMPT
     elif stop_reason == "scavenger_preempt" and code != 0:
         # Exit 75 (cooperative suspend) must not become ``suspended``:
         # that is not auto-restarted; ``stopped`` is, once capacity is idle.
@@ -601,9 +680,15 @@ def _collect_finished_runs(
                     )
                     conn.commit()
                 elif err_code == tqerr.RUN_CAP:
-                    from tqdaemon.db import apply_cap_auto_retry
-
                     outcome = apply_cap_auto_retry(conn, key[0], key[1])
+                    if outcome == "queued":
+                        status = STATUS_QUEUED
+                elif status == STATUS_FAILED:
+                    # C-032: transient OOM/network → re-queue when max_attempts allows.
+                    log_path = getattr(run, "_log_path", None) or getattr(run, "log_path", None)
+                    excerpt = extract_error_excerpt(tail_log_lines(log_path, 200))
+                    sig = classify_failure_signature(error_code=err_code, exit_code=code, excerpt=excerpt)
+                    outcome = apply_transient_auto_retry(conn, key[0], key[1], signature=sig)
                     if outcome == "queued":
                         status = STATUS_QUEUED
             except Exception as _pe:  # noqa: BLE001 - post-finalize follow-ups must not undo the finalize
@@ -790,11 +875,12 @@ class _UsageAccumulator:
             halflife_h = float(cfg.get("fairshare_halflife_days", 7)) * 24
             decay = 0.5 ** (elapsed_h / halflife_h) if elapsed_h > 0 else 1.0
             try:
-                # Apply decay to existing project_usage rows
-                conn.execute(
-                    "UPDATE project_usage SET gpu_seconds = gpu_seconds * ?, cpu_seconds = cpu_seconds * ?",
-                    (decay, decay),
-                )
+                # F-423: skip no-op full-table UPDATE when decay is 1.0 (first tick after restart).
+                if decay != 1.0:
+                    conn.execute(
+                        "UPDATE project_usage SET gpu_seconds = gpu_seconds * ?, cpu_seconds = cpu_seconds * ?",
+                        (decay, decay),
+                    )
                 # Merge in-memory accumulators into DB
                 for p, gpu_s in list(self.proj_gpu.items()):
                     cpu_s = self.proj_cpu.get(p, 0.0)
@@ -911,12 +997,23 @@ class _HardwareRefresher:
         return True
 
 
-def _handle_clock_jump(conn, active_runs: dict, *, gap: float, jump_thr: float, home: Path | None = None) -> None:
+def _handle_clock_jump(
+    conn,
+    active_runs: dict,
+    *,
+    gap: float,
+    jump_thr: float,
+    home: Path | None = None,
+    hung_state: dict | None = None,
+) -> None:
     """F-001: wall-clock jump (sleep/hibernate wake) → stop locals + re-queue ghosts."""
     print(
         f"[queue] {_ts()} clock jump detected ({gap:.0f}s > {jump_thr:.0f}s); reclaiming running tasks",
         flush=True,
     )
+    # F-421: monotonic hung_state.since survives sleep on Windows and would burn hung_k instantly.
+    if hung_state is not None:
+        hung_state.clear()
     # Stop locals but do not finalize — requeue_orphaned_running owns DB
     # (finalize→interrupted would skip the status='running' requeue filter).
     # F-326: stop in the background. A foreground stop() per run held the tick for N x (grace + 30 s) after a
@@ -1053,6 +1150,17 @@ def _enforce_stops_and_caps(conn, active_runs: dict, home: Path, suspend_grace: 
                 )
 
 
+def _gpu_message(conn, home: Path, key, run, kind: str, title: str, summary: str, body: str) -> None:
+    """A GPU health warning as a project message, once per run. Never raises."""
+    try:
+        emit_message(
+            home, kind, key[0], task_id=key[1], run_id=run.run_id, title=title, summary=summary, body=body,
+            dedupe_key=f"{kind}:{run.run_id}", conn=conn,
+        )  # fmt: skip
+    except Exception:  # noqa: BLE001 - messaging must never break the heartbeat
+        _log.debug("GPU message failed", exc_info=True)
+
+
 def _heartbeat_and_sanity(
     conn,
     home: Path,
@@ -1092,6 +1200,13 @@ def _heartbeat_and_sanity(
                     "Check CUDA availability, driver, and library installation.",
                     flush=True,
                 )
+                _gpu_message(
+                    conn, home, key, run, "run.gpu_unused",
+                    f"{key[1]} asked for {gpu_requested_gib:.1f} GiB of GPU memory but uses none",
+                    f"peak VRAM {run.peak_vram_gib:.3f} GiB after {_fmt_duration(run.elapsed_sec())}: "
+                    "it is likely running on the CPU",
+                    "Check that CUDA is available to the task (driver, torch build, device selection).",
+                )  # fmt: skip
             elif (
                 run.peak_vram_gib >= 0.1
                 and not getattr(run, "_gpu_util_warned", False)
@@ -1112,6 +1227,14 @@ def _heartbeat_and_sanity(
                     "Python-loop ops). Check DataLoader num_workers and pin_memory.",
                     flush=True,
                 )
+                _gpu_message(
+                    conn, home, key, run, "run.gpu_low_util",
+                    f"{key[1]}: GPU busy only {run.gpu_util_ema:.0f}% of the time",
+                    f"below {gpu_util_warn_pct:.0f}% after {_fmt_duration(run.elapsed_sec())} "
+                    f"(peak VRAM {run.peak_vram_gib:.2f} GiB): the CPU side is the bottleneck",
+                    "Typical causes: data loading (DataLoader num_workers, pin_memory), small batches, "
+                    "Python loops between GPU calls, or a task running at low CPU priority.",
+                )  # fmt: skip
         # RSS trend detection: warn if RSS is growing faster than threshold
         # after ram_settle_sec (default 30 min). Using a longer window than
         # GPU settle_sec (3 min) because:
@@ -1344,6 +1467,8 @@ class TickState:
         self.cpu_ema = 0.0  # P7: EMA of live host CPU load (cores) for the soft CPU gate
         self.reservation_state: dict = {}  # P6: top-priority resource-blocked task
         self.scav_state: dict = {"at": 0.0}
+        self.preempt_seen: set[tuple[str, int]] = set()  # dry-run pairs already logged
+        self.preempt_at = 0.0  # last dry-run pass (monotonic)
         self.cron_state: dict = {}  # S3: last-fired timestamps
         self.frozen_alerted: set[int] = set()  # run_ids that already got a task_frozen toast
         self.hung_state: dict[tuple, tuple] = {}  # I-17: no-progress tick counters
@@ -1664,7 +1789,7 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
     # bigger "jump" and stopped the local runs again (observed: gap 2427 s, 2462 s, 2607 s ... on a stalled daemon).
     st.last_wall = wall
     if jumped:
-        _handle_clock_jump(conn, active_runs, gap=gap, jump_thr=jump_thr, home=home)
+        _handle_clock_jump(conn, active_runs, gap=gap, jump_thr=jump_thr, home=home, hung_state=st.hung_state)
 
     # Keep daemon.log bounded on its own timer (it used to ride the sync block).
     if now - st.last_log_rotate > 60:
@@ -1782,6 +1907,10 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
         _preempt_scavenger(conn, home, active_runs, st.scav_state, cfg, now)
     except Exception as _spe:  # noqa: BLE001 - scavenger preemption must not stop the tick
         print(f"[queue] {_ts()} warn: scavenger preempt failed: {_spe}", file=sys.stderr)
+    try:
+        _preempt_for_priority(conn, home, active_runs, st, cfg)
+    except Exception as _ppe:  # noqa: BLE001 - priority preemption must not stop the tick
+        print(f"[queue] {_ts()} warn: priority preempt failed: {_ppe}", file=sys.stderr)
     with tick_profile.phase("admission"):
         st.cooldown_logged = _run_local_admission(
             conn,

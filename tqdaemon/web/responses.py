@@ -101,11 +101,12 @@ def _task_dict(row: sqlite3.Row, *, strip_secrets: bool = False) -> dict[str, An
         "requires",
         "tags",
         "requires_services",
+        "preempt",
     ):
         raw = d.get(field)
         if isinstance(raw, str):
             try:
-                d[field] = json.loads(raw or ("{}" if field in ("resources", "requires") else "[]"))
+                d[field] = json.loads(raw or ("{}" if field in ("resources", "requires", "preempt") else "[]"))
             except (TypeError, ValueError):
                 if field in ("depends_on", "depends_on_any"):
                     d[field] = []

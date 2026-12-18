@@ -22,5 +22,5 @@ def test_only_one_holder_of_a_lock_would_start(tmp_path: Path) -> None:
         for t in build_plan(db, cfg={"cpu_limit_pct": 100, "ram_limit_pct": 100}, system=SYSTEM)["tasks"]
     }
     assert sorted(v for v, _ in verdicts.values()) == ["blocked", "start"]
-    assert any(reason == "lock(s) held: db" for _, reason in verdicts.values())
+    assert any("lock(s) held" in reason and "db" in reason for _, reason in verdicts.values())
     db.close()

@@ -5,6 +5,7 @@ Run `tq detect` once per machine to inspect what the daemon will see.
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import shutil
@@ -315,7 +316,7 @@ class GpuDeviceSample:
     """One nvidia-smi pass: device memory + util (C-007: avoid a second spawn)."""
 
     memory_used_gib: float | None
-    util_pct: float | None  # first readable device
+    util_pct: float | None  # max across readable devices (F-424: not GPU0-only)
 
 
 # --- NVML (in-process GPU queries) ---
@@ -365,11 +366,11 @@ def _nvml_device_sample(nv: Any) -> GpuDeviceSample | None:
         for i in range(count):
             handle = nv.nvmlDeviceGetHandleByIndex(i)
             total += int(nv.nvmlDeviceGetMemoryInfo(handle).used)
-            if util_pct is None:
-                try:
-                    util_pct = float(nv.nvmlDeviceGetUtilizationRates(handle).gpu)
-                except Exception:  # noqa: BLE001 - utilization is optional on some boards
-                    util_pct = None
+            try:
+                u = float(nv.nvmlDeviceGetUtilizationRates(handle).gpu)
+            except Exception:  # noqa: BLE001 - utilization is optional on some boards
+                continue
+            util_pct = u if util_pct is None else max(util_pct, u)
     except Exception:  # noqa: BLE001 - fall back to nvidia-smi
         _nvml_broken()
         return None
@@ -447,11 +448,12 @@ def probe_gpu_device_sample(*, timeout: float = 2.0) -> GpuDeviceSample:
                 n_mem += 1
             except (TypeError, ValueError):
                 pass
-        if util_pct is None and len(parts) > 1 and parts[1] not in ("[N/A]", "N/A", ""):
+        if len(parts) > 1 and parts[1] not in ("[N/A]", "N/A", ""):
             try:
-                util_pct = float(parts[1])
+                u = float(parts[1])
             except (TypeError, ValueError):
-                pass
+                continue
+            util_pct = u if util_pct is None else max(util_pct, u)
     mem = round(total_mib / 1024.0, 3) if n_mem else None
     return GpuDeviceSample(mem, util_pct)
 
@@ -666,14 +668,14 @@ def detect_system(*, apply_last_good: bool = True) -> dict[str, Any]:
     # Raw (apply_last_good=False) probes bypass the shared cache in both directions so a
     # failed probe is never served to callers that expect last-good smoothing.
     if apply_last_good and _cached and time.monotonic() - _cached_at < _SYS_CACHE_TTL:
-        return dict(_cached)
+        return copy.deepcopy(_cached)  # F-425: nested gpus/disks must not share with cache
 
     flight_key = "smooth" if apply_last_good else "raw"
     leader = False
     with _SYS_CACHE_LOCK:
         _cached_at, _cached = _SYS_CACHE
         if apply_last_good and _cached and time.monotonic() - _cached_at < _SYS_CACHE_TTL:
-            return dict(_cached)
+            return copy.deepcopy(_cached)
         ev = _SYS_INFLIGHT.get(flight_key)
         if ev is None:
             ev = threading.Event()
@@ -683,7 +685,7 @@ def detect_system(*, apply_last_good: bool = True) -> dict[str, Any]:
         ev.wait(timeout=30.0)
         _cached_at, _cached = _SYS_CACHE
         if _cached:
-            return dict(_cached)
+            return copy.deepcopy(_cached)
 
     try:
         return _detect_system_uncached(apply_last_good=apply_last_good)
@@ -794,7 +796,7 @@ def _detect_system_uncached(*, apply_last_good: bool = True) -> dict[str, Any]:
             _SYS_CACHE = (time.monotonic(), live)
     else:
         live["gpu_probe_unhealthy"] = not probe.ok
-    return dict(live)
+    return copy.deepcopy(live)  # F-425: caller must not mutate the cached object
 
 
 # Working-set gate (T-ram-avail): when process RSS sums to less than Windows'

@@ -70,6 +70,55 @@ _SCALARS: tuple[tuple[str, str, Any], ...] = (
     ("tqdaemon.web.responses", "_projects_cache_ts", 0.0),
 )
 
+# C-040: documented maxsize / TTL for registered container caches (None = process-lifetime, bounded elsewhere).
+# Values are the *intended* bounds; enforcement lives next to each cache. The test fails if a CACHES entry is absent.
+BOUNDS: dict[tuple[str, str], dict[str, float | int | str | None]] = {
+    ("tqdaemon.yaml_sync", "_yaml_mtime_cache"): {
+        "maxsize": None,
+        "ttl_sec": None,
+        "note": "byte-budget _YAML_CACHE_MAX_BYTES",
+    },
+    ("tqdaemon.filters", "_THERMAL_HOT"): {"maxsize": 64, "ttl_sec": 30},
+    ("tqdaemon.host_load", "_samples"): {"maxsize": 120, "ttl_sec": None},
+    ("tqdaemon.host_load", "_state"): {"maxsize": 8, "ttl_sec": None},
+    ("tqdaemon.yaml_sync", "_FAILED_YAML"): {"maxsize": 256, "ttl_sec": None},
+    ("tqdaemon.yaml_sync", "_SYNC_ERRORS_SEEN"): {"maxsize": 256, "ttl_sec": None},
+    ("tqdaemon.lock_diag", "_LAST_REPORT"): {"maxsize": 1, "ttl_sec": 60},
+    ("tqdaemon.yaml_sync", "_RESOLVE_CACHE"): {"maxsize": 4096, "ttl_sec": None},
+    ("tqdaemon.yaml_sync", "_RESUME_AT"): {"maxsize": 256, "ttl_sec": None},
+    ("tqdaemon.messages", "_YAML_CACHE"): {"maxsize": 64, "ttl_sec": 30},
+    ("tqdaemon.queries", "_BROKEN_CACHE"): {"maxsize": 256, "ttl_sec": None},
+    ("tqdaemon.scheduler", "_ollama_ps_cache"): {"maxsize": 32, "ttl_sec": 5},
+    ("tqdaemon.scheduler", "_svc_probe_cache"): {"maxsize": 256, "ttl_sec": 30},
+    ("tqdaemon.operator_features", "_CRON_FIRE_CACHE"): {"maxsize": 512, "ttl_sec": None},
+    ("tqdaemon.timeline_forecast", "_cache"): {"maxsize": 8, "ttl_sec": 2},
+    ("tqdaemon.migrations", "_seed_config_cache"): {"maxsize": 1, "ttl_sec": None},
+    ("tqdaemon.docs_loader", "_MANIFEST_CACHE"): {"maxsize": 1, "ttl_sec": None},
+    ("tqdaemon.worker_api", "_QUEUED_SVC_CACHE"): {"maxsize": 64, "ttl_sec": 30},
+    ("tqdaemon.worker_api", "_CONFIG_CACHE"): {"maxsize": 8, "ttl_sec": 5},
+    ("tqdaemon.worker_api", "_OCC_CACHE"): {"maxsize": 8, "ttl_sec": 2},
+    ("tqdaemon.notify", "_toast_recent_cache"): {"maxsize": 128, "ttl_sec": 30},
+    ("tqdaemon.web.sse", "_status_snap_by_db"): {"maxsize": 8, "ttl_sec": 2},
+    ("tqdaemon.web.routes_read", "_LOCK_CONTENTION_CACHE"): {"maxsize": 16, "ttl_sec": 5},
+    ("tqdaemon.web.routes_read", "_dash_cache"): {"maxsize": 64, "ttl_sec": 10},
+    ("tqdaemon.web.routes_read", "_workers_cache_by_db"): {"maxsize": 8, "ttl_sec": 2},
+    ("tqdaemon.web.responses", "_projects_cache_by_db"): {"maxsize": 8, "ttl_sec": 10},
+    ("tqdaemon.jobs", "_jobs"): {"maxsize": 128, "ttl_sec": None},
+    ("tqdaemon.ollama_unload", "_last_unload"): {"maxsize": 32, "ttl_sec": None},
+    ("tqdaemon.placement", "_remote_reservation_by_db"): {"maxsize": 8, "ttl_sec": None},
+    ("tqdaemon.resources", "_shared_probe"): {"maxsize": 1, "ttl_sec": 5},
+    ("tqdaemon.scheduler", "_estimate_cross_tick"): {"maxsize": 4096, "ttl_sec": None},
+    ("tqdaemon.sse_ticket", "_tickets"): {"maxsize": 256, "ttl_sec": 120},
+    ("tqdaemon.web.routes_worker", "_LOG_SEQ"): {"maxsize": 256, "ttl_sec": None},
+    ("tqdaemon.web.handler", "_GZIP_CACHE"): {"maxsize": 128, "ttl_sec": None},
+    ("tqdaemon.worker", "_gpu_free_cache"): {"maxsize": 8, "ttl_sec": 2},
+    ("tqdaemon.health", "_ack_cache"): {"maxsize": 64, "ttl_sec": None},
+    ("tqdaemon.queries", "_FRESH_HITS"): {"maxsize": 256, "ttl_sec": None},
+    ("tqdaemon.tick_profile", "_counters"): {"maxsize": 64, "ttl_sec": None},
+    ("tqdaemon.tick_profile", "_phases"): {"maxsize": 64, "ttl_sec": None},
+}
+
+
 # Module-level names that look like caches but are intentionally not reset (documented here, checked by the test).
 NOT_RESET: frozenset[tuple[str, str]] = frozenset(
     {
@@ -99,6 +148,34 @@ def _module_attr(module: str, attr: str) -> tuple[Any, bool]:
     if mod is None or not hasattr(mod, attr):
         return None, False
     return getattr(mod, attr), True
+
+
+def put_bounded(cache: Any, key: Any, value: Any, *, maxsize: int | None) -> None:
+    """Insert ``cache[key]=value``, dropping ~10% of oldest keys when over ``maxsize``.
+
+    ``maxsize is None`` or ``<=0`` means unbounded (caller already uses TTL-only eviction).
+    Insertion order is used as approximate LRU for plain ``dict`` (CPython 3.7+).
+    """
+    if maxsize is not None and int(maxsize) > 0 and key not in cache:
+        try:
+            n = len(cache)
+        except TypeError:
+            n = 0
+        if n >= int(maxsize):
+            drop = max(1, int(maxsize) // 10)
+            for old in list(cache.keys())[:drop]:
+                try:
+                    del cache[old]
+                except KeyError:
+                    pass
+    cache[key] = value
+
+
+def bounds_maxsize(module: str, attr: str) -> int | None:
+    """Documented maxsize from ``BOUNDS``, or None if unlimited / unknown."""
+    b = BOUNDS.get((module, attr)) or {}
+    raw = b.get("maxsize")
+    return int(raw) if raw is not None else None
 
 
 def clear_all() -> int:

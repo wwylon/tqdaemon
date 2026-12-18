@@ -8,6 +8,7 @@ import re
 import warnings
 from dataclasses import replace as _dc_replace
 from pathlib import Path
+from typing import Any
 
 from tqdaemon.config import Project
 from tqdaemon.cron import parse_windows
@@ -32,6 +33,7 @@ _KNOWN_YAML_KEYS = frozenset(
         "depends_on",
         "depends_on_any",
         "dispatch",
+        "prefer",
         "wall_clock_cap_sec",
         "cpu_priority",
         "ledger_subdir",
@@ -75,6 +77,11 @@ _KNOWN_YAML_KEYS = frozenset(
         "on_dependency_failure",
         "negative_exit_codes",
         "on_dependency_negative",
+        "preemptible",
+        "preempt_mode",
+        "preempt_min_priority_gap",
+        "preempt_max_per_day",
+        "preempt_min_runtime_sec",
     }
 )
 
@@ -249,12 +256,19 @@ def validate_task_spec(raw: object, path: Path) -> None:
             val = res.get(key)
             if val is None:
                 continue
+            # C-022: ``auto`` means omit declaration — admission uses history p95 / default.
+            if key in ("ram_gib", "gpu_vram_gib") and isinstance(val, str) and val.strip().lower() == "auto":
+                continue
             try:
                 ok = float(val) >= 0
             except (TypeError, ValueError):
                 ok = False
             if not ok:
-                raise ValueError(f"{name}: resources.{key} must be a non-negative number, got {val!r}")
+                raise ValueError(
+                    f"{name}: resources.{key} must be a non-negative number or 'auto', got {val!r}"
+                    if key in ("ram_gib", "gpu_vram_gib")
+                    else f"{name}: resources.{key} must be a non-negative number, got {val!r}"
+                )
 
 
 _RESOURCE_KEYS = frozenset({"cpu_cores", "ram_gib", "gpu_vram_gib", "locks", "pools"})
@@ -435,6 +449,48 @@ def _parse_progress_timeout(raw: dict, path: Path) -> int:
 _CPU_PRIORITIES = frozenset({"normal", "below_normal", "idle"})
 
 
+PREEMPT_DEFAULTS: dict[str, Any] = {
+    "mode": "suspend",
+    "min_priority_gap": 10,
+    "max_per_day": 3,
+    "min_runtime_sec": 600,
+}
+_PREEMPT_MODES = ("suspend", "at_checkpoint")
+
+
+def _parse_preempt(raw: dict, path: Path, execution_semantics: str) -> dict[str, Any]:
+    """``preemptible`` and its knobs as one dict ({} when the task is not preemptible; plan/priority_preemption.md).
+
+    A preemptible task is paused for higher-priority work and resumed, so it must be able to resume:
+    ``resume_args`` or ``idempotent: true``, and not ``execution_semantics: at_most_once``.
+    """
+    knobs = [k for k in raw if str(k).startswith("preempt_")]
+    if not raw.get("preemptible"):
+        if knobs:
+            raise ValueError(f"{path.name}: {', '.join(sorted(knobs))} need preemptible: true")
+        return {}
+    if not raw.get("resume_args") and not raw.get("idempotent") and execution_semantics != "idempotent":
+        raise ValueError(
+            f"{path.name}: preemptible: true needs resume_args (or idempotent: true): "
+            "a paused run must be able to continue from its checkpoint"
+        )
+    if execution_semantics == "at_most_once":
+        raise ValueError(f"{path.name}: preemptible: true contradicts execution_semantics: at_most_once")
+    out = dict(PREEMPT_DEFAULTS)
+    mode = str(raw.get("preempt_mode") or out["mode"]).strip().lower()
+    if mode not in _PREEMPT_MODES:
+        raise ValueError(f"{path.name}: preempt_mode must be one of {list(_PREEMPT_MODES)}, got {mode!r}")
+    out["mode"] = mode
+    for key, low in (("min_priority_gap", 1), ("max_per_day", 0), ("min_runtime_sec", 0)):
+        val = raw.get(f"preempt_{key}")
+        if val is None:
+            continue
+        if isinstance(val, bool) or not isinstance(val, int) or val < low:
+            raise ValueError(f"{path.name}: preempt_{key} must be an integer >= {low}, got {val!r}")
+        out[key] = val
+    return out
+
+
 def _parse_class_and_trust(raw: dict, path: Path, execution_semantics: str) -> tuple[str, str]:
     """(task_class, min_trust) with the scavenger/at_most_once conflict check."""
     # T-204: scheduling class
@@ -485,6 +541,16 @@ def _parse_raw_task_dict(
             raise ValueError(f"{path.name}: 'requires_paths' entries must use forward slashes: {_rp!r}")
     raw_args = raw.get("args", []) or []
     raw_resume = raw.get("resume_args")
+    if raw_args and raw_resume and str(raw_resume[0]) != str(raw_args[0]):
+        import warnings
+
+        warnings.warn(
+            f"{path.name}: resume_args replaces args on a resume, but it does not start with args[0] "
+            f"({raw_args[0]!r}); repeat the full args and add the resume flag, e.g. "
+            f"{[*map(str, raw_args), '--resume']!r}",
+            UserWarning,
+            stacklevel=2,
+        )
 
     raw_id = _validated_task_id(raw, path)
 
@@ -494,8 +560,14 @@ def _parse_raw_task_dict(
     raw_depends_any = raw.get("depends_on_any") or []
     # Fleet projects (remote: true): omitted dispatch → any so workers can claim.
     # Explicit dispatch: local still pins the task to the master.
+    # C-035: prefer: local|remote|any fills dispatch when dispatch is omitted.
+    prefer = str(raw.get("prefer") or "").strip().lower()
+    if prefer and prefer not in ("local", "remote", "any"):
+        raise ValueError(f"{path.name}: prefer must be local|remote|any, got {prefer!r}")
     if "dispatch" in raw:
         raw_dispatch = str(raw.get("dispatch") or "local")
+    elif prefer:
+        raw_dispatch = prefer
     elif getattr(project, "remote", False):
         raw_dispatch = "any"
     else:
@@ -625,6 +697,7 @@ def _parse_raw_task_dict(
         data=raw_data,
         min_trust=min_trust,
         task_class=task_class,
+        preempt=_parse_preempt(raw, path, execution_semantics),
         on_dependency_failure=on_dep_failure,
         negative_exit_codes=negative_exit_codes,
         on_dependency_negative=on_dep_negative,

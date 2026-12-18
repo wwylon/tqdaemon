@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from tqdaemon import tick_profile as _tick_profile
+from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon.sse_ticket import is_stream_path, redeem_ticket
 
 from .context import HandlerContext
@@ -376,7 +377,12 @@ class Handler(
         db_projects = {r[0] for r in self._rconn().execute("SELECT DISTINCT project FROM tasks").fetchall()}
         fresh = sorted(set(self._projects_ref().keys()) | db_projects)
         with _resp._projects_lock:
-            _resp._projects_cache_by_db[db_key] = (_time.monotonic(), fresh)
+            put_bounded(
+                _resp._projects_cache_by_db,
+                db_key,
+                (_time.monotonic(), fresh),
+                maxsize=bounds_maxsize("tqdaemon.web.responses", "_projects_cache_by_db"),
+            )
             # Keep legacy module attrs in sync for any external readers.
             _resp._projects_cache = fresh
             _resp._projects_cache_ts = _time.monotonic()
@@ -950,6 +956,7 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/locks": lambda h: h._json(h._get_locks()),
     "/api/project-roots": lambda h: h._get_project_roots_route(),
     "/api/workers": lambda h: h._json(h._get_workers()),
+    "/api/worker-accept": lambda h: h._json(h._get_worker_accept()),
     "/api/attention": lambda h: h._json(h._get_attention()),
     "/api/failures/summary": lambda h: h._json(h._get_failure_summary()),
     "/api/capacity": lambda h: h._json(
@@ -963,6 +970,7 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/report": lambda h: h._json(h._get_report()),
     "/api/hygiene": lambda h: h._json(h._get_hygiene()),
     "/api/diagnose": lambda h: h._json(h._get_diagnose()),
+    "/api/checkpoints": lambda h: h._json(h._get_checkpoints()),
     "/api/cost": lambda h: h._json(h._get_cost()),
     "/api/deps": lambda h: h._serve_deps(),
     "/api/notify/dead": lambda h: h._serve_notify_dead(),
@@ -1125,6 +1133,8 @@ _POST_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/cli/sync": lambda h: h._cli_sync(),
     "/api/cli/archive": lambda h: h._cli_archive(),
     "/api/cli/add": lambda h: h._cli_add(),
+    "/api/cli/clone": lambda h: h._cli_clone(),
+    "/api/checkpoints/restore": lambda h: h._post_checkpoints_restore(),
     "/api/validate": lambda h: h._validate_yaml(),
     "/api/project-set/freeze": lambda h: h._post_project_set_action("freeze"),
     "/api/project-set/unfreeze": lambda h: h._post_project_set_action("unfreeze"),

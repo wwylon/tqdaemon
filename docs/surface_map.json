@@ -2,8 +2,8 @@
   "version": 1,
   "capabilities": {
     "submit": {
-      "mcp": ["submit_task", "list_projects", "validate"],
-      "cli": ["init", "add", "submit", "clone", "validate", "sync"]
+      "mcp": ["submit_task", "clone_task", "list_projects", "validate"],
+      "cli": ["init", "add", "submit", "clone", "wrap", "run", "validate", "sync"]
     },
     "admit": {
       "mcp": ["queue_overview", "inspect_task"],

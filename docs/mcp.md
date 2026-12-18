@@ -123,12 +123,15 @@ so attribution filters work.
 
 ## Tools
 
-`tools/list` shows 17 tools. Most are read-only; the write tools perform the same operations as the CLI.
+`tools/list` shows 18 tools. Most are read-only; the write tools perform the same operations as the CLI.
 Selector arguments (`section`, `kind`, `action`) pick what a tool does; call `tools/list` for the live schema.
+
+Core agent ops (`submit_task`, `wait_for_task`, `task_result`, `clone_task`, `why_not_running`, `queue_plan`) take their MCP `inputSchema` from [`tqdaemon/contracts.py`](../tqdaemon/contracts.py) so CLI/HTTP docs can share the same field list over time.
 
 | Tool | What it does |
 |------|--------------|
 | `submit_task` | Add a task from YAML text; `matrix` expands it into variants |
+| `clone_task` | Copy an existing task to a new id with optional overrides (`tq clone --set`) |
 | `retry_task` | Run a finished task again (`task_id`), or many (`tasks`, `group`, `suite`, `status`, `downstream_of`) |
 | `stop_task` | End a task (`hard=true` kills it) |
 | `hold_task` | Pause a running task in place (`action=hold`) or resume it (`action=unhold`) |

@@ -52,6 +52,22 @@ SCHEMA: dict[str, tuple[str, str]] = {
     ),
     "cpu_temp_max_c": ("scheduling", "No new starts while the CPU is this hot, °C; Linux sensors only (0 = off)."),
     "pools": ("scheduling", "Sizes of resource pools used by resources.pools, e.g. hf_api=1,db=2."),
+    "operator_max_running": (
+        "scheduling",
+        "Max concurrent running tasks per started_by operator/agent (0 = off).",
+    ),
+    "operator_max_gpu_hours_day": (
+        "scheduling",
+        "Max GPU-hours today (UTC) per started_by from usage_snapshot (0 = off).",
+    ),
+    "operator_max_failed_day": (
+        "scheduling",
+        "Max failed runs today (UTC) per started_by before new starts wait (0 = off).",
+    ),
+    "operator_max_wall_hours_day": (
+        "scheduling",
+        "Max wall-clock hours today (UTC) per started_by from runs (0 = off).",
+    ),
     "pause_on_battery": ("scheduling", "No new starts while this machine runs on battery."),
     "slow_host_sec": (
         "scheduling",
@@ -61,6 +77,15 @@ SCHEMA: dict[str, tuple[str, str]] = {
         "server",
         "Measure tasks (processes, GPU, host RAM) on a separate thread so a slow host cannot stall scheduling. "
         "Restart to apply.",
+    ),
+    "preempt_enabled": (
+        "scheduling",
+        "Pause a preemptible run for a waiting task 10+ priority points higher (off: only log what it would pause).",
+    ),
+    "preempt_cooldown_sec": ("scheduling", "Min seconds between priority preemptions."),
+    "preempt_checkpoint_wait_sec": (
+        "scheduling",
+        "preempt_mode at_checkpoint: seconds a paused run may take to finish its unit and save before it is stopped.",
     ),
     "gpu_first": ("scheduling", "Start GPU tasks before CPU tasks (whatever their priority) while no GPU task runs."),
     "reservation_max_ticks": ("scheduling", "Ticks RAM/VRAM is held for the top waiting task (0 = no holds)."),

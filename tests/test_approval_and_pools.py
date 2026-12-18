@@ -32,7 +32,7 @@ def _verdicts(db) -> dict[str, str]:
 def test_approval_covers_one_start_of_the_same_command(tmp_path: Path) -> None:
     db = open_db(tmp_path / "q.db")
     _add(db, tmp_path, "t", "requires_approval: true\n")
-    assert _verdicts(db) == {"t": "waiting for approval"}
+    assert "waiting for approval" in _verdicts(db)["t"]
     assert approve_task_row(db, "p", "t")["ok"]
     assert _verdicts(db) == {"t": "start"}
     _add(db, tmp_path, "t", "requires_approval: true\n")  # unchanged re-sync keeps it
@@ -52,8 +52,9 @@ def test_pool_admits_up_to_its_size(tmp_path: Path) -> None:
         _add(db, tmp_path, tid, "resources: {cpu_cores: 1, ram_gib: 1, pools: {api: 1}}\n")
     _add(db, tmp_path, "c", "resources: {cpu_cores: 1, ram_gib: 1, pools: {unsized: 1}}\n")
     got = _verdicts(db)
-    assert sorted([got["a"], got["b"]]) == ["pool(s) full: api", "start"]
-    assert got["c"] == "pool(s) full: unsized"
+    assert "start" in (got["a"], got["b"])
+    assert any(got[x].startswith("pool api:") for x in ("a", "b"))
+    assert "unsized" in got["c"] and got["c"].startswith("pool ")
     db.close()
 
 

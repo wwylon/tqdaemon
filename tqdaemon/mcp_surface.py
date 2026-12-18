@@ -150,6 +150,17 @@ _SPECS: dict[str, _Spec] = {
         {},
         [],
     ),
+    "clone_task": (
+        "Clone a task",
+        False,
+        False,
+        False,
+        "Copy an existing task to a new task_id with optional overrides (priority, resources, args). "
+        "Same as `tq clone --set`. Writes the YAML and syncs. Use submit_task for a brand-new task.",
+        ("clone_task",),
+        {},
+        ["project", "task_id", "new_task_id"],
+    ),
     "inspect_task": (
         "Inspect a task",
         True,

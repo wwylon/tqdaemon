@@ -13,6 +13,20 @@ def test_priority_null_and_text_rejected_cleanly():
         validate_task_spec({"id": "a", "command": "x", "priority": "high"}, P)
 
 
+def test_c022_resources_auto_literal():
+    from tqdaemon.rows import resources_dict_from_mapping
+    from tqdaemon.taskspec import _parse_resources
+
+    validate_task_spec(
+        {"id": "a", "command": "x", "resources": {"ram_gib": "auto", "gpu_vram_gib": "auto", "cpu_cores": 2}},
+        P,
+    )
+    res = _parse_resources({"resources": {"ram_gib": "auto", "gpu_vram_gib": "AUTO", "cpu_cores": 2}}, P)
+    assert res.ram_gib == 0.0 and res.gpu_vram_gib == 0.0 and res.cpu_cores == 2
+    assert resources_dict_from_mapping({"ram_gib": "AUTO", "gpu_vram_gib": 4})["ram_gib"] == 0.0
+    assert resources_dict_from_mapping({"ram_gib": "AUTO", "gpu_vram_gib": 4})["gpu_vram_gib"] == 4.0
+
+
 def test_transfer_must_be_mappings():
     with pytest.raises(ValueError, match="transfer"):
         validate_task_spec({"id": "a", "command": "x", "transfer": ["a/b"]}, P)

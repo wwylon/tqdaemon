@@ -17,7 +17,7 @@ from typing import Any
 
 from tqdaemon.jsonutil import json_list
 
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 47
 
 # Queue status ordering (running first ... disabled last); shared by the web queue sort and the
 # matching expression index so SQLite can use the index (the expression must match exactly).
@@ -53,6 +53,9 @@ _CORE_CONFIG_KEYS = (
     "auth_token",
     "prevent_sleep",
     "gpu_first",
+    "preempt_enabled",
+    "preempt_cooldown_sec",
+    "preempt_checkpoint_wait_sec",
     "gpu_temp_max_c",
     "cpu_temp_max_c",
     "pause_on_battery",
@@ -71,6 +74,10 @@ _CORE_CONFIG_KEYS = (
     "gpu_vram_limit_gib",
     "max_cpu_cores",
     "max_ram_gib",
+    "operator_max_running",
+    "operator_max_gpu_hours_day",
+    "operator_max_failed_day",
+    "operator_max_wall_hours_day",
     "fairshare_halflife_days",
     "fairshare_weight",
     "sched_w_nearly_done",
@@ -402,6 +409,10 @@ CREATE TABLE IF NOT EXISTS gpu_leases (
     priority    INTEGER NOT NULL DEFAULT 0,
     holder      TEXT NOT NULL DEFAULT '',
     pid         INTEGER,
+    pid_create_time REAL,
+    holder_host TEXT NOT NULL DEFAULT '',
+    holder_instance TEXT NOT NULL DEFAULT '',
+    epoch       INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL,
     acquired_at TEXT,
     expires_at  TEXT,
@@ -444,6 +455,9 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "prevent_sleep": 1,
     # Start GPU tasks before CPU tasks (whatever their priority) while no GPU task runs.
     "gpu_first": 1,
+    "preempt_enabled": 0,
+    "preempt_cooldown_sec": 60,
+    "preempt_checkpoint_wait_sec": 900,
     "gpu_temp_max_c": 0,
     "cpu_temp_max_c": 0,
     "pause_on_battery": 0,
@@ -473,6 +487,10 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "gpu_vram_limit_gib": 0,
     "max_cpu_cores": 0,
     "max_ram_gib": 0,
+    "operator_max_running": 0,
+    "operator_max_gpu_hours_day": 0,
+    "operator_max_failed_day": 0,
+    "operator_max_wall_hours_day": 0,
     # I-17: number of consecutive no-progress ticks before a hung remote task is re-queued
     # (only applies to tasks with idempotent: true; 0 = disabled)
     "hung_task_k": 5,
@@ -753,6 +771,8 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         # is queryable without re-running the estimator.
         _ensure_col(conn, columns, "runs", "estimated_ram_gib", "REAL")
         _ensure_col(conn, columns, "runs", "estimated_vram_gib", "REAL")
+        # C-033: content fingerprint for idempotent cache skip
+        _ensure_col(conn, columns, "runs", "content_fingerprint", "TEXT")
         # F-150: durable remote log-chunk sequence (survives daemon restart).
         _ensure_col(conn, columns, "runs", "last_log_seq", "INTEGER")
 
@@ -805,6 +825,7 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         _ensure_col(conn, task_columns, "tasks", "run_window", "TEXT NOT NULL DEFAULT ''")
         _ensure_col(conn, task_columns, "tasks", "progress_timeout_sec", "INTEGER NOT NULL DEFAULT 0")
         _ensure_col(conn, task_columns, "tasks", "requires_approval", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_col(conn, task_columns, "tasks", "preempt", "TEXT NOT NULL DEFAULT '{}'")  # schema 44
         _ensure_col(conn, task_columns, "tasks", "approved", "INTEGER NOT NULL DEFAULT 0")
         _ensure_col(conn, task_columns, "tasks", "finished_at", "TEXT")
         _ensure_col(conn, task_columns, "tasks", "schedule", "TEXT")
@@ -896,6 +917,14 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         # resource_history already created in _SCHEMA above (W5.6: removed duplicate block)
 
         _migrate_workers_columns(conn)
+
+        # F-428 / schema 45: fingerprint GPU lease holder against PID reuse.
+        # C-044 / schema 46: host + instance uuid + fencing epoch on grant/release.
+        _lease_cols = [row["name"] for row in conn.execute("PRAGMA table_info(gpu_leases)").fetchall()]
+        _ensure_col(conn, _lease_cols, "gpu_leases", "pid_create_time", "REAL")
+        _ensure_col(conn, _lease_cols, "gpu_leases", "holder_host", "TEXT NOT NULL DEFAULT ''")
+        _ensure_col(conn, _lease_cols, "gpu_leases", "holder_instance", "TEXT NOT NULL DEFAULT ''")
+        _ensure_col(conn, _lease_cols, "gpu_leases", "epoch", "INTEGER NOT NULL DEFAULT 0")
 
         # A1: Migrate requires_paths from absolute to relative (normalize separators)
         try:

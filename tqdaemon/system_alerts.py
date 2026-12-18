@@ -46,6 +46,7 @@ _STOP_REASON_LABELS = {
     "deps_invalidated": "stopped — dependency was invalidated mid-run",
     "host-sleep": "interrupted — host went to sleep",
     "scavenger_preempt": "paused — yielded capacity to a higher-priority task (will resume)",
+    "priority_preempt": "paused for a higher-priority task (resumes from its checkpoint)",
     "user": "stopped by operator",
 }
 

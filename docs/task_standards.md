@@ -29,7 +29,7 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 | [Identity](#01-identity) | `task_id`, `command`, `args`, `description`, `env`, `metadata`, `tags`, `enabled`, `priority`, `dry_run`, `site_hooks`, `ledger_subdir` |
 | [Resources & exclusivity](#02-resources--exclusivity) | `resources.*`, `exclusive`, `exclusive_project`, `class`, `requires_services`, `requires_paths` |
 | [Dependencies](#03-dependencies) | `depends_on`, `depends_on_any`, `on_dependency_failure`, `on_dependency_negative`, `negative_exit_codes` |
-| [Execution & resume](#04-execution--resume) | `resume_args`, `wall_clock_cap_sec`, `expected_duration_sec`, `progress_timeout_sec`, `requires_approval`, `cpu_priority`, `execution_semantics`, `idempotent`, `auto_retry_on_cap`, `max_auto_retries`, `retry_backoff_sec`, `max_attempts`, `hung_task_k`, `overridable_args` |
+| [Execution & resume](#04-execution--resume) | `resume_args`, `preemptible`, `wall_clock_cap_sec`, `expected_duration_sec`, `progress_timeout_sec`, `requires_approval`, `cpu_priority`, `execution_semantics`, `idempotent`, `auto_retry_on_cap`, `max_auto_retries`, `retry_backoff_sec`, `max_attempts`, `hung_task_k`, `overridable_args` |
 | [Dispatch & remote](#05-dispatch--remote) | `dispatch`, `requires`, `code.provider`, `bundle` / `bundle_hash`, `transfer` |
 | [Schedule & grouping](#06-schedule--grouping) | `schedule`, `suite`, `group` |
 | [Notify & artifacts](#07-notify--artifacts) | `notify_url`, `artifacts`, `artifacts_required` |
@@ -83,9 +83,14 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 
 | Field | Default | Notes |
 |-------|---------|-------|
-| `resume_args` | unset | Used on retry after interrupt; mandatory when the tool supports `--resume`. Pair with [`tq_client`](../clients/README.md) checkpoints. |
+| `preemptible` | `false` | The run may be paused for a task at least `preempt_min_priority_gap` priority points higher that waits on capacity, then resumed from its checkpoint (`tq.stop.preempt`). Requires `resume_args` (or `idempotent: true`); not with `at_most_once`. Pausing needs config `preempt_enabled=1` (off by default: the daemon only logs `would preempt` and `tq why` shows it). Knobs: `preempt_mode` (`suspend` default, or `at_checkpoint`), `preempt_min_priority_gap` (10), `preempt_max_per_day` (3), `preempt_min_runtime_sec` (600). Design: [`plan/priority_preemption.md`](../plan/priority_preemption.md). |
+| `preempt_mode` | `suspend` | With `preemptible`: `suspend` (the control-file suspend; save in your suspend handler) or `at_checkpoint` (the control file adds `mode: at_checkpoint` and a `deadline`: finish the current unit, save, exit 75; the forced stop waits config `preempt_checkpoint_wait_sec`, default 900 s). |
+| `preempt_min_priority_gap` | `10` | With `preemptible`: how many priority points higher a waiting task must be to pause this run (integer >= 1). |
+| `preempt_max_per_day` | `3` | With `preemptible`: the most times this task is paused per day, so it still finishes (integer >= 0). |
+| `preempt_min_runtime_sec` | `600` | With `preemptible`: the run is never paused before it has run this long (integer >= 0). |
+| `resume_args` | unset | Used on retry after interrupt **instead of** `args` (it is not appended): repeat the full `args` and add the resume flag. Parsing warns when it does not start with `args[0]`. Mandatory when the tool supports `--resume`. Pair with [`tq_client`](../clients/README.md) checkpoints. |
 | `wall_clock_cap_sec` | unset | Mandatory for hang-prone jobs. Pilots ~3600; full runs ~86400. |
-| `cpu_priority` | config `task_cpu_priority` (`below_normal`) | OS priority of the task's processes: `normal`, `below_normal` or `idle`. Use `normal` for short timing-sensitive gates (on hybrid CPUs Windows tends to put below-normal work on E-cores). |
+| `cpu_priority` | `normal` for a task with `gpu_vram_gib` > 0, else config `task_cpu_priority` (`below_normal`) | OS priority of the task's processes: `normal`, `below_normal` or `idle`. Use `normal` for short timing-sensitive gates (on hybrid CPUs Windows tends to put below-normal work on E-cores). |
 | `expected_duration_sec` | unset | Your estimate of one full run, s. Used as the predicted duration until a run completes (history then replaces it): short-first ordering, ETA, and the scheduler's choice of which task to stop (a task about to finish is kept). |
 | `idempotent` | `false` | When `true`, the task is safe to re-run from scratch. Shorthand for `execution_semantics: idempotent`. Enables automatic re-queue when the daemon detects a hung remote run, and when a remote lease expires; on Windows, also re-queues at daemon start a local run that was ended from outside tq (`tq.run.killed_outside`). |
 | `execution_semantics` | from `idempotent` | One of `idempotent`, `checkpointable`, `non_idempotent`, `at_most_once`. Controls what happens when an attempt is lost (lease expiry, hung remote). `idempotent` / `checkpointable` re-queue; `non_idempotent` / `at_most_once` set status **`unknown`** (operator must `tq retry` — never auto-restart). Default is `non_idempotent` unless `idempotent: true`. If both fields are set, `execution_semantics` wins. |
@@ -104,6 +109,7 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 | Field | Default | Notes |
 |-------|---------|-------|
 | `dispatch` | `local` | `local` \| `remote` \| `any` — see §4. |
+| `prefer` | unset | `local` \| `remote` \| `any`. When `dispatch` is omitted, fills it (same meanings as §4). Ignored when `dispatch` is set explicitly. |
 | `requires` | `{}` | Worker constraints: `os`, `arch`, `min_ram_gib`, … — see §4. |
 | `min_trust` | unset | Minimum worker trust tier: `trusted` > `lab` > `spot` > `untrusted`. A worker whose `trust` ranks lower never claims the task (filter `trust`); unset accepts any worker. Workers default to `trusted`. |
 | `bundle` / `bundle_hash` | unset | Pin a worker artifact: `bundle: { hash: "<sha256>" }` or top-level `bundle_hash`. Built with `tq bundle <project>`. Remote workers **do not unpack onto `project.root`** — they copy into a per-attempt workspace under `{home}/runs/<run_id>/work`. |

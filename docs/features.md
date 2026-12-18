@@ -104,6 +104,15 @@ A job starts only after the jobs it depends on completed. [Details](task_standar
 depends_on: [preprocess]
 ```
 
+### Urgent jobs can pause long ones *(since 0.17.0)*
+
+A long job that opts in with preemptible: true is asked to save and exit when a job 10+ priority points higher waits for its room, then resumes from its checkpoint. Off until preempt_enabled=1; until then the daemon only logs what it would pause. [Details](scheduler.md).
+
+```text
+preemptible: true
+resume_args: [train.py, --resume]
+```
+
 ### Stops the cheapest job when it must stop one *(since 0.12.0)*
 
 After a lowered limit the scheduler stops the job that is cheapest to lose, counting checkpoints and how close it is to finishing. [Details](scheduler.md).
@@ -160,6 +169,10 @@ After a daemon start, safe-to-repeat jobs that Windows ended from outside are qu
 
 A job that keeps hitting its time limit without getting further is not retried for ever. [Details](errors.md).
 
+### Browse and restore checkpoints *(since 0.18.0)*
+
+List checkpoint files for a project in the task drawer and restore one over another path. [Details](operators/web-ui.md).
+
 ## Agents and MCP
 
 ### Built for coding agents
@@ -194,7 +207,7 @@ tq diagnose myproject/train
 
 Over MCP, task results list each declared artifact with size and checksum, and include small text files. [Details](task_standards.md).
 
-### 17 MCP tools that explain themselves *(since 0.15.0)*
+### 18 MCP tools that explain themselves *(since 0.15.0)*
 
 17 task-shaped MCP tools, each with a title, safety hints and a when-to-use line, so agents and directories like Glama pick the right one. [Details](mcp.md).
 
@@ -314,3 +327,15 @@ A local job writes metrics to the file named by TQ_METRICS_PATH and they appear 
 ### Steady on a busy machine *(since 0.16.0)*
 
 Starts in seconds, keeps scheduling without stalls when the host is loaded, and Ctrl+K searches every task. [Details](scheduler.md).
+
+### Per-operator quotas *(since 0.18.0)*
+
+Cap how many jobs one agent or person can run at once, and how much GPU or wall time they use in a day. [Details](scheduler.md).
+
+### Clone a task and tweak it *(since 0.18.0)*
+
+Copy a task from the drawer or CLI, override RAM, VRAM or priority, and queue the copy. [Details](operators/cli.md).
+
+### Project templates *(since 0.18.0)*
+
+tq init --template scaffolds pytest, cmake, ml-train, llm-batch, ffmpeg or whisper queues. [Details](operators/cli.md).

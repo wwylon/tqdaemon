@@ -15,7 +15,6 @@ from tqdaemon.placement import (
 from tqdaemon.queries import count_tasks, list_tasks
 from tqdaemon.resources import ResourceBudget
 from tqdaemon.scheduler import Node, node_from_worker, parse_worker_load
-from tqdaemon.worker_api import _svc_key
 
 
 def test_f137_cpu_budget_is_max_of_ema_and_declared(monkeypatch) -> None:
@@ -111,29 +110,26 @@ def test_f140_remote_reservation_keyed_by_db(tmp_path: Path) -> None:
 
 
 def test_f138_svc_cache_miss_probes(monkeypatch) -> None:
-    """Missing key must call check_services_cached, not treat as healthy."""
+    """Cold probe cache must call ``_check_services`` once; a TTL hit must not re-probe (C-055)."""
+    import json
+
+    from tqdaemon import scheduler
 
     probed: list[str] = []
 
-    def fake_cached(sv, *, allow_remote=False, system_info=None):
+    def fake_check(sv, *, allow_remote=False, system_info=None):
         probed.append(sv)
         return ("service down", "tq.block.service")
 
-    monkeypatch.setattr("tqdaemon.scheduler.check_services_cached", fake_cached)
-    # Simulate the miss path used in _ctx_for_row.
-    _svc_cache: dict = {}
-    svc_raw = '[{"name":"ollama"}]'
-    sk = _svc_key(svc_raw)
-    assert sk not in _svc_cache
-    from tqdaemon.scheduler import check_services_cached
-
-    svc_block, svc_code = check_services_cached(svc_raw, allow_remote=True)
-    _svc_cache[sk] = svc_block
-    assert svc_block == "service down"
-    assert svc_code == "tq.block.service"
+    monkeypatch.setattr(scheduler, "_check_services", fake_check)
+    scheduler._svc_probe_cache.clear()
+    # health_url makes ``_has_probes`` true so the real cache path runs.
+    svc_raw = json.dumps([{"name": "ollama", "health_url": "http://127.0.0.1:9/health"}])
+    b1, c1 = scheduler.check_services_cached(svc_raw, allow_remote=True)
+    b2, c2 = scheduler.check_services_cached(svc_raw, allow_remote=True)
+    assert (b1, c1) == ("service down", "tq.block.service")
+    assert (b2, c2) == (b1, c1)
     assert probed == [svc_raw]
-    # Second hit uses cache without re-probe in our hand-rolled mirror of the fix.
-    assert sk in _svc_cache
 
 
 def test_f141_api_tasks_search_and_total(tmp_path: Path) -> None:

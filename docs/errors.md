@@ -27,6 +27,7 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.block.scavenger` | Waiting — capacity contended | A `class: scavenger` task waits because other (non-scavenger) work is blocked on capacity. | Self-clears when the queue is idle |
 | `tq.block.backoff` | Waiting — retry backoff | `retry_backoff_sec`: the task failed recently and waits `base × 2^(n-1)` before its next attempt | Self-clears; `tq retry` starts it now |
 | `tq.block.max_attempts` | Blocked — max attempts used | `max_attempts` runs have been used up | Raise `max_attempts` or `tq retry` |
+| `tq.block.operator_quota` | Operator/agent quota | `started_by` hit `operator_max_running`, `operator_max_gpu_hours_day`, `operator_max_failed_day`, or `operator_max_wall_hours_day` | Wait for slots/budget, raise the config cap, or clear `started_by` |
 | `tq.block.service_down` | Waiting — required service down | A `requires_services` health check failed | Start the service; the task starts once it is healthy |
 | `tq.block.service_vram` | Waiting — not enough VRAM for service | The required service is up but free VRAM is below its need | Wait or free VRAM |
 | `tq.block.vram_exceeds_system` | Blocked — VRAM need exceeds the GPU | The declared `gpu_vram_gib` is larger than total GPU memory | Lower `resources.gpu_vram_gib` or run on a bigger GPU |
@@ -45,6 +46,7 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.run.frozen` | No output / idle process | No stdout **and** no process CPU for ≥2× `frozen_threshold_sec` (attention only; task keeps running) | No — manual investigation required |
 | `tq.run.progress_suspect` | Progress suspect | Progress `%` advanced without matching process CPU time | No — check task's progress reporting |
 | `tq.run.artifacts_missing` | Required artifacts missing | One or more declared `artifacts` paths absent after completion | No — fix task output path |
+| `tq.run.cache_hit` | Content-addressed skip | Idempotent task skipped: command/args/`requires_paths` fingerprint matches last green run | No — intentional skip; change inputs or disable idempotent to force a run |
 | `tq.run.negative` | Completed — negative result | Exit code listed in `negative_exit_codes`: the run worked and the answer is "no". Status is `completed`, not `failed`. | No — it is a result, not an error |
 
 ## `tq.stop.*` — scheduler eviction (auto-restartable)
@@ -54,6 +56,7 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.stop.ram` | Stopped — host RAM hard limit | Host RAM exceeded `ram_hard_limit_pct`; task status `stopped`. Scheduler may restart when soft clears and anti-flap allows. | Yes — auto-restartable; `tq retry` / `tq force` also work |
 | `tq.stop.vram` | Stopped — GPU VRAM hard limit | GPU VRAM exceeded `vram_hard_limit_pct`; task status `stopped`. Scheduler may restart when soft clears. | Yes — auto-restartable; `tq retry` / `tq force` also work |
 | `tq.stop.killed` | Killed by operator | `tq stop --now` / UI Kill now: the process tree was killed at once, no checkpoint grace; status `interrupted` | No — `tq retry` to run again |
+| `tq.stop.preempt` | Paused for a higher-priority task | A `preemptible: true` run was cooperatively suspended so a task at least `preempt_min_priority_gap` priority points higher could start. Status `stopped`; restarts with `resume_args` once capacity frees. Only with config `preempt_enabled=1`. | Yes — auto-restartable |
 | `tq.stop.scavenger` | Suspended — preempted for other work | A `class: scavenger` task was cooperatively suspended because non-scavenger work was waiting on capacity. Status `stopped`; restarts (with `resume_args`) once capacity is idle. | Yes — auto-restartable |
 | `tq.stop.limit` | Stopped — running-task limit lowered | A global, project or set `max_tasks` / `max_running_tasks` was lowered below the number of running tasks (or `limit_decrease_policy=evict` chose it). Status `stopped`; restarts (with `resume_args`) when there is room again. | Yes — auto-restartable |
 | `tq.dep.cancelled` | Cancelled — dependency failed | `on_dependency_failure: cancel`: a dependency failed, so this queued task was moved to `cancelled`. | `tq retry <root> --downstream` revives it |

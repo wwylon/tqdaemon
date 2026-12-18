@@ -490,6 +490,7 @@ def extract_error_labels(errors_path: Path | None = None) -> dict[str, str]:
         "tq.stop.vram": "Stopped — GPU VRAM hard limit",
         "tq.stop.deps": "Stopped — dependency invalidated",
         "tq.dep.cancelled": "Cancelled — dependency failed",
+        "tq.stop.preempt": "Paused for a higher-priority task",
         "tq.stop.scavenger": "Suspended — preempted for other work",
         "tq.stop.limit": "Stopped — running-task limit lowered",
         "tq.block.scavenger": "Waiting — capacity contended",

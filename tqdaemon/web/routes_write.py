@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from tqdaemon._db_tasks import get_task_status
+from tqdaemon.checkpoints import restore_checkpoint
 from tqdaemon.config import cfg_bool
 from tqdaemon.dbtxn import rollback_quietly
 from tqdaemon.dt_utils import iso_utc
@@ -67,6 +69,14 @@ def _qs_flag(qs: dict | None, key: str) -> bool:
     return v is not None and v.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _parse_limit_float(val: Any) -> float:
+    """Finite non-negative float for project/set limits (F-419: reject NaN/Inf)."""
+    v = float(val)
+    if not math.isfinite(v) or v < 0:
+        raise ValueError("non-finite or negative")
+    return v
+
+
 class WriteRoutes:
     def _ownership_gate(self, proj: str, task_id: str, qs: dict) -> str | None:
         """Return an error string if this mutation should be blocked for
@@ -109,9 +119,23 @@ class WriteRoutes:
             if expo:
                 self._json({"ok": False, "error": expo, "errors": [expo]}, status=400)
                 return
-        for k, v in parsed_items:
-            set_config(self._wconn(), k, v)
         if parsed_items:
+            # F-418: one transaction — matches “All-or-nothing” and project/set limit writes.
+            from tqdaemon.db import bump_seed_config_writes
+
+            wdb = self._open_write_conn()
+            try:
+                wdb.execute("BEGIN IMMEDIATE")
+                for k, v in parsed_items:
+                    set_config(wdb, k, v, commit=False)
+                wdb.commit()
+                clear_config_cache()
+                bump_seed_config_writes()
+            except Exception:
+                rollback_quietly(wdb)
+                raise
+            finally:
+                wdb.close()
             self._audit("config", detail=build_config_detail(before, parsed_items))
         self._json({"ok": True})
 
@@ -143,9 +167,7 @@ class WriteRoutes:
                 errors.append(f"Unknown field: {field!r}")
                 continue
             try:
-                v = float(val)
-                if v < 0:
-                    raise ValueError("negative")
+                _parse_limit_float(val)
             except (TypeError, ValueError):
                 errors.append(f"Invalid value for {field!r}: {val!r}")
         _mn, _mx = data.get("min_tasks"), data.get("max_tasks")
@@ -159,7 +181,7 @@ class WriteRoutes:
             wdb.execute("BEGIN IMMEDIATE")
             for field, val in data.items():
                 if field in _PROJECT_LIMIT_FIELDS:
-                    set_project_limit(wdb, proj_name, field, float(val), commit=False)
+                    set_project_limit(wdb, proj_name, field, _parse_limit_float(val), commit=False)
             wdb.commit()
             clear_config_cache()
         except Exception:
@@ -267,9 +289,7 @@ class WriteRoutes:
             return
         for field, val in fields.items():
             try:
-                v = float(val)
-                if v < 0:
-                    raise ValueError("negative")
+                _parse_limit_float(val)
             except (TypeError, ValueError):
                 errors.append(f"Invalid value for {field!r}: {val!r}")
         _mn, _mx = fields.get("min_tasks"), fields.get("max_tasks")
@@ -278,11 +298,12 @@ class WriteRoutes:
         if errors:
             self._json({"ok": False, "error": "; ".join(errors)}, status=400)
             return
+        parsed = {k: _parse_limit_float(v) for k, v in fields.items()}
         wdb = self._open_write_conn()
         try:
             wdb.execute("BEGIN IMMEDIATE")
-            for field, val in fields.items():
-                set_set_limit(wdb, path, field, float(val), commit=False)
+            for field, val in parsed.items():
+                set_set_limit(wdb, path, field, val, commit=False)
             wdb.commit()
         except Exception:
             rollback_quietly(wdb)
@@ -293,9 +314,9 @@ class WriteRoutes:
             "set-limit-set",
             None,
             path,
-            ",".join(sorted(fields)),
+            ",".join(sorted(parsed)),
         )
-        self._json({"ok": True, "set": path, "limits": {k: float(fields[k]) for k in fields}})
+        self._json({"ok": True, "set": path, "limits": dict(parsed)})
 
     def _post_projects_bulk(self) -> None:
         """POST /api/projects/bulk body ``{projects: [...], action}`` — fan-out freeze/pause/stop."""
@@ -523,7 +544,7 @@ class WriteRoutes:
         running = conn.execute(
             "SELECT COUNT(*) FROM tasks WHERE project = ? AND status = 'running'", (project,)
         ).fetchone()[0]
-        if running and (qs.get("force") or ["0"])[0] not in ("1", "true"):
+        if running and not _qs_flag(qs, "force"):
             self._json(
                 {"ok": False, "error": f"{running} task(s) running in {project}; stop them or force"}, status=409
             )
@@ -1626,6 +1647,57 @@ class WriteRoutes:
         if not result.get("deduplicated"):
             fname = Path(str(result.get("path") or "")).name
             self._audit("task_add", project_name, ",".join(ids)[:500], f"via={via} file={fname}")
+        self._json(result)
+
+    def _cli_clone(self) -> None:
+        """POST /api/cli/clone — C-050: clone a task YAML with overrides (same as ``tq clone --set``)."""
+        from tqdaemon.clone import clone_task_yaml
+        from tqdaemon.yaml_sync import _sync_project
+
+        data = self._read_json()
+        if data is None:
+            return
+        project_name = str(data.get("project") or "").strip()
+        task_id = str(data.get("task_id") or "").strip()
+        new_id = str(data.get("new_task_id") or "").strip()
+        if not project_name or not task_id or not new_id:
+            self._json({"ok": False, "error": "project, task_id and new_task_id required"}, status=400)
+            return
+        proj = self._projects_ref().get(project_name)
+        if proj is None:
+            self._json({"ok": False, "error": f"Unknown project '{project_name}'"}, status=404)
+            return
+        overrides = data.get("overrides") if isinstance(data.get("overrides"), dict) else {}
+        conn = self._wconn()
+        try:
+            dest = clone_task_yaml(conn, self._projects_ref(), project_name, task_id, new_id, overrides)
+            _sync_project(conn, proj, home=self._home)
+        except (ValueError, KeyError) as exc:
+            self._json({"ok": False, "error": str(exc)}, status=400)
+            return
+        self._audit("task_clone", project_name, f"{task_id}->{new_id}", str(dest.name))
+        self._json({"ok": True, "project": project_name, "task_id": new_id, "path": str(dest)})
+
+    def _post_checkpoints_restore(self) -> None:
+        """POST /api/checkpoints/restore — C-045: copy a checkpoint over another path in-project."""
+        data = self._read_json()
+        if data is None:
+            return
+        project_name = str(data.get("project") or "").strip()
+        source = str(data.get("source") or "").strip()
+        dest = str(data.get("dest") or "").strip()
+        if not project_name or not source or not dest:
+            self._json({"ok": False, "error": "project, source, and dest required"}, status=400)
+            return
+        proj = self._projects_ref().get(project_name)
+        if proj is None or not getattr(proj, "root", None):
+            self._json({"ok": False, "error": f"Unknown project '{project_name}'"}, status=404)
+            return
+        result = restore_checkpoint(Path(proj.root), source_rel=source, dest_rel=dest)
+        if not result.get("ok"):
+            self._json(result, status=400)
+            return
+        self._audit("checkpoint_restore", project_name, f"{source}->{dest}", "")
         self._json(result)
 
     def _retry_dead_notify(self, dead_id: int) -> None:

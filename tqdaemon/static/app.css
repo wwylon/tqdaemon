@@ -263,6 +263,12 @@
   .badge-suspended { background: var(--badge-suspended-bg); color: var(--badge-suspended-fg); }
   .badge-stopped { background: var(--badge-stopped-bg); color: var(--badge-stopped-fg); }
   .badge-disabled { background: var(--badge-disabled-bg, var(--bg3)); color: var(--badge-disabled-fg, var(--muted)); }
+  .blocker-chip {
+    display: inline-block; margin-right: 0.4em; padding: 0 0.35em;
+    border-radius: 3px; font-weight: 600; letter-spacing: 0.01em;
+    background: var(--badge-waiting-bg); color: var(--badge-waiting-fg);
+    border: 1px solid var(--badge-waiting-border);
+  }
   .wait-reason { font-size: 0.7143rem; margin-top: 3px; max-width: none;
     white-space: normal; overflow: visible; word-break: break-word; overflow-wrap: anywhere; }
   .wait-reason.wait-ok { color: var(--muted); }

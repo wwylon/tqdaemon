@@ -20,13 +20,13 @@ import { _fitsNowHtml, tqRefreshFitsNow } from './components/fitsnow.js';
 import { loadDeps, renderDag, showDagTip, hideDagTip, dagNodeClick, hideDagCtxMenu, showDagCtxMenu, _dagRefreshAfterAction, _dagResetView, dagCtxStop, dagCtxRetry, dagCtxForce, dagCtxMarkProcessed, dagCtxEnable, tqDagZoomBy, tqDagScaleFrom, tqDagFocus, tqDagClearFocus } from './views/deps.js';
 import { loadGroups, groupStop, groupRetry, _populateGroupChips, _updateGroupChips, _toggleGroupBar, setGroupFilter, viewGroupInQueue } from './views/groups.js';
 import { loadResources, loadHardware, renderClusterUsage, renderResourceBars, renderHardware, gpuProcessesHtml, saveResLimits, toggleResPanel } from './views/resources.js';
-import { _closeGenModal, openModal, openAlert, openConfirm, openYamlModal, closeYamlModal, yamlModalToggleEdit, yamlModalSave, yamlModalCheck, yamlModalLoadPrevious, getResourceModalRunId, _resourceModalBodyHtml, showResourceModal, compareRun, closeResourceModal, yamlModalCopy, showToast, showAnchorToast, showUndoToast, openNewTaskModal, closeNewTaskModal, newTaskApplyPreset, newTaskSubmit, NEW_TASK_PRESETS } from './components/modals.js';
+import { _closeGenModal, openModal, openAlert, openConfirm, openYamlModal, closeYamlModal, yamlModalToggleEdit, yamlModalSave, yamlModalCheck, yamlModalLoadPrevious, getResourceModalRunId, _resourceModalBodyHtml, showResourceModal, compareRun, closeResourceModal, yamlModalCopy, showToast, showAnchorToast, showUndoToast, openNewTaskModal, closeNewTaskModal, newTaskApplyPreset, newTaskSubmit, openCloneTaskModal, NEW_TASK_PRESETS } from './components/modals.js';
 import { _pageSize, setQueueActive, _captureLogScrollStates, _restoreLogScrollStates, tab, jumpToStatus, _isRestartStatus, _requeueLabel } from './core/nav.js';
 import { tqHeaderProject, tqProjectQuery, tqLoadTab, tqLoop, tqSetLang, tqRefreshBusy, tqTimelineBusy, tqMobSearchInput, tqSelectVisibleFrom, tqBusy, tqRefreshActivePage, _showPageEmpty } from './core/loader.js';
 import { tqAppendLogText, tqCloseLog, tqClearLogView, tqOpenLogPanel, tqLoadStaticLog, tqSetLogFilter, tqSetLogLevel, tqToggleLogWrap, tqDownloadLog, tqLogFilterRegex, tqLogJumpFirstError, tqToggleLogPause } from './components/logdock.js';
 import { toggleTaskHistory, _loadTaskRunHistoryHtml, _renderTaskRunHistoryHtml, toggleCardLog, toggleCardHistory, _panelKey, _sseAppend, _ansiToHtml, _fetchLog, copyTaskName, copyLogTail, _resolveLogPanel, openLogIssue, _trackLogSse } from './components/runlogs.js';
 import { _etaRemainingSec, fmtCpu, _runningIdentity, _gaugeStructureKey, _gpuBadgeHtml, _logChipsHtml, _usageHtml, _computeGaugeModel, _patchDashboardLive, _updateRunningTimes } from './components/runmetrics.js';
-import { badge, _waitKind, friendlyErrorText, waitReasonHtml, res, _taskCopyIconBtn, _updateSortTh } from './util/labels.js';
+import { badge, _waitKind, friendlyErrorText, blockerChip, waitReasonHtml, res, _taskCopyIconBtn, _updateSortTh } from './util/labels.js';
 import { _populateProjectSelect, _populateWorkerSelect, onProjectChange, onWorkerChange, _populateProjectChips, _updateProjectChipStates, isAllProjectsScope, _updateTagChips, _toggleTagBar, toggleTagFilter, _updateBrokenDepsBanner, dismissBrokenDepsBanner } from './components/filterbars.js';
 import { projectsInSetFilter, _populateSetBar, tqToggleSetNode, setProjectSet, _updateSetBulkBar, tqSetBulk, _renderCfgProjectSets, tqAssignProjectSet, tqRenameProjectSet, tqAddSetNode, tqRemoveSetNode } from './components/setfilter.js';
 import { onTasksSearchInput, clearTasksSearch, _renderTaskStatsTable, loadTaskStats } from './views/taskstats.js';
@@ -44,7 +44,7 @@ import { _tlClock, _tlAt, _tlTicks, loadTimeline, _loadTimelineNow } from './vie
 import { _activePageTab, _helpTopicHtml, openHelp, closeHelp, tqOpenGuide, loadDocsPage, tqDocsJump, loadDoc } from './views/docs.js';
 import { tqApplyQueueColumns, tqToggleColumnsMenu, tqSetQueueColumn, tqSetQueueColumnFromBox, tqHiddenQueueCols, tqQueueColumnClasses, tqSetHiddenQueueCols } from './components/columns.js';
 import { tqPaletteItems, tqPaletteFilter, tqPaletteSearch, tqPaletteMerge } from './components/palette.js';
-import { tqFindTask, tqOnTaskCellClick, tqOpenDrawer, tqCloseDrawer, tqSyncDrawerLive, tqPaintDrawerHead, tqDrawerPrio, tqDrawerToggleEnabled, tqDrawerTab, tqPaintDrawerBody, tqDrawerToggleYaml, tqDrawerSaveYaml, tqDrawerCopyYaml, tqDrawerAction, tqDrawerWhy, metricSparkSvg } from './components/drawer.js';
+import { tqFindTask, tqOnTaskCellClick, tqOpenDrawer, tqCloseDrawer, tqSyncDrawerLive, tqPaintDrawerHead, tqDrawerPrio, tqDrawerToggleEnabled, tqDrawerTab, tqPaintDrawerBody, tqDrawerToggleYaml, tqDrawerSaveYaml, tqDrawerCopyYaml, tqDrawerAction, tqDrawerWhy, tqDrawerLoadCheckpoints, tqDrawerRestoreCheckpoint, metricSparkSvg } from './components/drawer.js';
 import { tqApplyTheme, tqApplyFont, togglePrefs, tqSyncPrefs, tqSetQuietHours, tqInQuietHours, tqSetOperator, tqSetMineScope, tqSetApiToken } from './components/prefs.js';
 import { toggleNotifPanel, _notifMarkRead, tqAlertDetailHtml, tqToggleAlertDetail, _openAlertsTab, _fetchNotifications, _renderNotifPanel, tqSetNotifTypeFilter, tqSetNotifProjectFilter, tqSyncQuietIndicator, tqNotifKey, tqDedupeAlertToasts } from './components/notifications.js';
 
@@ -60,13 +60,13 @@ const _exports = {
   tqPaletteItems, tqPaletteFilter, tqPaletteSearch, tqPaletteMerge,
   loadResources, loadHardware, renderClusterUsage, renderResourceBars, renderHardware, gpuProcessesHtml, saveResLimits, toggleResPanel,
   _closeGenModal, openModal, openAlert, openConfirm, openYamlModal, closeYamlModal, yamlModalToggleEdit, yamlModalSave, yamlModalCheck, yamlModalLoadPrevious, getResourceModalRunId, _resourceModalBodyHtml, showResourceModal, compareRun, closeResourceModal, yamlModalCopy, showToast, showAnchorToast,
-  openNewTaskModal, closeNewTaskModal, newTaskApplyPreset, newTaskSubmit, NEW_TASK_PRESETS,
+  openNewTaskModal, closeNewTaskModal, newTaskApplyPreset, newTaskSubmit, openCloneTaskModal, NEW_TASK_PRESETS,
   _pageSize, setQueueActive, _captureLogScrollStates, _restoreLogScrollStates, tab, jumpToStatus, _isRestartStatus, _requeueLabel,
   tqHeaderProject, tqProjectQuery, tqLoadTab, tqLoop, tqSetLang, tqRefreshBusy, tqTimelineBusy, tqMobSearchInput, tqSelectVisibleFrom, tqBusy, tqRefreshActivePage, _showPageEmpty,
   tqAppendLogText, tqCloseLog, tqClearLogView, tqOpenLogPanel, tqLoadStaticLog, tqLogJumpFirstError,
   toggleTaskHistory, _loadTaskRunHistoryHtml, _renderTaskRunHistoryHtml, toggleCardLog, toggleCardHistory, _panelKey, _sseAppend, _ansiToHtml, _fetchLog, copyTaskName, copyLogTail, _resolveLogPanel, openLogIssue,
   _etaRemainingSec, fmtCpu, _runningIdentity, _gaugeStructureKey, _gpuBadgeHtml, _logChipsHtml, _usageHtml, _computeGaugeModel, _patchDashboardLive, _updateRunningTimes,
-  badge, _waitKind, friendlyErrorText, waitReasonHtml, res, _taskCopyIconBtn, _updateSortTh,
+  badge, _waitKind, friendlyErrorText, blockerChip, waitReasonHtml, res, _taskCopyIconBtn, _updateSortTh,
   _populateProjectSelect, _populateWorkerSelect, onProjectChange, onWorkerChange, _populateProjectChips, _updateProjectChipStates, isAllProjectsScope, _updateTagChips, _toggleTagBar, toggleTagFilter, _updateBrokenDepsBanner, dismissBrokenDepsBanner,
   projectsInSetFilter, _populateSetBar, tqToggleSetNode, setProjectSet, _updateSetBulkBar, tqSetBulk, _renderCfgProjectSets, tqAssignProjectSet, tqRenameProjectSet, tqAddSetNode, tqRemoveSetNode,
   onTasksSearchInput, clearTasksSearch, _renderTaskStatsTable, loadTaskStats,
@@ -80,7 +80,7 @@ const _exports = {
   _sparkScale, _sparkUnit, _sparkFmt, _sparkCaption, tqClearSparks, tqRecordSparks, _sparkPoints, _drawSparklineOnCanvas, _drawSparkline,
   _tlClock, _tlAt, _tlTicks, loadTimeline, _loadTimelineNow,
   _activePageTab, _helpTopicHtml, openHelp, closeHelp, tqOpenGuide, loadDocsPage, tqDocsJump, loadDoc,
-  tqFindTask, tqOnTaskCellClick, tqOpenDrawer, tqCloseDrawer, tqSyncDrawerLive, tqPaintDrawerHead, tqDrawerPrio, tqDrawerToggleEnabled, tqDrawerTab, tqPaintDrawerBody, tqDrawerToggleYaml, tqDrawerSaveYaml, tqDrawerCopyYaml, tqDrawerAction, tqDrawerWhy,
+  tqFindTask, tqOnTaskCellClick, tqOpenDrawer, tqCloseDrawer, tqSyncDrawerLive, tqPaintDrawerHead, tqDrawerPrio, tqDrawerToggleEnabled, tqDrawerTab, tqPaintDrawerBody, tqDrawerToggleYaml, tqDrawerSaveYaml, tqDrawerCopyYaml, tqDrawerAction, tqDrawerWhy, tqDrawerLoadCheckpoints, tqDrawerRestoreCheckpoint,
   tqApplyTheme, tqApplyFont, togglePrefs, tqSyncPrefs, tqSetQuietHours, tqInQuietHours, tqSetOperator, tqSetMineScope, tqSetApiToken,
   toggleNotifPanel, _notifMarkRead, tqAlertDetailHtml, tqToggleAlertDetail, _openAlertsTab, _fetchNotifications, _renderNotifPanel, tqSetNotifTypeFilter, tqSetNotifProjectFilter, tqSyncQuietIndicator, tqNotifKey, tqDedupeAlertToasts,
   loadGroups, groupStop, groupRetry, _populateGroupChips, _updateGroupChips, _toggleGroupBar, setGroupFilter, viewGroupInQueue,

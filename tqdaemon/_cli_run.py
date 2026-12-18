@@ -20,6 +20,22 @@ RUN_USAGE = (
     "  --follow prints the output until the task settles (exit 0 completed, 1 failed or stopped)."
 )
 
+WRAP_USAGE = (
+    "Usage: tq wrap [--project P] [--ram GiB] [--gpu GiB|Ngb] [--vram GiB] [--cpu N] [--follow] -- <command> [args...]\n"
+    "  Zero-config alias of `tq run` (infers project from cwd). `--gpu 4gb` means 4 GiB VRAM (`--vram`).\n"
+    "  Same enqueue path as `tq run` / `tq submit`."
+)
+
+
+def _parse_gib(raw: str) -> float:
+    """Parse ``4``, ``4g``, ``4gb``, ``4GiB`` into GiB float."""
+    s = raw.strip().lower().replace(" ", "")
+    for suf in ("gib", "gb", "gi", "g"):
+        if s.endswith(suf):
+            s = s[: -len(suf)]
+            break
+    return float(s)
+
 
 def _pop_project(lst: list[str]) -> tuple[str | None, list[str]]:
     for i, a in enumerate(lst):
@@ -80,6 +96,7 @@ def build_run_yaml(
     vram_gib: float | None = None,
     cpu_cores: float | None = None,
     task_id: str | None = None,
+    via: str = "run",
 ) -> tuple[str, str]:
     """Return ``(task_id, yaml_text)`` for an ad-hoc one-shot task."""
     if not argv:
@@ -94,9 +111,10 @@ def build_run_yaml(
         resources["gpu_vram_gib"] = float(vram_gib)
     if not resources:
         resources = {"cpu_cores": 1, "ram_gib": 0.5}
+    label = "tq wrap" if via == "wrap" else "tq run"
     doc: dict = {
         "task_id": tid,
-        "description": f"tq run: {' '.join(argv)}"[:200],
+        "description": f"{label}: {' '.join(argv)}"[:200],
         "command": argv[0],
         "args": list(argv[1:]),
         "enabled": True,
@@ -120,9 +138,10 @@ def _queued(home: Path, project: str, ids: list[str], *, follow: bool) -> int:
     return 0
 
 
-def cmd_run(home: Path, rest: list[str]) -> int:
+def cmd_run(home: Path, rest: list[str], *, wrap: bool = False) -> int:
+    usage = WRAP_USAGE if wrap else RUN_USAGE
     if not rest or rest[0] in ("-h", "--help"):
-        print(RUN_USAGE)
+        print(usage)
         return 0 if rest and rest[0] in ("-h", "--help") else 1
 
     split = rest.index("--") if "--" in rest else len(rest)  # a command's own --follow stays with it
@@ -133,24 +152,31 @@ def cmd_run(home: Path, rest: list[str]) -> int:
     project, rest = _pop_project(rest)
     ram_s, rest = _pop_value(rest, "--ram")
     vram_s, rest = _pop_value(rest, "--vram")
+    gpu_s, rest = _pop_value(rest, "--gpu")
     cpu_s, rest = _pop_value(rest, "--cpu")
 
     if "--" in rest:
         i = rest.index("--")
         if rest[:i]:
-            print(f"Error: unexpected arguments before --: {' '.join(rest[:i])}\n{RUN_USAGE}", file=sys.stderr)
+            print(f"Error: unexpected arguments before --: {' '.join(rest[:i])}\n{usage}", file=sys.stderr)
             return 2
         argv = rest[i + 1 :]
     else:
         argv = rest
 
     if not argv:
-        print(RUN_USAGE, file=sys.stderr)
+        print(usage, file=sys.stderr)
         return 1
 
+    if vram_s is not None and gpu_s is not None:
+        print(f"Error: pass only one of --vram / --gpu\n{usage}", file=sys.stderr)
+        return 2
     try:
         ram = float(ram_s) if ram_s is not None else None
-        vram = float(vram_s) if vram_s is not None else None
+        if gpu_s is not None:
+            vram = _parse_gib(gpu_s)
+        else:
+            vram = float(vram_s) if vram_s is not None else None
         cpu = float(cpu_s) if cpu_s is not None else None
         if ram is not None and ram <= 0:
             raise ValueError("ram")
@@ -159,7 +185,7 @@ def cmd_run(home: Path, rest: list[str]) -> int:
         if cpu is not None and cpu <= 0:
             raise ValueError("cpu")
     except ValueError:
-        print(f"Error: --ram / --vram / --cpu must be positive numbers\n{RUN_USAGE}", file=sys.stderr)
+        print(f"Error: --ram / --vram / --gpu / --cpu must be positive numbers\n{usage}", file=sys.stderr)
         return 2
 
     if not project:
@@ -172,7 +198,7 @@ def cmd_run(home: Path, rest: list[str]) -> int:
         )
         return 1
 
-    tid, yaml_text = build_run_yaml(argv, ram_gib=ram, vram_gib=vram, cpu_cores=cpu)
+    tid, yaml_text = build_run_yaml(argv, ram_gib=ram, vram_gib=vram, cpu_cores=cpu, via="wrap" if wrap else "run")
     filename = f"{tid}.yaml"
 
     from tqdaemon.config import db_path, load_projects
@@ -224,3 +250,8 @@ def cmd_run(home: Path, rest: list[str]) -> int:
     finally:
         db.close()
     return _queued(home, project, result.get("task_ids") or [tid], follow=follow)
+
+
+def cmd_wrap(home: Path, rest: list[str]) -> int:
+    """C-030: zero-config alias of ``tq run`` with ``--gpu Ng`` VRAM shorthand."""
+    return cmd_run(home, rest, wrap=True)

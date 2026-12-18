@@ -106,4 +106,7 @@ def test_clock_jump_handler_failure_does_not_replay_on_every_tick(monkeypatch) -
     from tqdaemon import daemon
 
     src = inspect.getsource(daemon.daemon_tick)
-    assert src.index("st.last_wall = wall") < src.index("_handle_clock_jump(conn, active_runs")
+    # Stamp last_wall before calling the handler so a raising handler cannot
+    # leave a stale wall and re-trigger the jump on every later tick (F-001).
+    jump_block = src[src.index("jumped = is_clock_jump") :]
+    assert jump_block.index("st.last_wall = wall") < jump_block.index("_handle_clock_jump(")

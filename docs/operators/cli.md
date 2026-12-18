@@ -100,7 +100,7 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 | `tq doctor [--json] [--torch]` | Home, uptime, DB, projects, memory, port; daemon line is `running` / `UNREACHABLE` / `not running` (HTTP probe). Then checks, each `ok` / `warn` / `fail`: daemon HTTP, stale pid file, `PRAGMA quick_check` (read-only), WAL size, free disk, project roots and queue dirs. Exits 1 when a check fails; `--json` prints only the checks. `--torch` also checks `torch.cuda` (importing torch takes tens of seconds, so it is off by default); the RAM-consumer scan stops after 5 s and says so |
 | `tq reverify <project/root> --up-to <task_id>` | Enable root→target, disable other downstream, retry with skip report |
 | `tq locks [--json]` | Active `resources.locks` holders and waiters |
-| `tq init [NAME] [--root DIR]` | Register a folder (default: the current one) as a project and create its `experiments/operator_queue/` folder; the name defaults to the folder name. Refuses a name or root that is already registered. Replaces hand-editing `projects.yaml` |
+| `tq init [NAME] [--root DIR] [--template NAME]` | Register a folder (default: the current one) as a project and create its `experiments/operator_queue/` folder; the name defaults to the folder name. `--template` writes a starter YAML (and optional stub scripts): `pytest`, `cmake`, `ml-train`, `llm-batch`, `ffmpeg`, `whisper` (`--list-templates` prints ids). Templates stay `enabled: false` until edited. Refuses a name or root that is already registered. |
 | `tq projects` | List registered projects (includes `set=` path when assigned) |
 | `tq set tree` | Print multilevel project-set tree + counts (from `projects.yaml` `set:`) |
 | `tq set show <path>` | Subtree members + frozen/paused |
@@ -110,6 +110,7 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 | `tq set freeze\|unfreeze\|pause\|resume\|stop <path>` | Fan-out to every project in the subtree (distinct from task `tq group`) |
 | `tq bundle <project>` | Pack project binary bundle for workers |
 | `tq worker list` | List workers |
+| `tq worker why <worker_id> <project/task_id> [--json]` | Explain why a worker can/cannot accept that task (health, project allow-list, dispatch, requires, capacity) |
 | `tq worker remove <worker_id>` | Deregister worker |
 | `tq worker setup --master <url>` | Clone projects / init venvs on worker |
 | `tq worker --master <url> --worker-id <id>` | Start worker client |

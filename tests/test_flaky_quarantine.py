@@ -22,6 +22,9 @@ def test_every_quarantine_is_dated_and_recent() -> None:
                 bad.append(f'{p.name}: flaky marker needs since="YYYY-MM-DD" and reason=')
                 continue
             age = (date.today() - date.fromisoformat(since.group(1))).days
-            if age > MAX_AGE_DAYS:
+            # F-430: a future `since` never ages out with age>30 alone.
+            if age < 0:
+                bad.append(f"{p.name}: flaky since= is in the future ({since.group(1)})")
+            elif age > MAX_AGE_DAYS:
                 bad.append(f"{p.name}: quarantined {age} days ago - fix the test or delete it")
     assert not bad, bad

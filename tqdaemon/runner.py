@@ -33,6 +33,7 @@ from tqdaemon._db_tasks import (
     set_started_by,
     write_control_action,
 )
+from tqdaemon.content_cache import compute_content_fingerprint, task_wants_content_cache
 from tqdaemon.db import get_config
 from tqdaemon.git_state import capture_git_state
 from tqdaemon.log_issues import (
@@ -50,6 +51,7 @@ from tqdaemon.resources import (
     sidecar_name_hints,
     task_requires_gpu,
 )
+from tqdaemon.rows import row_resources
 
 _PCT_RE = re.compile(r"\((\d+(?:\.\d+)?)%\)")
 _TQ_METRIC_RE = re.compile(r"^TQ_METRIC\s+(\{.+\})\s*$")
@@ -181,6 +183,9 @@ class ActiveRun:
         self.last_checkpoint_at: float | None = None  # wall time of the last TQ_CHECKPOINT line
         self.metric_series: dict[str, list] = {}  # numeric TQ_METRIC samples for the drawer sparkline
         self.suspend_requested_at: float | None = None
+        # preempt_mode at_checkpoint: extra control fields and a longer wait before the forced stop
+        self.suspend_extra: dict[str, Any] = {}
+        self.suspend_grace_min: float = 0.0
         self._psutil_procs: dict[int, psutil.Process] = {}
         self._last_history_ts: float = 0.0
         self._pending_history_sample: tuple | None = None
@@ -526,14 +531,23 @@ class ActiveRun:
 
     def _task_cpu_priority(self, task_env: dict[str, str] | None = None) -> str:
         """OS priority for task processes: the task's ``cpu_priority`` (YAML), then
-        TQ_TASK_CPU_PRIORITY, then config (default below_normal)."""
+        TQ_TASK_CPU_PRIORITY, then ``normal`` for a task that asks for GPU memory (its CPU side feeds the GPU;
+        below normal starved it on hybrid CPUs), then config (default below_normal)."""
         env = (task_env or {}).get("TQ_TASK_CPU_PRIORITY") or os.environ.get("TQ_TASK_CPU_PRIORITY")
         if env:
             return env
+        if self._wants_gpu():
+            return "normal"
         try:
             return str(get_config(self.conn).get("task_cpu_priority") or "below_normal")
         except Exception:  # noqa: BLE001 - priority is advisory
             return "below_normal"
+
+    def _wants_gpu(self) -> bool:
+        try:
+            return float(row_resources(self.task_row).get("gpu_vram_gib", 0.0) or 0.0) > 0
+        except Exception:  # noqa: BLE001 - priority is advisory
+            return False
 
     def _record_pid(self) -> None:
         """Store pid + create time (pid-reuse safe kills after a daemon restart)."""
@@ -563,6 +577,12 @@ class ActiveRun:
             def _opt(key: str) -> str | None:
                 return (row_get(_tr, key) or None) if _tr is not None else None
 
+            def _num_opt(key: str) -> float | None:
+                try:
+                    return float(row_get(_tr, key)) if _tr is not None and row_get(_tr, key) else None
+                except (TypeError, ValueError):
+                    return None
+
             notify_task_started(
                 _home,
                 project=self.project,
@@ -574,6 +594,8 @@ class ActiveRun:
                 cfg=_cfg,
                 description=_opt("description"),
                 suite=_opt("suite"),
+                expected_sec=_num_opt("predicted_duration_sec"),
+                cap_sec=_num_opt("wall_clock_cap_sec"),
             )
         except Exception as _exc:  # noqa: BLE001 - start notification is best-effort
             print(f"[runner] warn: notify_task_started failed: {_exc}", file=__import__("sys").stderr)
@@ -763,6 +785,13 @@ class ActiveRun:
                         idle_sleep = _TAIL_POLL_MIN_SEC
                         if not line.endswith("\n"):
                             pending += line
+                            # F-426: CR progress bars never send \n — flush completed \r segments.
+                            if "\r" in pending:
+                                parts = pending.split("\r")
+                                for chunk in parts[:-1]:
+                                    if chunk.strip():
+                                        self._handle_output_line(chunk + "\n", stamped=False)
+                                pending = parts[-1]
                             time.sleep(0.05)
                             continue
                         line, pending = pending + line, ""
@@ -945,6 +974,18 @@ class ActiveRun:
             clear_stop=True,
         ):
             return
+        # C-033: stamp content fingerprint on green idempotent runs for later cache skip.
+        if status == "completed" and self.run_id:
+            try:
+                if task_wants_content_cache(self.task_row):
+                    fp = compute_content_fingerprint(self.cwd, self.task_row)
+                    self.conn.execute(
+                        "UPDATE runs SET content_fingerprint = ? WHERE run_id = ?",
+                        (fp, self.run_id),
+                    )
+                    self.conn.commit()
+            except Exception:  # noqa: BLE001 - fingerprint is advisory
+                _log.debug("content fingerprint stamp failed", exc_info=True)
         if self.db_path:
             clear_control_file(Path(self.db_path).parent, self.project, self.task_id)
         if self._exit_file is not None:
@@ -1025,15 +1066,22 @@ class ActiveRun:
         }
         return home, note, stop_reason
 
-    def request_cooperative_suspend(self, home: Path) -> None:
+    def request_cooperative_suspend(self, home: Path, *, checkpoint_wait_sec: float | None = None) -> None:
         """Ask the task to exit 75 via control file (no SIGTERM yet).
 
         Idempotent: the grace-period clock starts on the first call and
         is not reset by subsequent calls in later scheduler ticks.
+
+        ``checkpoint_wait_sec`` (first call only; ``preempt_mode: at_checkpoint``): the control file also says
+        ``mode: at_checkpoint`` and a ``deadline`` (epoch), so the task may finish its current unit and save first,
+        and the forced stop waits at least that long. Later calls keep those fields.
         """
         if self.suspend_requested_at is None:
             self.suspend_requested_at = time.monotonic()
-        write_control_action(home, self.project, self.task_id, "suspend")
+            if checkpoint_wait_sec and checkpoint_wait_sec > 0:
+                self.suspend_grace_min = float(checkpoint_wait_sec)
+                self.suspend_extra = {"mode": "at_checkpoint", "deadline": time.time() + float(checkpoint_wait_sec)}
+        write_control_action(home, self.project, self.task_id, "suspend", extra=self.suspend_extra or None)
 
     def suspend_grace_elapsed(self, grace_sec: float) -> bool:
         """True once `grace_sec` has passed since the first cooperative-suspend
@@ -1041,7 +1089,7 @@ class ActiveRun:
         wait for -- caller should proceed straight to stop())."""
         if self.suspend_requested_at is None:
             return True
-        return (time.monotonic() - self.suspend_requested_at) >= grace_sec
+        return (time.monotonic() - self.suspend_requested_at) >= max(grace_sec, self.suspend_grace_min)
 
     def kill_now(self) -> None:
         """Operator hard stop: kill the whole process tree with no grace.

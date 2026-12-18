@@ -83,6 +83,9 @@ g.i18n.t = (k, v) => ({
 r.ok = g.waitReasonHtml({ status: 'queued', last_error_code: 'tq.block.resources', block_reason: '' });
 r.bad = g.waitReasonHtml({ status: 'queued', last_error_code: 'tq.block.deps', block_reason: 'dead dependency <x>' });
 r.noText = g.waitReasonHtml({ status: 'failed', last_error_code: '', block_reason: '' });
+r.chip = g.blockerChip('tq.block.thermal', 'GPU at 82 °C (limit gpu_temp_max_c=80; starts below 77 °C)');
+r.vram = g.blockerChip('tq.block.resources', 'need 4.2 GiB VRAM, 1.0 free');
+r.retry = g.blockerChip('tq.block.backoff', 'retry backoff: 30s left after failed runs');
 """)
     )
     assert out["running"] == "" and out["empty"] == "" and out["noText"] == ""
@@ -91,6 +94,9 @@ r.noText = g.waitReasonHtml({ status: 'failed', last_error_code: '', block_reaso
     assert (
         "wait-bad" in out["bad"] and "dead dependency &lt;x&gt;" in out["bad"] and "tq.block.deps — dead" in out["bad"]
     )
+    assert "blocker-chip" in out["chip"] and "Cooling 82→77°C" in out["chip"]
+    assert "VRAM 4.2/1.0" in out["vram"]
+    assert "Retry 30s" in out["retry"]
 
 
 def test_res_copy_button_and_sort_header_marks():

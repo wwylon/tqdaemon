@@ -45,6 +45,8 @@ Tasks
   tq submit <yaml> --project P      Alias for add
   tq run [--project P] [--ram GiB] [--vram GiB] [--cpu N] [--follow] -- <cmd…>
                                     One-off: write ad-hoc YAML + enqueue (cwd project if --project omitted)
+  tq wrap [--project P] [--ram GiB] [--gpu Ng|Ngb] [--vram GiB] [--cpu N] [--follow] -- <cmd…>
+                                    Alias of run; `--gpu 4gb` sets VRAM (C-030)
   tq validate [--fix] [--deep] [--json] [--project P] [path.yaml]  Lint YAMLs; --fix rewrites legacy keys; --deep also checks command, deps, host fit
   tq stop <project/task_id> [--force]  Graceful stop (checkpoints first)
   tq stop <project/task_id> --now   Hard stop: kill the process tree immediately (also --project P --now)
@@ -87,7 +89,7 @@ Tasks
   tq metrics <project/task_id> [--json] [--samples N]  UI/MCP progress payload
 
 Projects
-  tq init [NAME] [--root DIR]       Register DIR (default: current folder) as a project; creates its queue folder
+  tq init [NAME] [--root DIR] [--template NAME]  Register DIR as a project; optional recipe YAML (see --list-templates)
   tq projects [--validate]          List registered projects
   tq set tree|show|assign|clear|rename|freeze|…  Project-set tree (not task group:)
   tq resync <project> [--worker ID] Force allowlisted file re-sync to workers
@@ -102,6 +104,7 @@ Projects
 
 Workers / power
   tq worker list                    Registered workers
+  tq worker why <worker_id> <project/task_id>  Why this worker can/cannot accept that task
   tq worker remove <worker_id>      Deregister a worker
   tq worker build-wheel             Wheel for worker auto-upgrade
   tq worker config-master --host H  Emit join YAML for a worker (secret)
@@ -154,8 +157,10 @@ from tqdaemon._cli_project import *
 from tqdaemon._cli_task import *
 from tqdaemon._cli_worker import *
 from tqdaemon.flagparse import FlagError, parse_flags
+from tqdaemon.init_templates import TEMPLATES, apply_template, list_templates
 from tqdaemon.mutations import approve_op
 from tqdaemon.project_init import InitError, register
+from tqdaemon.worker_accept import diagnose_worker_accept
 
 # ── arg helpers (shared by command wrappers) ─────────────────────────────────
 
@@ -491,6 +496,12 @@ def _cmd_add(home: Path, rest: list[str]) -> int:
         return 1
     cmd_add(home, rest2[0], project)
     return 0
+
+
+def _cmd_wrap(home: Path, rest: list[str]) -> int:
+    from tqdaemon._cli_run import cmd_wrap
+
+    return cmd_wrap(home, rest)
 
 
 def _cmd_run(home: Path, rest: list[str]) -> int:
@@ -1252,14 +1263,22 @@ def _cmd_resync(home: Path, rest: list[str]) -> int:
 
 
 def _cmd_init(home: Path, rest: list[str]) -> int:
-    usage = "tq init [NAME] [--root DIR]"
+    usage = "tq init [NAME] [--root DIR] [--template NAME]"
     try:
-        opts, pos = parse_flags(rest, bools=(), values=("root",))
+        opts, pos = parse_flags(rest, bools=("list-templates",), values=("root", "template"))
     except FlagError as exc:
         print(f"Error: {exc}. Usage: {usage}")
         return 2
+    if opts.get("list-templates"):
+        for tid in list_templates():
+            print(tid)
+        return 0
     if len(pos) > 1 or (pos and str(pos[0]).startswith("-")):
         print(f"Usage: {usage}")
+        return 2
+    template = opts.get("template")
+    if template and template not in TEMPLATES:
+        print(f"Error: unknown template {template!r}. Choose one of: {', '.join(list_templates())}")
         return 2
     try:
         name, queue_dir = register(home, Path(opts["root"] or Path.cwd()), pos[0] if pos else None)
@@ -1267,6 +1286,14 @@ def _cmd_init(home: Path, rest: list[str]) -> int:
         print(f"Error: {exc}")
         return 1
     print(f"Registered project {name!r}; queue folder {queue_dir}")
+    if template:
+        root = Path(opts["root"] or Path.cwd()).resolve()
+        written = apply_template(root, template)
+        for path in written:
+            print(f"Template {template!r}: wrote {path}")
+        if not written:
+            print(f"Template {template!r}: files already present (skipped)")
+        print(f"Edit YAML under {queue_dir}, set enabled: true, then tq sync")
     print(f"Next: tq start   then   tq run --project {name} -- <command>   (see tq status)")
     return 0
 
@@ -1457,12 +1484,51 @@ def _worker_outbox_cmd(home: Path, rest: list[str]) -> int:
     return cmd_worker_outbox(home, clear_quarantine="--clear-quarantine" in rest)
 
 
+def _worker_why_cmd(home: Path, rest: list[str]) -> int:
+    """tq worker why <worker_id> <project/task_id> [--json]"""
+    args = [a for a in rest[1:] if a != "--json"]
+    as_json = "--json" in rest
+    if len(args) < 2 or "/" not in args[1]:
+        print("Usage: tq worker why <worker_id> <project/task_id> [--json]")
+        return 2
+    worker_id, ref = args[0], args[1]
+    project, task_id = ref.split("/", 1)
+    dbp = _db(home)
+    if not dbp.is_file():
+        print("No queue database yet.", file=sys.stderr)
+        return 1
+    from tqdaemon.db import open_db
+
+    conn = open_db(dbp, migrate=False)
+    try:
+        result = diagnose_worker_accept(conn, worker_id, project, task_id)
+    finally:
+        conn.close()
+    if as_json:
+        import json
+
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        status = "can accept" if result.get("can_accept") else "cannot accept"
+        print(f"{worker_id} {status} {project}/{task_id} (health={result.get('health')})")
+        for b in result.get("blockers") or []:
+            gate = b.get("gate") or "?"
+            reason = b.get("reason") or ""
+            code = b.get("code") or ""
+            suffix = f" [{code}]" if code else ""
+            print(f"  - {gate}: {reason}{suffix}")
+    if not result.get("ok"):
+        return 1
+    return 0 if result.get("can_accept") else 1
+
+
 _WORKER_SUBCOMMANDS = {
     "list": lambda home, rest: cmd_worker_list(home),
     "sync": _worker_sync_cmd,
     "remove": _worker_remove_cmd,
     "outbox": _worker_outbox_cmd,
     "doctor": _worker_doctor_cmd,
+    "why": _worker_why_cmd,
     "install-service": lambda home, rest: _worker_service_cmd(home, rest),
     "uninstall-service": lambda home, rest: _worker_service_cmd(home, rest),
     "build-wheel": lambda home, rest: cmd_worker_build_wheel(home),
@@ -2050,6 +2116,7 @@ COMMANDS: dict[str, Callable[[Path, list[str]], int]] = {
     "add": _cmd_add,
     "submit": _cmd_add,
     "run": _cmd_run,
+    "wrap": _cmd_wrap,
     "stop": _cmd_stop,
     "suspend": _cmd_suspend,
     "approve": _cmd_approve,

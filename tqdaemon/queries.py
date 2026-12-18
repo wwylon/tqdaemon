@@ -499,7 +499,7 @@ def list_attention(
     sql = (
         "SELECT t.project, t.task_id, t.status, t.last_error_code, t.block_reason, "
         "t.started_by, t.updated_at, "
-        "r.started_at, r.finished_at "
+        "r.started_at, r.finished_at, r.log_path "
         "FROM tasks t "
         "LEFT JOIN runs r ON r.run_id = ("
         "  SELECT run_id FROM runs WHERE project = t.project AND task_id = t.task_id "
@@ -522,6 +522,9 @@ def list_attention(
     params.append(limit)
     from datetime import datetime
 
+    from tqdaemon.log_issues import extract_error_excerpt
+    from tqdaemon.logio import tail_log_lines
+
     _now = datetime.now(UTC)
     items: list[dict[str, Any]] = []
     for row in conn.execute(sql, params).fetchall():
@@ -541,6 +544,16 @@ def list_attention(
         except (TypeError, ValueError):
             pass
         d["elapsed_sec"] = elapsed_sec
+        # C-014: same root-cause excerpt as diagnose / task card.
+        log_path = d.pop("log_path", None)
+        excerpt = None
+        if log_path:
+            try:
+                excerpt = extract_error_excerpt(tail_log_lines(log_path, 400))
+            except (OSError, TypeError, ValueError):
+                excerpt = None
+        if excerpt:
+            d["error_excerpt"] = excerpt
         items.append(d)
     return items
 

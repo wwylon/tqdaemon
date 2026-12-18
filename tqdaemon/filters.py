@@ -17,6 +17,7 @@ import psutil
 
 from tqdaemon import errors as tqerr
 from tqdaemon import host_load
+from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon.cron import parse_windows, window_wait_min
 from tqdaemon.db import (
     is_project_paused,
@@ -154,6 +155,7 @@ class Occupancy:
     # project -> project/task_id of a running exclusive_project holder
     exclusive_projects: dict[str, str] = field(default_factory=dict)
     n_running_by_proj: dict[str, int] = field(default_factory=dict)
+    n_running_by_operator: dict[str, int] = field(default_factory=dict)
     cpu_by_proj: dict[str, float] = field(default_factory=dict)
     ram_by_proj: dict[str, float] = field(default_factory=dict)
     gpu_by_proj: dict[str, float] = field(default_factory=dict)
@@ -189,6 +191,14 @@ class FilterContext(Occupancy):
     slow_host_sec: float = 0.0  # host_load: no new starts while the daemon's self-check is this slow (0 = off)
     # Subtree total reached in an ancestor project set (set_caps.SetCapChecker), else None.
     set_block: str | None = None
+    # C-036: per-operator quotas (0 cap = off).
+    operator_max_running: int = 0
+    operator_max_gpu_hours_day: float = 0.0
+    operator_max_failed_day: int = 0
+    operator_max_wall_hours_day: float = 0.0
+    operator_gpu_hours_today: dict[str, float] = field(default_factory=dict)
+    operator_failed_today: dict[str, int] = field(default_factory=dict)
+    operator_wall_hours_today: dict[str, float] = field(default_factory=dict)
 
 
 def build_filter_context(
@@ -208,6 +218,9 @@ def build_filter_context(
     min_reserved_others: int = 0,
     backoff_left_sec: float = 0.0,
     set_block: str | None = None,
+    operator_gpu_hours_today: dict[str, float] | None = None,
+    operator_failed_today: dict[str, int] | None = None,
+    operator_wall_hours_today: dict[str, float] | None = None,
 ) -> FilterContext:
     """Construct a FilterContext from occupancy + config dicts.
 
@@ -221,6 +234,7 @@ def build_filter_context(
         exclusive_task=occupancy.get("exclusive_task") or "",
         exclusive_projects=occupancy.get("exclusive_projects") or {},
         n_running_by_proj=occupancy["n_running_by_proj"],
+        n_running_by_operator=occupancy.get("n_running_by_operator") or {},
         cpu_by_proj=occupancy["cpu_by_proj"],
         ram_by_proj=occupancy["ram_by_proj"],
         gpu_by_proj=occupancy["gpu_by_proj"],
@@ -248,6 +262,13 @@ def build_filter_context(
         min_reserved_others=min_reserved_others,
         backoff_left_sec=backoff_left_sec,
         set_block=set_block,
+        operator_max_running=int(config.get("operator_max_running") or 0),
+        operator_max_gpu_hours_day=float(config.get("operator_max_gpu_hours_day") or 0),
+        operator_max_failed_day=int(config.get("operator_max_failed_day") or 0),
+        operator_max_wall_hours_day=float(config.get("operator_max_wall_hours_day") or 0),
+        operator_gpu_hours_today=operator_gpu_hours_today or {},
+        operator_failed_today=operator_failed_today or {},
+        operator_wall_hours_today=operator_wall_hours_today or {},
     )
 
 
@@ -654,7 +675,7 @@ def filter_thermal(node: Node, ctx: FilterContext, *, gpu: float) -> FilterResul
         hot = True
     elif temp < limit - _THERMAL_HYSTERESIS_C:
         hot = False
-    _THERMAL_HOT[node.node_id] = hot
+    put_bounded(_THERMAL_HOT, node.node_id, hot, maxsize=bounds_maxsize("tqdaemon.filters", "_THERMAL_HOT"))
     if not hot:
         return FilterResult.accept()
     return FilterResult.reject(
@@ -793,6 +814,40 @@ def filter_project_min(ctx: FilterContext) -> FilterResult:
             f"slots reserved for other projects' min_tasks "
             f"({ctx.min_reserved_others} held, {ctx.n_running}/{ctx.g_max_tasks} running)",
             tqerr.BLOCK_RESOURCES,
+        )
+    return FilterResult.accept()
+
+
+def filter_operator_quota(row: Any, ctx: FilterContext, *, gpu: float) -> FilterResult:
+    """C-036: block when ``started_by`` has hit a configured operator/agent quota."""
+    op = str(_row_get(row, "started_by", "") or "").strip()
+    if not op:
+        return FilterResult.accept()
+    max_r = int(ctx.operator_max_running or 0)
+    if max_r > 0 and int(ctx.n_running_by_operator.get(op, 0)) >= max_r:
+        return FilterResult.reject(
+            f"operator {op!r} max_running={max_r} reached",
+            tqerr.BLOCK_OPERATOR_QUOTA,
+        )
+    max_g = float(ctx.operator_max_gpu_hours_day or 0)
+    if gpu > 0 and max_g > 0 and float(ctx.operator_gpu_hours_today.get(op, 0.0)) >= max_g:
+        return FilterResult.reject(
+            f"operator {op!r} max_gpu_hours_day={max_g:g} reached "
+            f"({float(ctx.operator_gpu_hours_today.get(op, 0.0)):.2f} h used today, UTC)",
+            tqerr.BLOCK_OPERATOR_QUOTA,
+        )
+    max_f = int(ctx.operator_max_failed_day or 0)
+    if max_f > 0 and int(ctx.operator_failed_today.get(op, 0)) >= max_f:
+        return FilterResult.reject(
+            f"operator {op!r} max_failed_day={max_f} reached today (UTC)",
+            tqerr.BLOCK_OPERATOR_QUOTA,
+        )
+    max_w = float(ctx.operator_max_wall_hours_day or 0)
+    if max_w > 0 and float(ctx.operator_wall_hours_today.get(op, 0.0)) >= max_w:
+        return FilterResult.reject(
+            f"operator {op!r} max_wall_hours_day={max_w:g} reached "
+            f"({float(ctx.operator_wall_hours_today.get(op, 0.0)):.2f} h used today, UTC)",
+            tqerr.BLOCK_OPERATOR_QUOTA,
         )
     return FilterResult.accept()
 
@@ -999,7 +1054,7 @@ def filter_node_capacity(node: Node, ctx: FilterContext, *, cpu: float, ram: flo
     return FilterResult.accept()
 
 
-def filter_task(
+def evaluate_task(
     row: Any,
     node: Node,
     ctx: FilterContext,
@@ -1009,7 +1064,12 @@ def filter_task(
     gpu: float,
     attempt_count: int | None = None,
 ) -> FilterResult:
-    """Hard filters shared by the local master and remote workers (P2)."""
+    """Pure admission decision (C-039): shared by live tick, ``tq plan``, and ``tq why``.
+
+    Callers that start work (local tick / worker claim) mutate occupancy after accept;
+    dry-run callers only read the result. Service / P6 hold probes stay caller-supplied
+    on ``ctx`` (leave ``svc_block`` unset to skip).
+    """
     if _row_get(row, "requires_stable", False) and not node.stable:
         return FilterResult.reject(
             "node not stable (requires_stable=true)",
@@ -1046,6 +1106,7 @@ def filter_task(
         filter_global_limits(ctx, cpu=cpu, ram=ram),
         filter_project_min(ctx),
         filter_project_limits(row, ctx, cpu=cpu, ram=ram, gpu=gpu),
+        filter_operator_quota(row, ctx, gpu=gpu),
         filter_set_caps(ctx),
         filter_deps(row, ctx),
         filter_mutex(row, ctx),
@@ -1058,3 +1119,17 @@ def filter_task(
         if not step.ok:
             return step
     return FilterResult.accept()
+
+
+def filter_task(
+    row: Any,
+    node: Node,
+    ctx: FilterContext,
+    *,
+    cpu: float,
+    ram: float,
+    gpu: float,
+    attempt_count: int | None = None,
+) -> FilterResult:
+    """Hard filters shared by the local master and remote workers (alias of ``evaluate_task``)."""
+    return evaluate_task(row, node, ctx, cpu=cpu, ram=ram, gpu=gpu, attempt_count=attempt_count)

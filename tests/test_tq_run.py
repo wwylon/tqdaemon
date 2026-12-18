@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from tqdaemon._cli_run import build_run_yaml, cmd_run, project_from_cwd
+from tqdaemon._cli_run import _parse_gib, build_run_yaml, cmd_run, cmd_wrap, project_from_cwd
 from tqdaemon.config import DEFAULT_QUEUE_DIR, Project
 from tqdaemon.db import open_db
 from tqdaemon.submit import submit_yaml_to_queue
@@ -77,6 +77,30 @@ def test_cmd_run_no_project(tmp_path: Path, capsys) -> None:
     rc = cmd_run(home, ["--", "python", "-c", "1"])
     assert rc == 1
     assert "no --project" in capsys.readouterr().err
+
+
+def test_parse_gib() -> None:
+    assert _parse_gib("4") == 4.0
+    assert _parse_gib("4gb") == 4.0
+    assert _parse_gib("4GiB") == 4.0
+    assert _parse_gib("1.5g") == 1.5
+
+
+def test_cmd_wrap_gpu_alias(tmp_path: Path, capsys, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "projects.yaml").write_text("projects: {}\n", encoding="utf-8")
+
+    def fake_via(home_arg, method, path, body=None, timeout=None):  # noqa: ANN001
+        doc = yaml.safe_load(body["yaml_text"])
+        assert doc["resources"]["gpu_vram_gib"] == 4.0
+        assert doc["description"].startswith("tq wrap:")
+        return {"ok": True, "task_ids": [doc["task_id"]]}
+
+    monkeypatch.setattr("tqdaemon.master_client.via_master", fake_via)
+    rc = cmd_wrap(home, ["--project", "p", "--gpu", "4gb", "--", "pytest", "-q"])
+    assert rc == 0
+    assert "Queued: p/run-" in capsys.readouterr().out
 
 
 def test_submit_built_yaml(tmp_path: Path) -> None:

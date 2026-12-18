@@ -43,7 +43,7 @@ def test_ttl_expiry_and_dead_holder_expire_active_leases(tmp_path: Path, monkeyp
     dead = leases.create_lease(conn, vram_gib=1.0, pid=999999)
     live = leases.create_lease(conn, vram_gib=1.0, pid=os.getpid())
     leases.grant_waiting(conn, 10.0)
-    monkeypatch.setattr(leases, "_pid_alive", lambda pid: pid != 999999)
+    monkeypatch.setattr(leases, "_pid_alive", lambda pid, ctime=None: pid != 999999)
     later = datetime.now(UTC) + timedelta(seconds=120)
     leases.expire_stale(conn, now=later)
     assert leases.get_lease(conn, ttl)["status"] == "expired"
@@ -55,7 +55,7 @@ def test_live_holder_keeps_lease_until_ttl(tmp_path: Path, monkeypatch) -> None:
     conn = _conn(tmp_path)
     live = leases.create_lease(conn, vram_gib=1.0, ttl_sec=600, pid=os.getpid())
     leases.grant_waiting(conn, 10.0)
-    monkeypatch.setattr(leases, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(leases, "_pid_alive", lambda pid, ctime=None: True)
     assert leases.expire_stale(conn, now=datetime.now(UTC) + timedelta(seconds=30)) == 0
     assert leases.get_lease(conn, live)["status"] == "active"
 
@@ -65,6 +65,21 @@ def test_invalid_lease_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         leases.create_lease(_conn(tmp_path), vram_gib=0)
+
+
+def test_c044_holder_identity_and_epoch_cas(tmp_path: Path) -> None:
+    conn = _conn(tmp_path)
+    lid = leases.create_lease(conn, vram_gib=1.0, pid=os.getpid(), holder_host="box", holder_instance="inst-a")
+    row = leases.get_lease(conn, lid)
+    assert row["holder_host"] == "box" and row["holder_instance"] == "inst-a"
+    assert int(row["epoch"]) == 0
+    assert leases.grant_waiting(conn, 10.0) == [lid]
+    row = leases.get_lease(conn, lid)
+    assert int(row["epoch"]) == 1
+    assert leases.release_lease(conn, lid, epoch=0) is False  # stale fencing token
+    assert leases.get_lease(conn, lid)["status"] == "active"
+    assert leases.release_lease(conn, lid, epoch=1) is True
+    assert leases.get_lease(conn, lid)["status"] == "released"
 
 
 def test_active_leases_count_against_running_task_budget() -> None:

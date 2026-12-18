@@ -314,6 +314,7 @@ _UPSERT_TASK_COLUMNS = (
     "run_window",
     "progress_timeout_sec",
     "requires_approval",
+    "preempt",
 )
 # Not refreshed from YAML on conflict: identity, live status (CASE below), first-enqueue time.
 _UPSERT_KEEP = frozenset({"project", "task_id", "status", "enqueued_at", "predicted_duration_sec"})
@@ -419,6 +420,7 @@ def _upsert_task_params(task: QueueTask) -> tuple:
         task.run_window or "",
         task.progress_timeout_sec,
         int(task.requires_approval),
+        json.dumps(task.preempt or {}),
     )
 
 
@@ -1199,6 +1201,61 @@ def apply_cap_auto_retry(conn: sqlite3.Connection, project: str, task_id: str) -
     return "queued"
 
 
+def apply_transient_auto_retry(
+    conn: sqlite3.Connection,
+    project: str,
+    task_id: str,
+    *,
+    signature: dict[str, Any],
+) -> str:
+    """Re-queue a failed run when the failure looks transient and ``max_attempts`` allows (C-032).
+
+    Returns ``queued``, ``exhausted``, ``skipped``, or ``deterministic``.
+    Optionally bumps declared RAM/VRAM when ``signature['bump']`` is set.
+    """
+    if not signature.get("retry"):
+        return "deterministic" if signature.get("kind") == "deterministic" else "skipped"
+    row = get_task(conn, project, task_id)
+    if row is None:
+        return "skipped"
+    try:
+        max_a = int(row["max_attempts"] or 0)
+    except (KeyError, IndexError, TypeError):
+        max_a = 0
+    if max_a <= 0:
+        return "skipped"  # opt-in: only when the task declares a retry budget
+    failed_n = failed_attempt_count(conn, project, task_id)
+    if failed_n >= max_a:
+        return "exhausted"
+
+    bump = signature.get("bump")
+    if bump in ("ram", "vram"):
+        try:
+            res = dict(row_resources(row))
+            key = "ram_gib" if bump == "ram" else "gpu_vram_gib"
+            cur_v = float(res.get(key) or 0.0)
+            if cur_v > 0:
+                res[key] = round(cur_v * 1.25, 3)
+                conn.execute(
+                    "UPDATE tasks SET resources = ?, updated_at = ? WHERE project = ? AND task_id = ?",
+                    (json.dumps(res), _now(), project, task_id),
+                )
+        except Exception:  # noqa: BLE001, S110 - bump is best-effort
+            pass
+
+    sig = str(signature.get("signature") or "transient")
+    cur = conn.execute(
+        "UPDATE tasks SET status = 'queued', stop_requested = 0, "
+        "last_error_code = NULL, block_reason = ?, updated_at = ? "
+        "WHERE project = ? AND task_id = ? AND status = 'failed'",
+        (f"auto-retry after {sig}", _now(), project, task_id),
+    )
+    conn.commit()
+    if (cur.rowcount or 0) == 0:
+        return "skipped"
+    return "queued"
+
+
 def unmet_dependency_label(
     conn: sqlite3.Connection,
     project: str,
@@ -1564,6 +1621,7 @@ def write_control_action(
     until: float | None = None,
     duration_sec: float | None = None,
     reason: str | None = None,
+    extra: dict | None = None,
 ) -> Path:
     """Write cooperative control JSON for a running task (``requested_by`` names who asked, for the log).
 
@@ -1582,6 +1640,8 @@ def write_control_action(
         payload["requested_by"] = str(requested_by)[:120]
     if reason:
         payload["reason"] = str(reason)[:200]
+    for k, v in (extra or {}).items():  # e.g. suspend {mode: at_checkpoint, deadline}; never overrides action
+        payload.setdefault(str(k), v)
     if action == "hold":
         now = _time.time()
         if until is not None:

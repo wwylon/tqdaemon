@@ -1,4 +1,6 @@
 {
+  "task.preemptibleBadge": "可抢占",
+  "task.preemptibleTitle": "可为优先级高 10 以上的任务暂停；之后从检查点继续",
   "app.title": "任务队列",
   "nav.queue": "队列",
   "nav.dashboard": "仪表板",
@@ -1050,5 +1052,21 @@
   "onboard.yamlHint": "或者将 YAML 任务放入项目的 experiments/operator_queue/ 文件夹。",
   "resources.updatedAt": "更新于 {time}",
   "filter.waiting": "等待中",
-  "filter.paused": "已暂停"
+  "filter.paused": "已暂停",
+  "drawer.checkpointDest": "Destination path (relative to project root)",
+  "drawer.checkpointRestore": "Restore…",
+  "drawer.checkpointRestoreTitle": "Restore checkpoint",
+  "drawer.checkpointRestored": "Restored to {path}",
+  "drawer.checkpoints": "Checkpoints",
+  "drawer.checkpointsEmpty": "No checkpoint files found under this project.",
+  "drawer.checkpointsLoading": "Loading checkpoints…",
+  "drawer.clone": "Clone…",
+  "drawer.cloneModalTitle": "Clone task",
+  "drawer.cloneNewId": "New task id",
+  "drawer.clonePriority": "Priority (optional)",
+  "drawer.cloneRam": "RAM GiB (optional)",
+  "drawer.cloneSubmit": "Clone",
+  "drawer.cloneTitle": "Copy this task to a new id with optional RAM/VRAM/priority overrides",
+  "drawer.cloneVram": "VRAM GiB (optional)",
+  "toast.cloned": "Cloned as {id}"
 }

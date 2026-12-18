@@ -32,6 +32,7 @@ for step in range(start, total):
 | `progress` / `metric` | `(N%)` and `TQ_METRIC` lines the daemon parses |
 | `maybe_suspend` / `maybe_hold` | Cooperative control via `TQ_CONTROL_FILE` |
 | `EXIT_SUSPENDED` (75) | Status `suspended`; pair with YAML `resume_args` |
+| `on_suspend(fn)` / `suspend_request()` | Save just before the suspend exit; read `mode` (`suspend` / `at_checkpoint`) and `deadline` of a pending suspend (C++: `tq::on_suspend`, `tq::suspend_mode`) |
 | `CheckpointCadence` | Work units **or** ~10 min; `reset()` after save |
 | `save_checkpoint` / `load_checkpoint` | Atomic JSON I/O |
 | `progress_loop` | Iterable wrapper with rate-limited progress + suspend |

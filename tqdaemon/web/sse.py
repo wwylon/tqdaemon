@@ -7,6 +7,8 @@ import threading
 import time as _time_mod
 from typing import Any
 
+from tqdaemon._caches import bounds_maxsize, put_bounded
+
 # Broad shared namespace so method bodies keep working with minimal churn.
 from .deps import (
     _slim_status_payload,
@@ -118,7 +120,12 @@ class SSEMixin:
                     return entry["data"]
             fresh = self._get_status()
             with _status_snap_lock:
-                _status_snap_by_db[db_key] = {"ts": _time_mod.monotonic(), "data": fresh}
+                put_bounded(
+                    _status_snap_by_db,
+                    db_key,
+                    {"ts": _time_mod.monotonic(), "data": fresh},
+                    maxsize=bounds_maxsize("tqdaemon.web.sse", "_status_snap_by_db"),
+                )
             return fresh
 
     def _stream_log_sse(self, run_id: int) -> None:

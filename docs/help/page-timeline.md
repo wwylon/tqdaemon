@@ -10,7 +10,7 @@ guide_anchors:
 
 **Timeline** projects what is likely to run next. It is a **forecast**, not a replay of past runs.
 
-Each bar is one queued, running, or soon-to-fire cron task. Bars share a forward time axis (`now` → the selected window: 6h, 24h, 72h, or 7 days). Overlapping bars mean the forecast expects parallel work under global and per-project concurrency limits (`max_running_tasks` / `max_concurrent_tasks`, project `max_tasks`, CPU/RAM/VRAM caps), plus `depends_on` / `exclusive` gates.
+Each bar is one queued, running, or soon-to-fire cron task. Bars share a forward time axis (`now` → the selected window: 6h, 24h, 72h, or 7 days). Overlapping bars mean the forecast expects parallel work under global and per-project concurrency limits (`max_running_tasks` / `max_concurrent_tasks`, project `max_tasks`, CPU/RAM/VRAM caps), plus `depends_on` / `exclusive` gates (including **drain**: while the top queued task is `exclusive` / `exclusive_project` and cannot start yet, the forecast does not pack other work into those slots — same as the live scheduler).
 
 **Duration** comes from history when available (task p50), else similar task names in the same project, else the average of known task durations, else a fixed placeholder. Hover a bar for estimate source, lane, and kind. The header shows predicted **bunch end** (when the last projected bar finishes).
 

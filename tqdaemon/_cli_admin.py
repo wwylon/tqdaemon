@@ -138,6 +138,39 @@ def _tell_projects(home: Path, kind: str, title: str, summary: str) -> None:
         print(f"warn: could not notify projects: {exc}", file=sys.stderr)
 
 
+def _tell_projects_of_shutdown(home: Path, *, keep_runs: bool) -> None:
+    """``platform.shutdown`` to each project with a running task, naming its tasks; idle projects are not told."""
+    by_project: dict[str, list[str]] = {}
+    for key in _running_runs(home):
+        project, _, task = key.partition("/")
+        by_project.setdefault(project, []).append(task)
+    if not by_project:
+        return
+    try:
+        from tqdaemon.messages import broadcast
+    except Exception as exc:  # noqa: BLE001 - never block a stop on messaging
+        print(f"warn: could not notify projects: {exc}", file=sys.stderr)
+        return
+    what = (
+        "Runs that can be adopted keep going under the next daemon; the others are stopped and re-queued."
+        if keep_runs
+        else "They are stopped and re-queued; they start again after the daemon is back."
+    )
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    for project, tasks in sorted(by_project.items()):
+        shown = ", ".join(tasks[:10]) + (f", +{len(tasks) - 10} more" if len(tasks) > 10 else "")
+        try:
+            broadcast(
+                home,
+                "platform.shutdown",
+                title=f"tqdaemon is shutting down ({stamp})",
+                summary=f"Running: {shown}. {what}",
+                projects=[project],
+            )
+        except Exception as exc:  # noqa: BLE001 - never block a stop on messaging
+            print(f"warn: could not notify {project}: {exc}", file=sys.stderr)
+
+
 def _stop_all_tasks(home: Path, *, timeout_sec: float) -> bool:
     """Gracefully stop every running task and wait. True once nothing is running (they stay interrupted)."""
     running = _running_runs(home)
@@ -179,12 +212,7 @@ def cmd_stop_daemon(home: Path, *, force: bool = False, keep_runs: bool = False,
         from tqdaemon.adopt import request_keep_runs
 
         request_keep_runs(home)  # adoptable runs survive; the next daemon adopts them
-    _tell_projects(
-        home,
-        "platform.shutdown",
-        "tqdaemon is shutting down",
-        "Running tasks are handed to the next daemon." if keep_runs else "Running tasks are stopped and re-queued.",
-    )
+    _tell_projects_of_shutdown(home, keep_runs=keep_runs)
     import signal
 
     if sys.platform == "win32":

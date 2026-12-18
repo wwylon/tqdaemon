@@ -49,6 +49,31 @@ for step in range(start, 1000):
         cadence.reset()
 ```
 
+### Save on suspend (`on_suspend`), and preemptible tasks
+
+`tq.on_suspend(fn)` runs `fn` just before a cooperative suspend exits 75, so a stop (operator, wall-clock cap,
+eviction, preemption) loses no work since the last periodic save. `maybe_suspend()` is called between units, so the
+state you save there is a clean unit boundary:
+
+```python
+state = {"step": start}
+
+@tq.on_suspend
+def _save() -> None:
+    tq.save_checkpoint(ckpt, {"step": state["step"]})
+
+for step in range(start, 1000):
+    state["step"] = step
+    tq.maybe_suspend()  # a suspend saves step, then exits 75
+    # … do work …
+```
+
+A long job that should give way to urgent work declares `preemptible: true` (with `resume_args`). With
+`preempt_mode: at_checkpoint` the control file also carries `mode: at_checkpoint` and a `deadline`
+(`tq.suspend_request()` returns both): finish the current unit, save, exit 75 before the deadline
+(config `preempt_checkpoint_wait_sec`, default 15 min); only then is the run stopped. A task that twice in a week
+does not exit 75 when paused stops being preempted. C++: `tq::on_suspend([]{ … })` and `tq::suspend_mode()`.
+
 ### C++ twin
 
 ```cpp

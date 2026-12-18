@@ -65,6 +65,41 @@ export function friendlyErrorText(code, reason) {
   return code || '';
 }
 
+/** C-038: short numeric wait chip (`VRAM 4.2`, `Cooling 82°C`, `Retry 30s`) from code+reason. */
+export function blockerChip(code, reason) {
+  const c = String(code || '');
+  const r = String(reason || '');
+  if (!c.startsWith('tq.block.') && !r) return '';
+  let label = '';
+  const cool = r.match(/GPU at\s+(\d+(?:\.\d+)?)\s*°?\s*C/i);
+  if (c === 'tq.block.thermal' || cool) {
+    const lim = r.match(/gpu_temp_max_c\s*=\s*(\d+(?:\.\d+)?)/i);
+    if (cool && lim) {
+      const open = Math.max(0, Number(lim[1]) - 3);
+      label = `Cooling ${cool[1]}→${open}°C`;
+    } else if (cool) label = `Cooling ${cool[1]}°C`;
+    else label = 'Cooling';
+  } else if (/vram|GPU/i.test(r) && /need\s+([\d.]+)/i.test(r)) {
+    const need = r.match(/need\s+([\d.]+)/i);
+    const free = r.match(/([\d.]+)\s+free/i);
+    label = need && free ? `VRAM ${need[1]}/${free[1]}` : (need ? `VRAM ${need[1]}` : 'VRAM');
+  } else if (/RAM/i.test(r) && /need\s+([\d.]+)/i.test(r)) {
+    const need = r.match(/need\s+([\d.]+)/i);
+    const free = r.match(/([\d.]+)\s+free/i);
+    label = need && free ? `RAM ${need[1]}/${free[1]}` : (need ? `RAM ${need[1]}` : 'RAM');
+  } else if (c === 'tq.block.backoff' || /retry backoff/i.test(r)) {
+    const sec = r.match(/(\d+)\s*s\s+left/i);
+    label = sec ? `Retry ${sec[1]}s` : 'Retry';
+  } else if (c === 'tq.block.pool' || /^pool /i.test(r)) {
+    const m = r.match(/pool\s+([^\s:]+)/i);
+    label = m ? `Pool ${m[1]}` : 'Pool';
+  } else if (c.startsWith('tq.block.')) {
+    label = c.slice('tq.block.'.length).replace(/_/g, ' ');
+  }
+  if (!label) return '';
+  return `<span class="blocker-chip">${escHtml(label)}</span>`;
+}
+
 export function waitReasonHtml(t) {
   const code = t.last_error_code || '';
   const reason = t.block_reason || '';
@@ -81,9 +116,10 @@ export function waitReasonHtml(t) {
   const tip = [code, reason].filter(Boolean).join(' — ');
   const kind = _waitKind(code, reason);
   const kindCls = kind === 'ok' ? 'wait-ok' : (kind === 'bad' ? 'wait-bad' : 'wait-attn');
+  const chip = t.status === 'queued' ? blockerChip(code, reason) : '';
   // Queued rows: hover asks the scheduler for the live "why" (components/whyhover.js).
   const why = t.status === 'queued' && t.project && t.task_id ? ` data-why="${escHtml(t.project + '/' + t.task_id)}"` : '';
-  return `<div class="wait-reason ${kindCls}" title="${escHtml(tip)}"${why}>${escHtml(text)}</div>`;
+  return `<div class="wait-reason ${kindCls}" title="${escHtml(tip)}"${why}>${chip}${escHtml(text)}</div>`;
 }
 export function res(resources, peakRam = null, peakVram = null) {
   const parts = [];

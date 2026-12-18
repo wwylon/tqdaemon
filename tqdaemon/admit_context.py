@@ -17,7 +17,20 @@ from tqdaemon.sched_score import order_queued
 class AdmitProjectCaches:
     """Mutable caches keyed by project / (project, task) / services JSON."""
 
-    __slots__ = ("frozen", "paused", "limits", "est", "svc", "svc_code", "set_paths", "_all_set_limits", "_set_checker")
+    __slots__ = (
+        "frozen",
+        "paused",
+        "limits",
+        "est",
+        "svc",
+        "svc_code",
+        "set_paths",
+        "_all_set_limits",
+        "_set_checker",
+        "_op_gpu_hours",
+        "_op_failed",
+        "_op_wall_hours",
+    )
 
     def __init__(self, set_paths: dict[str, str | None] | None = None) -> None:
         self.frozen: dict[str, bool] = {}
@@ -29,6 +42,9 @@ class AdmitProjectCaches:
         self.set_paths: dict[str, str | None] = dict(set_paths or {})
         self._all_set_limits: dict[str, dict] | None = None
         self._set_checker: Any = None
+        self._op_gpu_hours: dict[str, float] | None = None
+        self._op_failed: dict[str, int] | None = None
+        self._op_wall_hours: dict[str, float] | None = None
 
     def set_checker(self, conn: Any) -> Any:
         """Lazily built SetCapChecker (subtree totals of project sets) for this claim/tick."""
@@ -218,6 +234,30 @@ def build_admit_context(
     )
     if backoff_left_sec is None:
         backoff_left_sec = _backoff_left(conn, row) if row_value(row, "retry_backoff_sec", 0) else 0.0
+    if float(config.get("operator_max_gpu_hours_day") or 0) > 0:
+        if caches._op_gpu_hours is None:
+            from tqdaemon.operator_quotas import operator_gpu_hours_today
+
+            caches._op_gpu_hours = operator_gpu_hours_today(conn)
+        op_gpu = caches._op_gpu_hours
+    else:
+        op_gpu = {}
+    if int(config.get("operator_max_failed_day") or 0) > 0:
+        if caches._op_failed is None:
+            from tqdaemon.operator_quotas import operator_failed_runs_today
+
+            caches._op_failed = operator_failed_runs_today(conn)
+        op_failed = caches._op_failed
+    else:
+        op_failed = {}
+    if float(config.get("operator_max_wall_hours_day") or 0) > 0:
+        if caches._op_wall_hours is None:
+            from tqdaemon.operator_quotas import operator_wall_hours_today
+
+            caches._op_wall_hours = operator_wall_hours_today(conn)
+        op_wall = caches._op_wall_hours
+    else:
+        op_wall = {}
     ctx = build_filter_context(
         occupancy,
         config,
@@ -234,6 +274,9 @@ def build_admit_context(
         min_reserved_others=min_reserved_others,
         backoff_left_sec=float(backoff_left_sec or 0.0),
         set_block=_set_block(caches.set_checker(conn), proj, occupancy, cpu, ram, gpu),
+        operator_gpu_hours_today=op_gpu,
+        operator_failed_today=op_failed,
+        operator_wall_hours_today=op_wall,
     )
     return ctx, cpu, ram, gpu, attempts
 

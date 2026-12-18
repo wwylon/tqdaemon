@@ -1,6 +1,6 @@
 """Periodic detectors that turn queue state into project messages (throttled; called from the daemon tick).
 
-Kinds produced here: ``run.progress_stalled``, ``task.blocked_long``, ``project.limit_hit``, ``project.idle``,
+Kinds produced here: ``run.progress_stalled``, ``task.overdue``, ``task.blocked_long``, ``project.limit_hit``, ``project.idle``,
 ``project.triage_failed``.
 Event-driven kinds (task.*, spec.*, hint.*, project.renamed ...) are emitted where the event happens.
 """
@@ -14,8 +14,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from tqdaemon._fmt import fmt_duration
+from tqdaemon._time import parse_iso
 from tqdaemon.config import load_projects
 from tqdaemon.db import get_config
+from tqdaemon.eta import task_eta
 from tqdaemon.jsonutil import parse_json_obj
 from tqdaemon.messages import emit as emit_message
 from tqdaemon.messages import reconcile_inbox_acks
@@ -25,6 +28,8 @@ log = logging.getLogger("tqdaemon.message_signals")
 
 INTERVAL_SEC = 600.0
 BLOCKED_LONG_HOURS = 6.0
+OVERDUE_FACTOR = 1.5  # a run past this many times its usual duration is overdue
+OVERDUE_MIN_SEC = 300.0  # tasks that usually take less are never reported overdue
 _last_run = 0.0  # monotonic clock (F-401: a wall-clock jump backwards used to silence detectors for its length)
 
 
@@ -37,7 +42,7 @@ def evaluate(conn: Any, home: Path, *, now: float | None = None, force: bool = F
         return 0
     _last_run = gate
     total = 0
-    for fn in (_stalled_runs, _blocked_long, _limit_hit, _project_idle, _failed_triage, _gpu_hot):
+    for fn in (_stalled_runs, _overdue_runs, _blocked_long, _limit_hit, _project_idle, _failed_triage, _gpu_hot):
         try:
             total += fn(conn, home, t)
         except Exception:
@@ -80,6 +85,54 @@ def _stalled_runs(conn: Any, home: Path, now: float) -> int:
     return n
 
 
+def _overdue_runs(conn: Any, home: Path, now: float) -> int:
+    """``task.overdue`` once per run that has run ``OVERDUE_FACTOR`` times longer than its usual (median) duration."""
+    emit = functools.partial(emit_message, conn=conn)  # the tick's own connection: no extra writers
+
+    n = 0
+    rows = conn.execute(
+        "SELECT r.run_id, r.project, r.task_id, r.started_at, r.progress_pct, t.predicted_duration_sec AS typical"
+        " FROM runs r JOIN tasks t ON t.project = r.project AND t.task_id = r.task_id"
+        " WHERE r.status = 'running' AND t.predicted_duration_sec >= ?",
+        (OVERDUE_MIN_SEC,),
+    ).fetchall()
+    for r in rows:
+        try:
+            elapsed = now - parse_iso(r["started_at"]).timestamp()
+        except (TypeError, ValueError):
+            continue
+        typical = float(r["typical"])
+        if elapsed < OVERDUE_FACTOR * typical:
+            continue
+        pct = f" at {float(r['progress_pct']):.0f}%" if r["progress_pct"] is not None else " with no progress reported"
+        emit(
+            home,
+            "task.overdue",
+            r["project"],
+            task_id=r["task_id"],
+            run_id=r["run_id"],
+            title=f"{r['task_id']} has run {fmt_duration(elapsed)}; it usually takes {fmt_duration(typical)}",
+            summary=f"still running{pct}",
+            body="The run is alive but much slower than its earlier runs. `tq tail` shows the log; "
+            "`tq describe` shows its ETA. Stop it if it is stuck.",
+            dedupe_key=f"task.overdue:{r['run_id']}",
+        )
+        n += 1
+    return n
+
+
+def next_free_slot(conn: Any, project: str, now: float) -> str:
+    """When the project's earliest-finishing running task is expected to end ("YYYY-MM-DD HH:MM"), or "" if unknown."""
+    finishes: list[float] = []
+    for r in conn.execute("SELECT task_id FROM tasks WHERE project = ? AND status = 'running'", (project,)):
+        eta = task_eta(conn, project, r["task_id"], now=now) or {}
+        if eta.get("remaining_sec") is not None:
+            finishes.append(now + float(eta["remaining_sec"]))
+    if not finishes:
+        return ""
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(min(finishes)))
+
+
 def _blocked_long(conn: Any, home: Path, now: float) -> int:
     from tqdaemon.messages import emit as _emit_raw
 
@@ -106,7 +159,12 @@ def _blocked_long(conn: Any, home: Path, now: float) -> int:
             task_id=r["task_id"],
             title=f"{r['task_id']} has been waiting over {BLOCKED_LONG_HOURS:g} h",
             summary=str(r["block_reason"])[:200],
-            body="`tq why` explains what it is waiting for.",
+            body="`tq why` explains what it is waiting for."
+            + (
+                f" A running task of this project is expected to end ~{slot}; a slot may free then."
+                if (slot := next_free_slot(conn, r["project"], now))
+                else ""
+            ),
             dedupe_key=f"task.blocked_long:{r['task_id']}",
         )
         n += 1
@@ -226,7 +284,8 @@ def _limit_hit(conn: Any, home: Path, now: float) -> int:
                 "project.limit_hit",
                 p,
                 title=f"{p}: max_tasks={cap} reached, more tasks are queued",
-                summary="queued tasks wait until a running one finishes",
+                summary="queued tasks wait until a running one finishes"
+                + (f"; the first one is expected to end ~{slot}" if (slot := next_free_slot(conn, p, now)) else ""),
                 body="Raise the limit with `tq limits` / the project settings if this is not intended.",
                 dedupe_key=f"project.limit_hit:{p}:{cap}",
             )

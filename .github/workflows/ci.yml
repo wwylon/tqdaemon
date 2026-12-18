@@ -18,7 +18,12 @@ on:
 
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    # C-053: multi-OS matrix ready when Actions billing allows workflow_dispatch again.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5

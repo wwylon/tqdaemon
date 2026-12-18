@@ -51,8 +51,15 @@ def test_f149_report_days_clamped(tmp_path: Path) -> None:
     HandlerClass, _db = _make_handler(tmp_path)
     code, body = _make_request(HandlerClass, "GET", "/api/report?days=99999")
     assert code == 200
-    # Just ensure it does not 500; clamp is internal.
-    assert isinstance(json.loads(body), dict)
+    data = json.loads(body)
+    # routes_read clamps to 366; build_report further clamps to 365 (C-055).
+    assert data["days"] == 365
+    code2, body2 = _make_request(HandlerClass, "GET", "/api/report?days=0")
+    assert code2 == 200
+    assert json.loads(body2)["days"] == 1  # floor after max(1, …)
+    code3, body3 = _make_request(HandlerClass, "GET", "/api/report?days=nope")
+    assert code3 == 200
+    assert json.loads(body3)["days"] == 7  # parse failure → default
 
 
 def test_f146_sse_cache_clear_helper() -> None:

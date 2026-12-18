@@ -17,8 +17,9 @@ from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Any
 
+from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon._db_runs import gpu_hours_today
-from tqdaemon._db_tasks import bulk_prior_run_seconds
+from tqdaemon._db_tasks import bulk_prior_run_seconds, get_queued_tasks, get_running_tasks
 from tqdaemon.cron import cron_matches
 from tqdaemon.db import (
     blocked_projects,
@@ -29,6 +30,9 @@ from tqdaemon.dt_utils import iso_utc as _iso
 from tqdaemon.dt_utils import now_utc as _now
 from tqdaemon.dt_utils import parse_utc as _parse_ts
 from tqdaemon.estimate import estimate_task_resources, prefetch_exact_peaks
+from tqdaemon.filters import exclusive_drain_target
+from tqdaemon.sched_score import order_queued
+from tqdaemon.scheduler import occupancy_from_running_rows
 
 _UNKNOWN_SEC = 900.0  # 15 min placeholder
 _SIMILAR_RATIO = 0.6
@@ -542,13 +546,30 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
         if float((lim or {}).get("max_gpu_hours_day", 0) or 0) > 0
     }
 
-    # Sort pending (non-running) by fairshare-ish key
+    # Sort pending like the live scheduler (fairshare + sched_score), so exclusive
+    # drain targets the same top task. Cron arrivals stay after arrive_sec.
     running_now = [c for c in candidates if c.kind == "running"]
     pending = [c for c in candidates if c.kind != "running"]
     # Sorted once: a single in-order pass per event time is equivalent to
     # restarting the scan after each start, because starting a task can only
     # tighten the limits for candidates already rejected at the same instant.
-    pending.sort(key=lambda c: (-c.priority, c.arrive_sec, c.enqueued_at or "", c.project, c.task_id))
+    occ = occupancy_from_running_rows(get_running_tasks(conn))
+    queued_rows = get_queued_tasks(conn)
+    if project:
+        queued_rows = [r for r in queued_rows if (r["project"] or "") == project]
+    fair_rank = {
+        (str(r["project"]), str(r["task_id"])): i for i, r in enumerate(order_queued(conn, queued_rows, occ, cfg)[0])
+    }
+    pending.sort(
+        key=lambda c: (
+            c.arrive_sec,
+            fair_rank.get((c.project, c.task_id), 10**9),
+            -c.priority,
+            c.enqueued_at or "",
+            c.project,
+            c.task_id,
+        )
+    )
     # Lazy arrival heap: cron (arrive_sec > 0) only; stale entries skipped after pop.
     arrive_heap: list[tuple[float, tuple[str, str]]] = [
         (c.arrive_sec, (c.project, c.task_id)) for c in pending if c.arrive_sec > 1e-9
@@ -649,9 +670,43 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
             }
         )
 
-    def _can_start(cand: _Cand) -> bool:
+    def _drain_at(t: float) -> tuple[tuple[str, str], str | None] | None:
+        """Match scheduler: if top pending is exclusive and cannot start yet, drain admits."""
+        top: _Cand | None = None
+        for cand in pending:
+            if cand.arrive_sec > t + 1e-9:
+                continue
+            if (cand.project, cand.task_id) in active:
+                continue
+            if not _deps_ok(cand, completed):
+                continue
+            top = cand
+            break
+        if top is None:
+            return None
+        return exclusive_drain_target(
+            {
+                "project": top.project,
+                "task_id": top.task_id,
+                "exclusive": top.exclusive,
+                "exclusive_project": top.exclusive_project,
+            },
+            len(active),
+            n_by_proj,
+        )
+
+    def _can_start(
+        cand: _Cand,
+        *,
+        drain: tuple[tuple[str, str], str | None] | None,
+    ) -> bool:
         if not _deps_ok(cand, completed):
             return False
+        if drain is not None:
+            drain_key, scope = drain
+            key = (cand.project, cand.task_id)
+            if key != drain_key and (scope is None or scope == cand.project):
+                return False
         n_running = len(active)
         if cand.exclusive and n_running > 0:
             return False
@@ -695,6 +750,7 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
     while steps < max_steps:
         steps += 1
         still: list[_Cand] = []
+        drain = _drain_at(t)
         for idx, cand in enumerate(pending):
             if g_max_tasks > 0 and len(active) >= g_max_tasks:
                 # Global cap full: nothing else can start at this instant.
@@ -705,7 +761,7 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
                 continue
             if (cand.project, cand.task_id) in active:
                 continue
-            if _can_start(cand):
+            if _can_start(cand, drain=drain):
                 _start(cand, t)
             else:
                 still.append(cand)
@@ -850,7 +906,12 @@ def cached_forecast(
         t_start = time.monotonic()
         data = forecast_timeline(conn, hours=hours, project=project)
         data["compute_ms"] = round((time.monotonic() - t_start) * 1000.0, 1)
-        _cache[key] = (time.monotonic(), token, data)
+        put_bounded(
+            _cache,
+            key,
+            (time.monotonic(), token, data),
+            maxsize=bounds_maxsize("tqdaemon.timeline_forecast", "_cache"),
+        )
         return _finish(data, limit, data["compute_ms"], False, 0.0)
 
 

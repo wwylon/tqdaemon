@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from tqdaemon import lock_diag, spec_blocks
+from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon._db_tasks import _upsert_task_no_commit, stamp_provenance
 from tqdaemon._time import _now
 from tqdaemon.config import Project, cfg_bool, db_path
@@ -466,7 +467,12 @@ def _note_invalid_file(s: _Sync, yaml_path: Path, exc: Exception) -> None:
     """A bad YAML file is disabled (or annotated), not the whole sync."""
     s.pending_msgs.append(("spec.invalid", yaml_path.name, str(exc)))
     try:
-        _FAILED_YAML[str(yaml_path)] = (yaml_path.stat().st_mtime_ns, f"invalid_yaml: {exc} in {yaml_path.name}")
+        put_bounded(
+            _FAILED_YAML,
+            str(yaml_path),
+            (yaml_path.stat().st_mtime_ns, f"invalid_yaml: {exc} in {yaml_path.name}"),
+            maxsize=bounds_maxsize("tqdaemon.yaml_sync", "_FAILED_YAML"),
+        )
     except OSError:
         pass
     print(f"[queue] {_ts()} warn: {s.project.name}: failed to parse {yaml_path.name}: {exc}", file=sys.stderr)
@@ -720,7 +726,7 @@ def _scan_files(s: _Sync, listing: list[tuple[Path, os.stat_result | None]], dea
         slice_start = _maybe_end_slice(s, slice_start)
         if deadline is not None and not s.preserve_status and i >= floor and time.monotonic() >= deadline:
             if i + 1 < len(listing):
-                _RESUME_AT[key] = i + 1
+                put_bounded(_RESUME_AT, key, i + 1, maxsize=bounds_maxsize("tqdaemon.yaml_sync", "_RESUME_AT"))
                 return True
     return False
 

@@ -133,8 +133,42 @@ def poll_control() -> str | None:
     return str(action) if action else None
 
 
+_ON_SUSPEND: list[Callable[[], None]] = []
+
+
+def on_suspend(fn: Callable[[], None]) -> Callable[[], None]:
+    """Register ``fn`` to run just before a cooperative suspend exits 75 (save your checkpoint there).
+
+    Usable as a decorator. Callbacks run in registration order; one that raises is reported and the rest still run.
+    """
+    _ON_SUSPEND.append(fn)
+    return fn
+
+
+def suspend_request() -> dict[str, Any] | None:
+    """The pending suspend as ``{"mode": "suspend" | "at_checkpoint", "deadline": epoch | None}``, or None.
+
+    ``at_checkpoint`` (a ``preemptible`` task with ``preempt_mode: at_checkpoint`` paused for higher-priority work)
+    means: finish the current unit, save, then exit 75 before ``deadline``; the daemon stops the run after it.
+    """
+    data = get_control()
+    if not data or data.get("action") != "suspend":
+        return None
+    deadline = data.get("deadline")
+    try:
+        deadline = float(deadline) if deadline is not None else None
+    except (TypeError, ValueError):
+        deadline = None
+    return {"mode": str(data.get("mode") or "suspend"), "deadline": deadline}
+
+
 def request_suspend_exit() -> None:
-    """Exit with EXIT_SUSPENDED after optional message."""
+    """Run the ``on_suspend`` callbacks, then exit with EXIT_SUSPENDED."""
+    for fn in _ON_SUSPEND:
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - one failing callback must not skip the others or the exit
+            print(f"on_suspend callback {getattr(fn, '__name__', fn)!r} failed: {exc}", file=sys.stderr, flush=True)
     print(f"cooperative suspend requested; exiting {EXIT_SUSPENDED}", flush=True)
     raise SystemExit(EXIT_SUSPENDED)
 

@@ -53,3 +53,10 @@ def test_clear_all_empties_registered_caches_and_scalars() -> None:
     assert _caches.clear_all() > 5
     assert not yaml_sync._FAILED_YAML and not yaml_sync._yaml_mtime_cache and message_signals._last_run == 0.0
     assert "yaml_sync._FAILED_YAML" in _caches.sizes()
+
+
+def test_c040_every_registered_cache_has_bounds() -> None:
+    missing = sorted(set(_caches.CACHES) - set(_caches.BOUNDS))
+    assert not missing, f"document maxsize/TTL in _caches.BOUNDS for: {missing}"
+    extra = sorted(set(_caches.BOUNDS) - set(_caches.CACHES))
+    assert not extra, f"BOUNDS entries not in CACHES: {extra}"

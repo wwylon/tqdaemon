@@ -20,11 +20,13 @@ Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`h
 |---|---|---|---|
 | `task` | `task.completed` | info | A run finished successfully |
 | `task` | `task.failed` | warn | A run failed (exit code, error label) |
-| `task` | `task.stopped` | warn | tqdaemon stopped or interrupted a run (RAM/VRAM limit, evicted, cap …) |
+| `task` | `task.stopped` | warn | tqdaemon stopped or interrupted a run; the summary gives the stop reason (RAM/VRAM limit, evicted, cap, daemon shutdown …) |
 | `task` | `task.frozen` | warn | A run produced no output/CPU for too long |
-| `task` | `task.blocked_long` | info | A queued task has been blocked for over 6 hours (checked every 10 minutes) |
+| `task` | `task.blocked_long` | info | A queued task has been blocked for over 6 hours (checked every 10 minutes); says when a running task of the project is expected to end |
 | `task` | `task.hung` | warn | A remote run made no progress for `hung_task_k` ticks and is not idempotent (once per run) |
-| `task` | `task.started` | info | A run started (stored; not in the default mask) |
+| `task` | `task.started` | info | A run started; the summary gives the expected end (median of earlier runs, else the wall-clock cap). Stored; not in the default mask |
+| `task` | `task.preempted` | warn | A `preemptible` run was asked to save and exit for a task 10+ priority points higher; it resumes with `resume_args` (once per run; only with `preempt_enabled=1`) |
+| `task` | `task.overdue` | warn | A run has taken 1.5x its usual (median) time; tasks that usually take under 5 minutes are never reported (once per run) |
 | `advice` | `hint.ram_outlier` | warn | The scheduler ignored one wild RAM peak when hinting the next run |
 | `advice` | `hint.ram_declared_off` | warn | Declared `ram_gib` is far from the typical peak (3+ runs) |
 | `advice` | `advice.no_progress` | warn | A run of 30+ minutes never reported progress (once per task per ISO week) |
@@ -37,20 +39,22 @@ Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`h
 | `project` | `project.relocated` | action | `tq relocate` moved the project folder |
 | `project` | `project.paused` | info | `tq pause` / the pause button |
 | `project` | `project.frozen` | info | `tq freeze` / the freeze button |
-| `project` | `project.limit_hit` | warn | `max_tasks` reached while tasks are queued |
+| `project` | `project.limit_hit` | warn | `max_tasks` reached while tasks are queued; says when the first running task is expected to end |
 | `project` | `project.gpu_hot` | warn | At most once an hour while the thermal guard (`gpu_temp_max_c`) holds the project's GPU tasks (`tq.block.thermal`); they start on their own once the GPU cools down |
 | `project` | `project.triage_failed` | action | Once a week while the project has enabled `failed` / `cancelled` / `unknown` tasks older than `triage_failed_after_days` (default 7; 0 = off): lists them and asks to archive, park (`enabled=0`) or fix and retry each one |
 | `project` | `project.idle` | info | Nothing queued or running after recent runs finished (not in the default mask) |
 | `platform` | `platform.deprecation` | warn | Sent by the operator: `tq messages broadcast platform.deprecation --title ...` |
 | `platform` | `platform.contract_change` | action | Sent by the operator with `tq messages broadcast` |
 | `platform` | `platform.drain` | info | `tq drain on` (broadcast to all projects; not in the default mask) |
-| `platform` | `platform.shutdown` | info | `tq stop-daemon` / `tq restart` (broadcast; not in the default mask) |
+| `platform` | `platform.shutdown` | info | `tq stop-daemon` / `tq restart`: sent only to projects with a running task, naming those tasks (not in the default mask) |
 | `platform` | `platform.port_conflict` | action | Another program holds the tq daemon's port; API calls may fail or hit the wrong server (sent to all projects, once per conflict) |
 | `platform` | `platform.test` | info | Sent by `tq messages test` |
 | `run` | `run.anomaly` | warn | A finished run was far above the task's own history |
 | `run` | `run.progress_stalled` | warn | A running task's % has not moved for 3x its usual interval |
+| `run` | `run.gpu_unused` | warn | A task that asked for GPU memory still uses none after the settle window (`settle_window_sec`): it is likely running on the CPU (once per run) |
+| `run` | `run.gpu_low_util` | warn | A GPU task's utilisation (EMA) stays below `gpu_util_warn_pct` after the settle window: the CPU side is the bottleneck (once per run) |
 
-**Defaults.** Without configuration the `ui` and `mcp` channels receive `task.failed`, `task.stopped`, `task.frozen`, and the
+**Defaults.** Without configuration the `ui` and `mcp` channels receive `task.failed`, `task.stopped`, `task.frozen`, `task.overdue`, `task.preempted`, and the
 `advice`, `project`, `platform` and `run` groups. Successful tasks are stored but not pushed anywhere. Nothing is written
 outside tqdaemon's own home until a project or the operator subscribes a file or webhook channel.
 

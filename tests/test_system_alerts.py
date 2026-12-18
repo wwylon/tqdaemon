@@ -176,29 +176,19 @@ def test_emit_appends_notify_jsonl_without_winotify(tmp_path: Path):
     assert lines[0]["started_by"] == "alert"
 
 
-def test_send_toast_logs_missing_winotify_once(caplog):
+def test_send_toast_logs_missing_winotify_once(caplog, monkeypatch):
     import logging
+    import sys
 
     import tqdaemon.notify as notify_mod
 
     notify_mod._winotify_missing_logged = False
     notify_mod._toast_fail_logged = False
-    with (
-        patch.dict("sys.modules", {"winotify": None}),
-        patch("builtins.__import__", side_effect=ImportError("no winotify")),
-        caplog.at_level(logging.WARNING, logger="tqdaemon.notify"),
-    ):
-        # Force ImportError inside _send_toast's from winotify import
-        real_import = __import__
-
-        def _imp(name, *a, **k):
-            if name == "winotify" or name.startswith("winotify."):
-                raise ImportError("no winotify")
-            return real_import(name, *a, **k)
-
-        with patch("builtins.__import__", side_effect=_imp):
-            notify_mod._send_toast("tq 0/0/0", "body")
-            notify_mod._send_toast("tq 0/0/0", "body2")
+    # C-055: single clean miss — do not nest shadowed builtins.__import__ patches.
+    monkeypatch.setitem(sys.modules, "winotify", None)
+    with caplog.at_level(logging.WARNING, logger="tqdaemon.notify"):
+        notify_mod._send_toast("tq 0/0/0", "body")
+        notify_mod._send_toast("tq 0/0/0", "body2")
     msgs = [r.message for r in caplog.records if "winotify not installed" in r.message]
     assert len(msgs) == 1
 

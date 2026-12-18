@@ -6,6 +6,41 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-17
+
+### Added
+- Per-operator quotas (`operator_max_running`, `operator_max_gpu_hours_day`, `operator_max_failed_day`, `operator_max_wall_hours_day`) so one `started_by` cannot fill the machine; blocked starts use `tq.block.operator_quota`.
+- Content-addressed skip for idempotent tasks when inputs, command and env match the last green run (`tq.run.cache_hit`).
+- Failure-signature classifier with opt-in smart retry for transient OOM/CUDA failures (`max_attempts`).
+- Checkpoint browser: `GET /api/checkpoints`, restore via `POST /api/checkpoints/restore`, and a Checkpoints tab in the task drawer.
+- `tq clone` / MCP `clone_task` and a drawer Clone… modal with RAM/VRAM/priority overrides.
+- `tq init --template` gallery (pytest, cmake, ml-train, llm-batch, ffmpeg, whisper).
+- `prefer: local | remote | any` affinity (fills `dispatch` when omitted).
+- `tq worker why` / `/api/worker-accept` — why a worker cannot take a task.
+- MCP operation contracts (`tqdaemon/contracts.py`) as the schema source for core agent tools (submit/wait/result/plan/clone/stop/hold/approve/unhold/retry).
+- Shared `evaluate_task` used by the live tick, `tq plan`, and `tq why`.
+- `tq wrap` as a zero-config alias of `tq run` (infer project/cwd; `--ram` / `--gpu`).
+- Artifact facts (size, sha256, small inline summary) on `wait_for_task` / `task_result`.
+- Lease holder identity (host + instance + epoch CAS) and stronger route-security / query-count tests.
+
+### Fixed
+- Round-16 reliability fixes F-418–F-430 (admission, sync, and worker edge cases).
+- Ruff import order on several modules so the public CI gate stays green.
+
+## [0.17.0] - 2026-12-16
+
+### Added
+- Project messages say when to expect a run to end: `task.started` gives the expected end (median of earlier runs, else the wall-clock cap), and `project.limit_hit` / `task.blocked_long` say when the project's first running task should end.
+- Task YAML `preemptible: true` (plus `preempt_mode`, `preempt_min_priority_gap`, `preempt_max_per_day`, `preempt_min_runtime_sec`): a long run may be paused for a task 10+ priority points higher and resumed from its checkpoint. Off by default: with `preempt_enabled=0` the daemon only logs `would preempt` and `tq why` shows it; `tq config set preempt_enabled=1` makes it pause the run (cooperative suspend, `stopped` / `tq.stop.preempt`, restart with `resume_args`, at most one pause per `preempt_cooldown_sec`) and tells its project with the new `task.preempted` message. A victim must hold enough of the blocking resource to make room, and is paused at most `preempt_max_per_day` times a day. `preempt_mode: at_checkpoint` adds `mode` and `deadline` to the suspend control file and waits `preempt_checkpoint_wait_sec` (default 900) before the forced stop. A task whose pauses ended twice in a week without exit 75 is no longer preempted. The web UI shows a `preemptible` chip. Schema 44 (`tasks.preempt`).
+- Clients: `tq_client.on_suspend(fn)` runs `fn` just before a cooperative suspend exits 75 (save your checkpoint there); `suspend_request()` returns the pending suspend's `mode` and `deadline`. C++: `tq::on_suspend`, `tq::suspend_mode`.
+- New messages `run.gpu_unused` and `run.gpu_low_util` (warn, once per run): the GPU warnings that only reached daemon.log now reach the task's project.
+- Task YAML: a warning when `resume_args` does not start with `args[0]` (it replaces `args` on a resume, so a bare `['--resume']` drops the command).
+- New message `task.overdue` (warn, once per run): a run has taken 1.5x its usual time (tasks that usually take under 5 minutes are skipped).
+
+### Changed
+- A task with `gpu_vram_gib` > 0 runs at `normal` CPU priority unless its YAML sets `cpu_priority` (below normal starved the CPU side of GPU jobs on hybrid CPUs).
+- `platform.shutdown` goes only to projects with a running task and names those tasks, instead of to every project.
+
 ## [0.16.0] - 2026-12-15
 
 ### Added

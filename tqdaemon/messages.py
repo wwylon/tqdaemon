@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from tqdaemon import errors as tqerr
+from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon.config import cfg_bool
 from tqdaemon.jsonutil import parse_json_obj
 
@@ -67,6 +68,8 @@ KINDS: dict[str, KindInfo] = {
     "task.blocked_long": KindInfo("task", "info", "Task blocked for a long time"),
     "task.hung": KindInfo("task", "warn", "Task hung on a worker"),
     "task.started": KindInfo("task", "info", "Task started"),
+    "task.preempted": KindInfo("task", "warn", "Run paused for a higher-priority task"),
+    "task.overdue": KindInfo("task", "warn", "Run is taking much longer than usual"),
     "hint.ram_outlier": KindInfo("advice", "warn", "RAM hint looks like an outlier"),
     "hint.ram_declared_off": KindInfo("advice", "warn", "Declared RAM differs a lot from measured peaks"),
     "advice.no_progress": KindInfo("advice", "warn", "Long run reported no progress"),
@@ -91,12 +94,14 @@ KINDS: dict[str, KindInfo] = {
     "platform.test": KindInfo("platform", "info", "Test message (tq messages test)"),
     "run.anomaly": KindInfo("run", "warn", "Unusual run"),
     "run.progress_stalled": KindInfo("run", "warn", "Run progress stalled"),
+    "run.gpu_unused": KindInfo("run", "warn", "GPU task is not using the GPU"),
+    "run.gpu_low_util": KindInfo("run", "warn", "GPU task keeps the GPU mostly idle"),
 }
 GROUPS = tuple(sorted({k.group for k in KINDS.values()}))
 
 #: What `ui` and `mcp` get when nothing is configured: problems and project/platform news, not every success.
 DEFAULT_MASK = (
-    "task.failed", "task.stopped", "task.frozen", "advice", "project", "platform", "run",
+    "task.failed", "task.stopped", "task.frozen", "task.overdue", "task.preempted", "advice", "project", "platform", "run",
     "-platform.drain", "-platform.shutdown", "-project.idle",
 )  # fmt: skip
 
@@ -186,7 +191,7 @@ def _load_yaml(path: Path) -> Any:
         log.warning(
             "%s could not be parsed (%s); %s", path.name, exc, "keeping the last good version" if hit else "ignored"
         )
-    _YAML_CACHE[key] = (mtime, data)
+    put_bounded(_YAML_CACHE, key, (mtime, data), maxsize=bounds_maxsize("tqdaemon.messages", "_YAML_CACHE"))
     return data
 
 
@@ -997,7 +1002,7 @@ def _open_home_ro(home: Path) -> Any:
 #: Runs shorter than this get no advice about progress or restarts: little is at stake.
 LONG_RUN_SEC = 1800
 _WEEKLY_KINDS = frozenset({"advice.no_progress", "advice.not_restartable"})
-_SUSPEND_FIRST_REASONS = frozenset({"wall_clock_cap", "evicted", "over_limit", "scavenger_preempt"})
+_SUSPEND_FIRST_REASONS = frozenset({"wall_clock_cap", "evicted", "over_limit", "scavenger_preempt", "priority_preempt"})
 _COOKBOOK = "Cookbook: docs/agents/task-script-cookbook.md in the tqdaemon repository (clients: tq_client)."
 
 

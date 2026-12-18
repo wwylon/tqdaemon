@@ -1,4 +1,6 @@
 {
+  "task.preemptibleBadge": "wstrzymywalne",
+  "task.preemptibleTitle": "Może zostać wstrzymane dla zadania o priorytecie wyższym o 10+; wznawia od checkpointu",
   "app.title": "Kolejka zadań",
   "nav.queue": "Kolejka",
   "nav.dashboard": "Panel",
@@ -1050,5 +1052,21 @@
   "onboard.yamlHint": "Albo wrzuć plik YAML do folderu experiments/operator_queue/ swojego projektu.",
   "resources.updatedAt": "zaktualizowano {time}",
   "filter.waiting": "oczekuje",
-  "filter.paused": "wstrzymane"
+  "filter.paused": "wstrzymane",
+  "drawer.checkpointDest": "Destination path (relative to project root)",
+  "drawer.checkpointRestore": "Restore…",
+  "drawer.checkpointRestoreTitle": "Restore checkpoint",
+  "drawer.checkpointRestored": "Restored to {path}",
+  "drawer.checkpoints": "Checkpoints",
+  "drawer.checkpointsEmpty": "No checkpoint files found under this project.",
+  "drawer.checkpointsLoading": "Loading checkpoints…",
+  "drawer.clone": "Clone…",
+  "drawer.cloneModalTitle": "Clone task",
+  "drawer.cloneNewId": "New task id",
+  "drawer.clonePriority": "Priority (optional)",
+  "drawer.cloneRam": "RAM GiB (optional)",
+  "drawer.cloneSubmit": "Clone",
+  "drawer.cloneTitle": "Copy this task to a new id with optional RAM/VRAM/priority overrides",
+  "drawer.cloneVram": "VRAM GiB (optional)",
+  "toast.cloned": "Cloned as {id}"
 }

@@ -54,6 +54,15 @@ def row_resources(row: Any) -> dict[str, Any]:
     return _parse_resources_str(raw)
 
 
+def _resource_gib(val: Any, *, default: float = 0.0) -> float:
+    """Numeric GiB, or ``\"auto\"`` / missing → *default* (C-022: estimate from history)."""
+    if val is None:
+        return float(default)
+    if isinstance(val, str) and val.strip().lower() == "auto":
+        return float(default)
+    return float(val)
+
+
 def resources_dict_from_mapping(res_raw: Mapping[str, Any] | None) -> dict[str, Any]:
     """Normalize a YAML/JSON ``resources:`` mapping (shared by taskspec + admit)."""
     if not isinstance(res_raw, dict):
@@ -67,8 +76,8 @@ def resources_dict_from_mapping(res_raw: Mapping[str, Any] | None) -> dict[str, 
     locks = res_raw.get("locks") or []
     return {
         "cpu_cores": math.ceil(float(res_raw.get("cpu_cores", 1))),
-        "ram_gib": float(res_raw.get("ram_gib", 0.0)),
-        "gpu_vram_gib": float(res_raw.get("gpu_vram_gib", 0.0)),
+        "ram_gib": _resource_gib(res_raw.get("ram_gib", 0.0)),
+        "gpu_vram_gib": _resource_gib(res_raw.get("gpu_vram_gib", 0.0)),
         "locks": tuple(str(x) for x in locks),
         "pools": {str(k): int(v) for k, v in (res_raw.get("pools") or {}).items()},
     }

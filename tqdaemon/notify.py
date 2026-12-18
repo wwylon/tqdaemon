@@ -30,6 +30,7 @@ from typing import Any
 from urllib.parse import urlparse, urlunparse
 from urllib.request import Request
 
+from tqdaemon._fmt import fmt_duration
 from tqdaemon.netutil import is_loopback_host
 
 log = logging.getLogger("tqdaemon.notify")
@@ -704,6 +705,24 @@ def emit_task_notify(
     return payload
 
 
+def started_summary(
+    description: str | None, expected_sec: float | None, cap_sec: float | None, *, now: float | None = None
+) -> str:
+    """``task.started`` summary: the description plus when the run is expected to end (history, else the cap)."""
+    t = time.time() if now is None else now
+
+    def _at(sec: float) -> str:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(t + sec))
+
+    if expected_sec and expected_sec > 0:
+        when = f"usually takes {fmt_duration(expected_sec)}; expected end ~{_at(expected_sec)}"
+    elif cap_sec and cap_sec > 0:
+        when = f"no earlier runs to go by; ends by {_at(cap_sec)} at the latest (wall-clock cap)"
+    else:
+        when = "no earlier runs to go by and no wall-clock cap"
+    return f"{description}. {when}" if description else when
+
+
 def notify_task_started(
     home: Path,
     *,
@@ -717,8 +736,13 @@ def notify_task_started(
     cfg: dict[str, Any] | None = None,
     description: str | None = None,
     suite: str | None = None,
+    expected_sec: float | None = None,
+    cap_sec: float | None = None,
 ) -> dict[str, Any] | None:
     """Fire a 'started' notification (jsonl + webhook + toast).
+
+    ``expected_sec`` (median of earlier completed runs) and ``cap_sec`` (wall-clock cap) give the message its
+    expected end time.
 
     Returns the payload if a webhook was emitted, else None. Never raises.
     """
@@ -776,7 +800,7 @@ def notify_task_started(
             task_id=task_id,
             run_id=run_id,
             title=f"{task_id} started",
-            summary=description or "",
+            summary=started_summary(description, expected_sec, cap_sec),
             dedupe_key=f"task.started:{task_id}:{run_id}",
         )
     except Exception:  # noqa: BLE001 - messaging must never break a start

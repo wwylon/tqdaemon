@@ -22,7 +22,6 @@ from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.capacity import build_capacity
 from tqdaemon.db import get_config, open_db
 from tqdaemon.errors import block_kind as _block_kind
-from tqdaemon.jsonutil import json_list
 from tqdaemon.log_issues import extract_error_excerpt
 from tqdaemon.logio import tail_log_lines
 from tqdaemon.mcp_surface import LEGACY_HINTS, build_public, route
@@ -465,6 +464,26 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "clone_task",
+        "description": (
+            "C-050: Clone an existing task YAML to a new task_id with optional field overrides "
+            "(same as `tq clone --set`). Writes the file and syncs the project."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "task_id": {"type": "string", "description": "Source task_id"},
+                "new_task_id": {"type": "string", "description": "Destination task_id"},
+                "overrides": {
+                    "type": "object",
+                    "description": "Top-level YAML overrides (priority, resources, args, …)",
+                },
+            },
+            "required": ["project", "task_id", "new_task_id"],
+        },
+    },
+    {
         "name": "wait_for_task",
         "description": (
             "C3: Block until task(s) settle (completed/failed/interrupted/stopped/suspended; "
@@ -626,6 +645,9 @@ TOOLS = [
         },
     },
 ]
+from tqdaemon.contracts import apply_contracts_to_tools
+
+TOOLS = apply_contracts_to_tools(TOOLS)  # C-051: contract schemas win for registered ops
 finish_tools(TOOLS)  # titles, annotations, usage guidance (mcp_tool_meta)
 # What tools/list shows: 17 task-shaped tools routed to the handlers above (mcp_surface). The original names in
 # TOOLS stay callable (results carry a deprecated hint) and are listed only with TQ_MCP_LEGACY_TOOLS=1.
@@ -697,6 +719,35 @@ def _artifact_facts(path: Path) -> dict[str, Any]:
         return facts
     except OSError:
         return {}
+
+
+def _task_artifact_list(home: Path, project: str, artifacts_json: Any) -> list[dict[str, Any]]:
+    """Resolve task artifact paths (relative to project root) and attach size/sha/text facts (C-020)."""
+    from pathlib import Path as _P
+
+    from tqdaemon.config import load_projects
+    from tqdaemon.jsonutil import json_list
+
+    out: list[dict[str, Any]] = []
+    try:
+        raw_arts = json_list(artifacts_json)
+    except (TypeError, ValueError):
+        return out
+    root = None
+    try:
+        proj = load_projects(home).get(project)
+        root = proj.root if proj is not None else None
+    except Exception:  # noqa: BLE001 - a bad projects.yaml leaves artifacts relative
+        root = None
+    for a in raw_arts:
+        p = _P(str(a))
+        if not p.is_absolute() and root is not None:
+            p = (_P(root) / p).resolve()
+        try:
+            out.append({"path": str(p), "exists": p.exists(), **_artifact_facts(p)})
+        except OSError:
+            out.append({"path": str(p), "exists": False})
+    return out
 
 
 def _attention(home: Path, args: dict[str, Any]) -> Any:
@@ -1450,6 +1501,35 @@ def _list_projects(home: Path, _args: dict[str, Any]) -> Any:
     return {"projects": result, "items": result, "count": len(result)}
 
 
+def _clone_task(home: Path, args: dict[str, Any]) -> Any:
+    """C-050: clone YAML to a new task_id with overrides, then sync the project."""
+    from tqdaemon.clone import clone_task_yaml
+    from tqdaemon.config import db_path, load_projects
+    from tqdaemon.db import open_db
+
+    project = str(args.get("project") or "").strip()
+    task_id = str(args.get("task_id") or "").strip()
+    new_id = str(args.get("new_task_id") or "").strip()
+    if not project or not task_id or not new_id:
+        raise ValueError("project, task_id and new_task_id are required")
+    overrides = args.get("overrides") if isinstance(args.get("overrides"), dict) else {}
+    conn = open_db(db_path(home))
+    try:
+        dest = clone_task_yaml(conn, load_projects(home), project, task_id, new_id, overrides)
+    except (ValueError, KeyError) as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
+    sync = _sync_project(home, {"project": project})
+    return {
+        "ok": True,
+        "project": project,
+        "task_id": new_id,
+        "path": str(dest),
+        "sync": sync if isinstance(sync, dict) else {"ok": True},
+    }
+
+
 MCP_WAIT_DEFAULT_SEC = 60.0
 
 
@@ -1520,9 +1600,12 @@ def _wait_for_task(home: Path, args: dict[str, Any], on_tick: Any = None) -> Any
         on_tick=on_tick,
     )
     _attach_failure_details(home, result)
+    _attach_wait_artifacts(home, result)
     if len(result["tasks"]) == 1:  # back-compat flat shape for single-task callers
         t = result["tasks"][0]
         result.update(status=t["status"], exit_code=t["exit_code"], last_lines=t["last_lines"])
+        if "artifacts" in t:
+            result["artifacts"] = t["artifacts"]
     return result
 
 
@@ -1537,6 +1620,30 @@ def _attach_failure_details(home: Path, result: dict[str, Any], limit: int = 5) 
                 t["log_tail"] = tail.get("text", "") if isinstance(tail, dict) else ""
             except Exception:  # noqa: BLE001 - inlined log tail is best-effort
                 t["log_tail"] = ""
+
+
+def _attach_wait_artifacts(home: Path, result: dict[str, Any], limit: int = 20) -> None:
+    """C-020: attach size/sha256/text artifact facts on settled wait rows (same as task_result)."""
+    from tqdaemon.db import get_task
+
+    n = 0
+    for t in result["tasks"]:
+        if not t.get("settled") or n >= limit:
+            continue
+        n += 1
+        try:
+            conn = _conn(home)
+            try:
+                task = get_task(conn, t["project"], t["task_id"])
+            finally:
+                conn.close()
+            if task is None:
+                continue
+            arts = _task_artifact_list(home, t["project"], task["artifacts"])
+            if arts:
+                t["artifacts"] = arts
+        except Exception:  # noqa: BLE001, S110 - wait enrichment is best-effort
+            pass
 
 
 def _task_result(home: Path, args: dict[str, Any]) -> Any:
@@ -1592,29 +1699,7 @@ def _task_result(home: Path, args: dict[str, Any]) -> Any:
             except (TypeError, ValueError):
                 pass
 
-    artifacts = []
-    try:
-        raw_arts = json_list(task["artifacts"])
-        from pathlib import Path as _P
-
-        from tqdaemon.config import load_projects
-
-        # F-158: resolve relative artifacts against the registered project root,
-        # not the MCP process CWD.
-        root = None
-        try:
-            root = load_projects(home).get(project)
-            root = root.root if root is not None else None
-        except Exception:  # noqa: BLE001 - a bad projects.yaml leaves artifacts relative
-            root = None
-        for a in raw_arts:
-            p = _P(str(a))
-            if not p.is_absolute() and root is not None:
-                p = (_P(root) / p).resolve()
-            artifacts.append({"path": str(p), "exists": p.exists(), **_artifact_facts(p)})
-    except (OSError, TypeError, ValueError):
-        pass
-
+    artifacts = _task_artifact_list(home, project, task["artifacts"])
     out = {
         "ok": True,
         "status": task["status"],
@@ -1854,6 +1939,7 @@ _HANDLERS: dict[str, Any] = {
     "submit_task": _submit_task,
     "submit_matrix": _submit_task,
     "list_projects": _list_projects,
+    "clone_task": _clone_task,
     "wait_for_task": _wait_for_task,
     "task_result": _task_result,
     "agent_usage_summary": _agent_usage_summary,

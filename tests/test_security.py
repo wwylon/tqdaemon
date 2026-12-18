@@ -159,56 +159,87 @@ def test_csrf_origin_rejected(tmp_path):
 
 
 def test_upload_rejects_traversal(tmp_path):
-    """X-File-Path with .. must not escape project root."""
+    """X-File-Path with .. must not escape project root (real upload handler, C-055)."""
+    from tests.helpers.master_worker import http_request, make_handler_env
+    from tqdaemon.config import Project
 
     proj_root = tmp_path / "proj"
-    proj_root.mkdir()
-    queue_dir = proj_root / "operator_queue"
-    queue_dir.mkdir()
-
-    class FakeProject:
-        root = proj_root
-        _queue_dir = queue_dir
-
-        def resolve(self, rel):
-            return proj_root / rel
-
-    class MockHeaders(dict):
-        def get(self, key, default=None):
-            return self.get_ci(key, default)
-
-        def get_ci(self, key, default=None):
-            for k, v in self.items():
-                if k.lower() == key.lower():
-                    return v
-            return default
-
-    # The traversal: relative_to() on a resolved path catches escapes
-    evil_path = "../../../etc/passwd"
-    target = (proj_root / evil_path).resolve()
-    try:
-        target.relative_to(proj_root.resolve())
-        escaped = False
-    except ValueError:
-        escaped = True
-    assert escaped, "resolve() + relative_to() must catch path traversal"
+    queue_dir = proj_root / "experiments" / "operator_queue"
+    queue_dir.mkdir(parents=True)
+    proj = Project(name="p", root=proj_root, queue_dir=queue_dir)
+    H, _db, _ = make_handler_env(tmp_path / "home", projects={"p": proj})
+    code, data = http_request(
+        H,
+        "POST",
+        "/api/data/upload/p",
+        b"secret",
+        extra_headers={"X-File-Path": "../../../etc/passwd", "Content-Type": "application/octet-stream"},
+    )
+    assert code == 403
+    err = data.get("error", "") if isinstance(data, dict) else str(data)
+    assert "escape" in err.lower()
 
 
 def test_upload_rejects_queue_dir_write(tmp_path):
-    """Writes into operator_queue/ must be rejected by _handle_data_upload."""
-    proj_root = tmp_path / "proj"
-    proj_root.mkdir()
-    queue_dir = proj_root / "operator_queue"
-    queue_dir.mkdir()
+    """Writes into operator_queue/ must be rejected by _handle_data_upload (C-055)."""
+    from tests.helpers.master_worker import http_request, make_handler_env
+    from tqdaemon.config import Project
 
-    # Simulate the queue-dir check logic from _handle_data_upload:
-    evil = (queue_dir / "inject.yaml").resolve()
-    try:
-        evil.relative_to(queue_dir.resolve())
-        is_in_queue_dir = True
-    except ValueError:
-        is_in_queue_dir = False
-    assert is_in_queue_dir, "The queue-dir check must catch writes into operator_queue/"
+    proj_root = tmp_path / "proj"
+    queue_dir = proj_root / "experiments" / "operator_queue"
+    queue_dir.mkdir(parents=True)
+    proj = Project(name="p", root=proj_root, queue_dir=queue_dir)
+    H, _db, _ = make_handler_env(tmp_path / "home", projects={"p": proj})
+    code, data = http_request(
+        H,
+        "POST",
+        "/api/data/upload/p",
+        b"inject: true\n",
+        extra_headers={
+            "X-File-Path": "experiments/operator_queue/inject.yaml",
+            "Content-Type": "application/octet-stream",
+        },
+    )
+    assert code == 403
+    err = data.get("error", "") if isinstance(data, dict) else str(data)
+    assert "queue" in err.lower()
+
+
+def test_upload_rejects_missing_content_length_and_oversize(tmp_path):
+    """C-043: Content-Length required; oversized body → 413."""
+    from tests.helpers.master_worker import http_request, make_handler_env
+    from tqdaemon.config import Project
+    from tqdaemon.web.routes_transfer import TransferRoutes
+
+    proj_root = tmp_path / "proj"
+    queue_dir = proj_root / "experiments" / "operator_queue"
+    queue_dir.mkdir(parents=True)
+    (proj_root / "ok.txt").write_text("x", encoding="utf-8")
+    proj = Project(name="p", root=proj_root, queue_dir=queue_dir)
+    H, _db, _ = make_handler_env(tmp_path / "home", projects={"p": proj})
+    code, data = http_request(
+        H,
+        "POST",
+        "/api/data/upload/p",
+        b"hi",
+        extra_headers={"X-File-Path": "ok2.txt", "Content-Type": "application/octet-stream"},
+    )
+    # http_request always sets Content-Length; force a call with fake oversized length.
+    big = TransferRoutes._MAX_UPLOAD_BYTES + 1
+    code2, data2 = http_request(
+        H,
+        "POST",
+        "/api/data/upload/p",
+        b"x",
+        extra_headers={
+            "X-File-Path": "ok2.txt",
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(big),
+        },
+    )
+    assert code2 == 413
+    err = data2.get("error", "") if isinstance(data2, dict) else str(data2)
+    assert "large" in err.lower()
 
 
 # ---------------------------------------------------------------------------

@@ -59,6 +59,12 @@ export function _gpuBadgeHtml(t) {
   return `<span class="gpu-badge" title="${escHtml(i18n.t('metrics.gpuRequested'))}">${escHtml(String(label))}</span>`;
 }
 
+/** "Preemptible" chip: the task may be paused for higher-priority work (``preemptible: true``). */
+export function _preemptBadgeHtml(t) {
+  if (!t || !t.preempt || !t.preempt.mode) return '';
+  return `<span class="gpu-badge preempt-badge" title="${escHtml(i18n.t('task.preemptibleTitle'))}">${escHtml(i18n.t('task.preemptibleBadge'))}</span>`;
+}
+
 export function _logChipsHtml(t, ctx) {
   const log = (t && t.log) || {};
   const w = log.warnings || 0, e = log.errors || 0, o = log.other || 0;

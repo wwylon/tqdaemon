@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon._db_tasks import get_task
 from tqdaemon.config import cfg_bool
 from tqdaemon.jsonutil import json_list
@@ -123,7 +124,12 @@ def _precheck_services(rdb: sqlite3.Connection, db_key: str, cfg: dict) -> dict[
         pre_queued = rdb.execute(
             "SELECT DISTINCT requires_services FROM tasks WHERE status IN ('queued', 'stopped') AND enabled = 1"
         ).fetchall()
-        _QUEUED_SVC_CACHE[db_key] = (time.monotonic(), pre_queued)
+        put_bounded(
+            _QUEUED_SVC_CACHE,
+            db_key,
+            (time.monotonic(), pre_queued),
+            maxsize=bounds_maxsize("tqdaemon.worker_api", "_QUEUED_SVC_CACHE"),
+        )
     # Probe system once for VRAM headroom so service checks can skip slow Ollama probes.
     try:
         from tqdaemon.resources import detect_system as _detect_sys
@@ -366,7 +372,12 @@ def _claim_next_remote_task(
     _cfg_at, _cfg_cached = _CONFIG_CACHE.get(_db_key, (0.0, {}))
     if not _cfg_cached or time.monotonic() - _cfg_at >= _CLAIM_CACHE_TTL:
         _cfg_cached = get_config(rdb)
-        _CONFIG_CACHE[_db_key] = (time.monotonic(), _cfg_cached)
+        put_bounded(
+            _CONFIG_CACHE,
+            _db_key,
+            (time.monotonic(), _cfg_cached),
+            maxsize=bounds_maxsize("tqdaemon.worker_api", "_CONFIG_CACHE"),
+        )
     _svc_cache = _precheck_services(rdb, _db_key, _cfg_cached)
 
     # F-028 / F-071 / F-214: bounded candidate window — shared with local admit.
@@ -379,7 +390,12 @@ def _claim_next_remote_task(
     queued, occ, _usage_by_proj, status_map, _running = load_fairshare_candidates(
         rdb, limit=CANDIDATE_WINDOW, statuses=("queued", "stopped")
     )
-    _OCC_CACHE[_db_key] = (time.monotonic(), occ)
+    put_bounded(
+        _OCC_CACHE,
+        _db_key,
+        (time.monotonic(), occ),
+        maxsize=bounds_maxsize("tqdaemon.worker_api", "_OCC_CACHE"),
+    )
 
     peer_nodes_raw = _online_peer_nodes(rdb, cfg)
 

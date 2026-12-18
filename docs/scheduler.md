@@ -243,6 +243,34 @@ For each queued candidate, in queue order (GPU first, then effective priority as
   admissions this tick. `admit_settle_sec` optionally sleeps and re-samples
   between admissions.
 
+### Preemptible tasks (`preemptible: true`)
+
+A long run that declares `preemptible: true` (with `resume_args`) may be paused for more important work. A queued
+task C could pause a running task V when C's priority is at least V's `preempt_min_priority_gap` (default 10) higher,
+C waits only on capacity (`tq.block.resources`; for a project cap, V must be in the same project), V's exit would
+make room for C (a slot cap: any run; a CPU / RAM / VRAM block: V holds at least C's declared amount of each resource
+the block names), V has run `preempt_min_runtime_sec` (default 10 min), was paused fewer than `preempt_max_per_day`
+(default 3) times since local midnight, is local and not `exclusive`. The cheapest victim goes first: lowest
+priority, then the most recent checkpoint, then the shortest run.
+
+**Off by default (`preempt_enabled=0`).** The daemon then only logs, about once a minute and once per pair,
+`would preempt (dry run): C … could pause V …` to `daemon.log`, and `tq why C` shows it. Watch that log for a few
+days, then `tq config set preempt_enabled=1`.
+
+**Switched on.** At most one pause per `preempt_cooldown_sec` (default 60), and none while an earlier victim is still
+stopping. V gets the cooperative suspend scavengers get (control file → `suspend_grace_sec` → SIGTERM), ends
+`stopped` / `tq.stop.preempt`, and restarts with `resume_args` once there is room. Its project gets
+`task.preempted` (who paused it, how old its last checkpoint was).
+
+**`preempt_mode: at_checkpoint`.** The control file also carries `mode: at_checkpoint` and a `deadline`; the task
+finishes its current unit, saves (`tq_client.on_suspend`) and exits 75. The forced stop waits
+`preempt_checkpoint_wait_sec` (default 900) instead of `suspend_grace_sec`. Older clients see a plain `suspend`.
+
+**Guard rail.** A task whose pauses ended twice within 7 days without exit 75 (it ignored the request or crashed)
+is no longer picked; its project already got `advice.not_restartable`. The web UI marks preemptible tasks with a
+`preemptible` chip; a paused run shows `stopped` with "Paused for a higher-priority task". Design:
+[`plan/priority_preemption.md`](../plan/priority_preemption.md).
+
 ### Scavenger tasks (`class: scavenger`)
 
 Filler work (extra seeds, wider arms) that must never delay real work.
@@ -265,6 +293,19 @@ Filler work (extra seeds, wider arms) that must never delay real work.
 ### Per-project minimum slots (`min_tasks`)
 
 With a global `max_running_tasks`, a project may set `min_tasks` (Config page / `/api/project-limits`). While that project has queued work and fewer than `min_tasks` running, *other* projects' tasks are refused once `running + unmet minimums >= max_running_tasks` (`block_reason`: "slots reserved for other projects' min_tasks"). An idle project reserves nothing; `force_run` bypasses; the timeline forecast ignores minimums.
+
+### Per-operator / agent quotas (`started_by`)
+
+Global caps (Settings / `tq config set`) limit how much one operator or agent can hold when tasks carry `started_by` (`TQ_OPERATOR`, MCP claim, etc.). Empty `started_by` is uncapped. Zero means off.
+
+| Key | Effect |
+|---|---|
+| `operator_max_running` | Concurrent running tasks for that operator. |
+| `operator_max_gpu_hours_day` | Sum of `usage_snapshot.gpu_seconds` today (UTC) for GPU tasks. |
+| `operator_max_failed_day` | Failed runs today (UTC) attributed to that operator's tasks. |
+| `operator_max_wall_hours_day` | Sum of run wall-clock today (UTC), including live running elapsed. |
+
+Blocked tasks get `tq.block.operator_quota`. Raise the cap, wait for slots/budget, or clear ownership.
 
 ### Project-set totals
 
@@ -627,7 +668,7 @@ While the daemon is shutting down (signal received, runs being handed over or st
 
 ## Dry-run: `tq plan` / `GET /api/plan`
 
-`tq plan [N] [--json]` (and `GET /api/plan?limit=N`, 1–200) shows, read-only, which queued tasks the scheduler would start next. It uses the real queue order (priority, then fairshare), applies dependency and project-limit gates, and charges each candidate its **declared** `resources` against the live CPU/RAM/VRAM budget. Learned resource estimates, mutexes, services and the P6 headroom hold are not simulated, so the output has `approximate: true`: a task shown as `START` may still be held back by the real tick. The JSON also carries `headroom` (CPU cores / RAM GiB / VRAM GiB free after running tasks), and each resource-checked task carries `need` (its declared resources) and `free` (headroom left after the tasks ranked ahead of it would start). `tq why` and the drawer's **Why?** button show the same need-vs-free numbers.
+`tq plan [N] [--json]` (and `GET /api/plan?limit=N`, 1–200) shows, read-only, which queued tasks the scheduler would start next. It walks the real queue order (priority, then fairshare) through the shared pure `evaluate_task` engine (same filters as the live tick / worker claim), then charges each accept its **declared** `resources` against the host soft CPU/RAM/VRAM budget. Learned resource estimates, live service probes and the P6 headroom hold are not simulated, so the output has `approximate: true`: a task shown as `START` may still be held back by the real tick. The JSON also carries `headroom` (CPU cores / RAM GiB / VRAM GiB free after running tasks), and each resource-checked task carries `need` (its declared resources) and `free` (headroom left after the tasks ranked ahead of it would start). `tq why` and the drawer's **Why?** button show the same need-vs-free numbers.
 
 ## Daily GPU-hour budget (`max_gpu_hours_day`)
 

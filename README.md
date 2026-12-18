@@ -55,12 +55,16 @@ builds and tests with `submit_task` and `wait_for_task`. Details: [MCP setup](#b
 | [Night-only jobs](docs/features.md#night-only-jobs-since-0130) | A job with a run window starts only inside those local-time hours and waits otherwise. |
 | [Says why a job is waiting](docs/features.md#says-why-a-job-is-waiting-since-0112) | `tq why` and `tq explain` name the exact blocker (RAM, VRAM, lock, dependency, window) in one line. |
 | [Automatic queue ordering](docs/features.md#automatic-queue-ordering-since-0120) | On top of project priorities, nearly-done and short jobs go first, busy projects get fewer slots and CPU is shared fairly. Weights are in Settings. |
+| [Urgent jobs can pause long ones](docs/features.md#urgent-jobs-can-pause-long-ones-since-0170) | A long job that opts in with preemptible: true is asked to save and exit when a job 10+ priority points higher waits for its room, then resumes from its checkpoint. Off until preempt_enabled=1; until then the daemon only logs what it would pause. |
 | [Checkpoint and restart](docs/features.md#checkpoint-and-restart) | Jobs that save checkpoints are stopped cleanly and resumed later instead of starting over. |
 | [Built for coding agents](docs/features.md#built-for-coding-agents) | An MCP server lets Claude or Cursor submit a job and wait for it, with a structured reason when it cannot start. |
 | [Alerts to Telegram, Slack and Discord](docs/features.md#alerts-to-telegram-slack-and-discord-since-0130) | Webhook channels with ready formats for Slack, Discord, Telegram and ntfy, plus signed generic JSON. |
 | [Web dashboard](docs/features.md#web-dashboard) | Live queue, resources, logs, timeline and settings in the browser, with no build step and no cloud. |
+| [Per-operator quotas](docs/features.md#per-operator-quotas-since-0180) | Cap how many jobs one agent or person can run at once, and how much GPU or wall time they use in a day. |
+| [Clone a task and tweak it](docs/features.md#clone-a-task-and-tweak-it-since-0180) | Copy a task from the drawer or CLI, override RAM, VRAM or priority, and queue the copy. |
+| [Browse and restore checkpoints](docs/features.md#browse-and-restore-checkpoints-since-0180) | List checkpoint files for a project in the task drawer and restore one over another path. |
 
-**New in 0.16.0:** Steady on a busy machine. Everything it can do: [docs/features.md](docs/features.md).
+**New in 0.18.0:** Per-operator quotas; Clone a task and tweak it; Browse and restore checkpoints; Project templates. Everything it can do: [docs/features.md](docs/features.md).
 
 <!-- features:end -->
 

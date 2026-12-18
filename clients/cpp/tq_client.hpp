@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <initializer_list>
@@ -138,7 +139,36 @@ inline std::optional<std::string> poll_control() {
   return raw.substr(q1 + 1, q2 - q1 - 1);
 }
 
+/** Callbacks run just before a cooperative suspend exits 75 (save your checkpoint there). */
+inline std::vector<std::function<void()>>& on_suspend_callbacks() {
+  static std::vector<std::function<void()>> callbacks;
+  return callbacks;
+}
+
+/** Register fn to run before the suspend exit; callbacks run in registration order. */
+inline void on_suspend(std::function<void()> fn) { on_suspend_callbacks().push_back(std::move(fn)); }
+
+/** "at_checkpoint" when a preemptible run may finish its unit and save before exiting, else "suspend". */
+inline std::string suspend_mode() {
+  const char* path = std::getenv("TQ_CONTROL_FILE");
+  if (!path || !*path) return "suspend";
+  std::ifstream in(path);
+  if (!in) return "suspend";
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str().find("\"at_checkpoint\"") != std::string::npos ? "at_checkpoint" : "suspend";
+}
+
 [[noreturn]] inline void request_suspend_exit() {
+  for (auto& fn : on_suspend_callbacks()) {
+    try {
+      fn();
+    } catch (const std::exception& e) {
+      std::cerr << "on_suspend callback failed: " << e.what() << std::endl;
+    } catch (...) {
+      std::cerr << "on_suspend callback failed" << std::endl;
+    }
+  }
   std::cout << "cooperative suspend requested; exiting " << EXIT_SUSPENDED << std::endl;
   std::cout.flush();
   std::exit(EXIT_SUSPENDED);

@@ -268,14 +268,16 @@ def holds_master_lease(
     return exp > now and str(row["holder"]) == holder
 
 
-def set_config(conn: sqlite3.Connection, key: str, value: Any) -> None:
+def set_config(conn: sqlite3.Connection, key: str, value: Any, *, commit: bool = True) -> None:
+    """Write one config key. Pass ``commit=False`` to batch inside an open transaction (F-418)."""
     conn.execute(
         "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)",
         (key, json.dumps(value)),
     )
-    conn.commit()
-    clear_config_cache()
-    bump_seed_config_writes()
+    if commit:
+        conn.commit()
+        clear_config_cache()
+        bump_seed_config_writes()
 
 
 def pause_key(project: str) -> str:
@@ -427,6 +429,7 @@ from tqdaemon._db_tasks import (
     SUBMIT_CHANNELS,
     _upsert_task_no_commit,
     apply_cap_auto_retry,
+    apply_transient_auto_retry,
     check_ownership,
     claim_and_insert_local_run,
     claim_task_running,

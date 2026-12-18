@@ -105,6 +105,11 @@ def _register_api_docs() -> None:
     _e("GET", "/api/config/schema", "Every config key with section, help, type, bounds and default (Settings dialog)")
     _e("GET", "/api/locks", "Named resource lock occupancy + contention vs project max_tasks")
     _e("GET", "/api/workers", "Registered remote workers")
+    _e(
+        "GET",
+        "/api/worker-accept",
+        "Why a worker can/cannot accept a task (worker_id + project + task_id query params)",
+    )
     _e("GET", "/api/attention", "Tasks needing attention (blocked, failed, etc.)")
     _e("GET", "/api/failures/summary", "Failed tasks of the last ?hours= (default 24) grouped by error code")
     _e("GET", "/api/capacity", "Current scheduler capacity and headroom")
@@ -126,6 +131,16 @@ def _register_api_docs() -> None:
     _e("GET", "/api/report", "Runs/errors report; ?kind=hygiene for churn/multi-use/archive proposals")
     _e("GET", "/api/hygiene", "Queue hygiene (alias for /api/report?kind=hygiene)")
     _e("GET", "/api/diagnose", "Diagnostic summary")
+    _e(
+        "GET",
+        "/api/checkpoints",
+        "List checkpoint-like files under a project root (?project=; optional limit=1..50)",
+    )
+    _e(
+        "POST",
+        "/api/checkpoints/restore",
+        "Copy a checkpoint file over another path inside the same project (JSON: project, source, dest)",
+    )
     _e("GET", "/api/cost", "Task cost history")
     _e(
         "GET",
@@ -583,6 +598,11 @@ def _register_api_docs() -> None:
         "CLI sync trigger via HTTP (mtime-cached; optional body projects=[names], force=bool to re-parse all)",
     )
     _e("POST", "/api/cli/add", "CLI add task via HTTP (optional client_key: idempotent retry, 409 on conflict)")
+    _e(
+        "POST",
+        "/api/cli/clone",
+        "Clone a task YAML to a new task_id with optional overrides (body: project, task_id, new_task_id, overrides?)",
+    )
     _e("POST", "/api/notify/dead/<id>/retry", "Replay one dead-lettered webhook (single attempt); deleted on success")
     _e("POST", "/api/validate", "Dry-run validate task YAML (project, yaml_text); nothing is written")
     _e("POST", "/api/yield-master", "Release master lease")

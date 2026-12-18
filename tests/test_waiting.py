@@ -237,11 +237,20 @@ def test_mcp_wait_and_result(home: Path) -> None:
     c = open_db(tqconfig.db_path(home))
     _mk(c, "p", "bad", "failed")
     _run(c, "p", "bad", exit_code=3, status="failed")
+    art = home / "out.json"
+    art.write_text('{"ok": true}', encoding="utf-8")
+    c.execute(
+        "UPDATE tasks SET artifacts = ? WHERE project = 'p' AND task_id = 'bad'",
+        (json.dumps([str(art)]),),
+    )
+    c.commit()
     _mk(c, "p", "run", "running")
     c.close()
     res = mcp_server._wait_for_task(home, {"project": "p", "task_id": "bad"})
     assert res["done"] and res["status"] == "failed" and res["exit_code"] == 3
     assert res["tasks"][0]["next_actions"] and "log_tail" in res["tasks"][0]
+    # C-020: wait_for_task carries the same artifact facts as task_result.
+    assert res["artifacts"] and res["artifacts"][0]["exists"] and "sha256" in res["artifacts"][0]
     # timeout is clamped to the hard cap and reports timed_out
     res = mcp_server._wait_for_task(home, {"tasks": ["p/run"], "timeout_sec": 0.2, "poll_sec": 0.1})
     assert res["timed_out"] and res["pending"] == ["p/run"]
