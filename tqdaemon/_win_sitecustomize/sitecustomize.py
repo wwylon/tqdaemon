@@ -22,12 +22,14 @@ import sys
 if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
     _real_popen = subprocess.Popen
     _here = os.path.dirname(os.path.abspath(__file__))
+    _NAME = os.path.normcase(os.path.basename(_here))
 
     def _norm(p: str) -> str:
         return os.path.normcase(os.path.abspath(p))
 
     def _without_us(pp: str) -> list[str]:
-        return [p for p in pp.split(os.pathsep) if p and _norm(p) != _norm(_here)]
+        # Drop every copy of this hook dir (a task run from another checkout of tqdaemon gets two).
+        return [p for p in pp.split(os.pathsep) if p and os.path.basename(_norm(p).rstrip("\\/")) != _NAME]
 
     def _is_pyinstaller(args, kwargs) -> bool:  # type: ignore[no-untyped-def]
         if "PyInstaller" in sys.modules:

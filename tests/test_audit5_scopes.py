@@ -46,6 +46,7 @@ ADMIN_ONLY_MARKERS = (
     "/api/notify/dead/",
     "/api/service/",
     "/api/audit/",
+    "/api/checkpoints/restore",
 )
 
 

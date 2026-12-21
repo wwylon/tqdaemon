@@ -132,6 +132,7 @@
   ],
   "runs": [
    "args_json",
+   "content_fingerprint",
    "env_keys_json",
    "error_category",
    "estimated_ram_gib",
@@ -304,5 +305,5 @@
    "worker_id"
   ]
  },
- "version": 46
+ "version": 47
 }

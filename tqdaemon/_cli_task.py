@@ -66,6 +66,7 @@ def _list_fetch_rows(
         f" tasks.resources, tasks.last_error_code, tasks.block_reason, tasks.description,"
         f" tasks.tags, tasks.suite, tasks.grp, tasks.metadata, tasks.artifacts, tasks.depends_on,"
         f" tasks.depends_on_any, tasks.spawned_by,"
+        f" tasks.auto_retry_on_cap, tasks.max_auto_retries, tasks.cap_auto_retry_count,"
         f" r.last_log_line, r.worker_id AS last_worker_id, r.progress_pct,"
         f" r.exit_code, r.started_at AS run_started_at, r.finished_at AS run_finished_at, r.log_path,"
         f" tasks.total_run_count AS attempts"
@@ -491,16 +492,16 @@ def cmd_patch(home: Path, key: str, pairs: list[str], *, force: bool = False) ->
             print(f"Error: expected k=v, got {p!r}")
             return 1
         k, v = p.split("=", 1)
-        if k == "enabled":
+        if k in ("enabled", "auto_retry_on_cap"):
             lv = v.strip().lower()
             if lv in ("1", "true", "yes", "on"):
                 updates[k] = True
             elif lv in ("0", "false", "no", "off"):
                 updates[k] = False
             else:
-                print(f"Error: enabled must be true/false, got {v!r}")
+                print(f"Error: {k} must be true/false, got {v!r}")
                 return 1
-        elif k in ("priority", "wall_clock_cap_sec", "max_attempts"):
+        elif k in ("priority", "wall_clock_cap_sec", "max_attempts", "max_auto_retries"):
             if not v.lstrip("-").isdigit():
                 print(f"Error: {k} must be an integer, got {v!r}")
                 return 1

@@ -14,10 +14,12 @@ ALLOWED_PATCH_KEYS = frozenset(
         "enabled",
         "wall_clock_cap_sec",
         "max_attempts",
+        "auto_retry_on_cap",
+        "max_auto_retries",
     }
 )
 
-_INT_KEYS = frozenset({"priority", "wall_clock_cap_sec", "max_attempts"})
+_INT_KEYS = frozenset({"priority", "wall_clock_cap_sec", "max_attempts", "max_auto_retries"})
 
 _MATRIX_KEY = re.compile(r"^matrix\s*:", re.MULTILINE)
 _BASE_ID = re.compile(r"^task_id\s*:\s*[\"']?([^\"'#\s]+)", re.MULTILINE)
@@ -69,9 +71,9 @@ def patch_task_yaml(path: Path, updates: dict[str, Any], task_id: str | None = N
     for key, value in updates.items():
         if isinstance(value, str) and ("\n" in value or "\r" in value):
             raise ValueError(f"invalid {key}: newlines not allowed")
-        if key == "enabled":
+        if key in ("enabled", "auto_retry_on_cap"):
             if not isinstance(value, bool):
-                raise ValueError("enabled must be a boolean")
+                raise ValueError(f"{key} must be a boolean")
             val_str = "true" if value else "false"
         elif key in _INT_KEYS:
             if isinstance(value, bool) or not isinstance(value, int):

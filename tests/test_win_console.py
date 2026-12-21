@@ -130,3 +130,23 @@ def test_sitecustomize_keeps_pyinstaller_spawns_unhooked() -> None:
     ).splitlines()
     assert out[0] == "None" and out[1] == "None"
     assert out[2].split(os.pathsep)[1:] == ["a"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only")
+def test_sitecustomize_drops_a_second_checkouts_hook_dir(tmp_path) -> None:
+    """A task run from another tqdaemon checkout carries both hook dirs; os.environ keeps neither."""
+    other = tmp_path / "_win_sitecustomize"
+    other.mkdir()
+    env = inject_python_hide_console(os.environ.copy())
+    env["PYTHONPATH"] = env["PYTHONPATH"] + os.pathsep + str(other)
+    proc = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.environ.get('PYTHONPATH', ''))"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    assert proc.returncode == 0, proc.stderr
+    kept = [os.path.basename(p.rstrip("\\/")).lower() for p in proc.stdout.strip().split(os.pathsep) if p]
+    assert "_win_sitecustomize" not in kept

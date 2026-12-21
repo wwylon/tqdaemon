@@ -64,7 +64,7 @@ builds and tests with `submit_task` and `wait_for_task`. Details: [MCP setup](#b
 | [Clone a task and tweak it](docs/features.md#clone-a-task-and-tweak-it-since-0180) | Copy a task from the drawer or CLI, override RAM, VRAM or priority, and queue the copy. |
 | [Browse and restore checkpoints](docs/features.md#browse-and-restore-checkpoints-since-0180) | List checkpoint files for a project in the task drawer and restore one over another path. |
 
-**New in 0.18.0:** Per-operator quotas; Clone a task and tweak it; Browse and restore checkpoints; Project templates. Everything it can do: [docs/features.md](docs/features.md).
+Everything it can do: [docs/features.md](docs/features.md).
 
 <!-- features:end -->
 

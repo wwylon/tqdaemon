@@ -6,6 +6,12 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-21
+
+### Fixed
+- `tq list --json` showed `auto_retry_on_cap: false` and `max_auto_retries: 20` for every task (the query never read them); `tq patch` now accepts `auto_retry_on_cap` and `max_auto_retries`.
+- Windows: a Python task started from a different tqdaemon checkout than the daemon's kept one console-hook folder on `PYTHONPATH`; the hook now drops every copy of it.
+
 ## [0.18.0] - 2026-12-17
 
 ### Added

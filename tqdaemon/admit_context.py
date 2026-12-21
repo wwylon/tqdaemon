@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from tqdaemon.backoff import backoff_left_sec as _backoff_left
+from tqdaemon.operator_quotas import operator_failed_runs_today, operator_gpu_hours_today, operator_wall_hours_today
 from tqdaemon.rows import has_col, row_resources, row_value
 from tqdaemon.sched_score import order_queued
 
@@ -236,24 +237,18 @@ def build_admit_context(
         backoff_left_sec = _backoff_left(conn, row) if row_value(row, "retry_backoff_sec", 0) else 0.0
     if float(config.get("operator_max_gpu_hours_day") or 0) > 0:
         if caches._op_gpu_hours is None:
-            from tqdaemon.operator_quotas import operator_gpu_hours_today
-
             caches._op_gpu_hours = operator_gpu_hours_today(conn)
         op_gpu = caches._op_gpu_hours
     else:
         op_gpu = {}
     if int(config.get("operator_max_failed_day") or 0) > 0:
         if caches._op_failed is None:
-            from tqdaemon.operator_quotas import operator_failed_runs_today
-
             caches._op_failed = operator_failed_runs_today(conn)
         op_failed = caches._op_failed
     else:
         op_failed = {}
     if float(config.get("operator_max_wall_hours_day") or 0) > 0:
         if caches._op_wall_hours is None:
-            from tqdaemon.operator_quotas import operator_wall_hours_today
-
             caches._op_wall_hours = operator_wall_hours_today(conn)
         op_wall = caches._op_wall_hours
     else:
