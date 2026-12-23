@@ -20,7 +20,7 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 |---|---|---|
 | `cpu_limit_pct` | int | Soft CPU limit, % of cores; above it no new task starts. |
 | `cpu_measure_ema_sec` | float | Smoothing window for live CPU load, s. |
-| `gpu_limit_pct` | int | Soft VRAM limit, % of each GPU. |
+| `gpu_limit_pct` | int | Soft VRAM limit, % of each GPU. At 100 (the default) the VRAM hard stop never acts; `tq doctor` says so. |
 | `gpu_util_warn_pct` | float | Warn when a GPU task's utilisation stays below this, %. |
 | `hung_task_k` | int | Flag a task as hung after k× its usual run time (0 = off). |
 | `limit_decrease_policy` | str | When a cap is lowered below what runs: ignore, evict or block. |

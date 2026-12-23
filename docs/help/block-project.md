@@ -2,7 +2,7 @@
 id: block-project
 title: Block project
 summary: Stops new starts for one project; running tasks continue.
-ui_pages: [queue, dashboard]
+ui_pages: [queue]
 audience: [human, agent]
 guide_anchors:
   web-ui: block-project

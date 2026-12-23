@@ -137,7 +137,10 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "cpu_measure_ema_sec": ("memory", "Smoothing window for live CPU load, s."),
     "ram_limit_pct": ("memory", "Soft RAM limit, % of installed; new tasks must fit under it."),
     "ram_hard_limit_pct": ("memory", "Hard RAM limit, %; above it running tasks are stopped."),
-    "gpu_limit_pct": ("memory", "Soft VRAM limit, % of each GPU."),
+    "gpu_limit_pct": (
+        "memory",
+        "Soft VRAM limit, % of each GPU. At 100 (the default) the VRAM hard stop never acts; `tq doctor` says so.",
+    ),
     "vram_hard_limit_pct": ("memory", "Hard VRAM limit, %; above it GPU tasks are stopped (0 = off)."),
     "limit_decrease_policy": ("memory", "When a cap is lowered below what runs: ignore, evict or block."),
     "stop_max_per_tick": ("memory", "Max tasks stopped per tick under memory pressure."),

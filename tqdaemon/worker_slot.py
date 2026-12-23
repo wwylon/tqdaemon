@@ -18,9 +18,11 @@ from typing import Any
 
 import psutil
 
+from tqdaemon import errors as tqerr
 from tqdaemon.jsonutil import json_list
 from tqdaemon.platform_proc import apply_task_priority, lower_priority_after_spawn
 from tqdaemon.reap import terminate_tree
+from tqdaemon.taskspec import RESERVED_TASK_ENV
 
 _log = logging.getLogger(__name__)
 
@@ -111,7 +113,6 @@ def _transfer_headers(finalize_token: Any = None, extra: dict | None = None) -> 
 from tqdaemon.worker_journal import append_entry, gc_journal
 
 # Task env may not redirect the worker's own control variables.
-_RESERVED_ENV = frozenset({"TQ_HOME", "TQ_PROJECT", "TQ_TASK_ID", "TQ_CONTROL_FILE", "TQ_WORKSPACE", "TQ_PACKAGE_HASH"})
 
 
 class WorkerSlot:
@@ -282,6 +283,16 @@ class WorkerSlot:
                 print(f"[worker] transfer push failed for {src}: {te}", file=sys.stderr)
                 raise RuntimeError(f"transfer push failed for {src}: {te}") from te
         return transfer_specs
+
+    def _required_artifacts_missing(self, task: dict, work_root: Path, project: Any, run_id: int) -> bool:
+        """True when ``artifacts_required`` is set and a declared artifact exists in neither work tree nor project."""
+        from tqdaemon.jsonutil import parse_json_list
+
+        names = [str(a) for a in parse_json_list(task.get("artifacts"))]
+        missing = [a for a in names if not (work_root / a).exists() and not (project.root / a).exists()]
+        if missing:
+            self._log_chunk(run_id, f"[tq] WARNING: artifact(s) missing: {', '.join(missing)}\n")
+        return bool(missing) and bool(task.get("artifacts_required"))
 
     def _fetch_data_inputs(self, task: dict, work_root: Path, run_id: int, finalize_token: Any) -> None:
         """D1: content-addressed data.inputs into the workspace (hardlinked from the blob cache)."""
@@ -601,7 +612,7 @@ class WorkerSlot:
                 if _task_env_raw:
                     _task_env = json.loads(_task_env_raw) if isinstance(_task_env_raw, str) else _task_env_raw
                     if isinstance(_task_env, dict):
-                        env.update({str(k): str(v) for k, v in _task_env.items() if str(k) not in _RESERVED_ENV})
+                        env.update({str(k): str(v) for k, v in _task_env.items() if str(k) not in RESERVED_TASK_ENV})
             except (TypeError, ValueError):
                 pass
             from tqdaemon.win_console import (
@@ -644,6 +655,7 @@ class WorkerSlot:
             peak_vram = 0.0
             pids: list[int] = []
             stop_hard = [False]
+            cap_hit = [False]  # only the wall-clock cap may report "wall_clock_cap"; an operator stop must not
             from tqdaemon.resources import (
                 attributed_gpu_pids,
                 attributed_vram_gib,
@@ -738,7 +750,7 @@ class WorkerSlot:
                             f"[worker] wall_clock_cap_sec={wall_cap_sec} exceeded; terminating",
                             flush=True,
                         )
-                        stop_hard[0] = True
+                        stop_hard[0] = cap_hit[0] = True
                         try:
                             terminate_tree(proc, background=True)
                         except Exception:  # noqa: BLE001 - terminate is best-effort
@@ -808,6 +820,12 @@ class WorkerSlot:
             else:
                 status = "failed"
 
+            missing_required = status == "completed" and self._required_artifacts_missing(
+                task, work_root, project, run_id
+            )
+            if missing_required:
+                status = "failed"
+
             print(f"[worker] Task finished with exit_code {exit_code} ({status})")
 
             # W7.6: post-task transfer (direction=pull: worker->master)
@@ -827,7 +845,8 @@ class WorkerSlot:
                 status=status,
                 peak_ram_gib=round(peak_ram, 2),
                 peak_vram_gib=round(peak_vram, 2),
-                **({"stop_reason": "wall_clock_cap"} if stop_hard[0] else {}),
+                **({"stop_reason": "wall_clock_cap"} if cap_hit[0] else {}),
+                **({"error_code": tqerr.RUN_ARTIFACTS_MISSING} if missing_required else {}),
             )
 
             time.sleep(1)

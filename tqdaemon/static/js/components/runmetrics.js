@@ -2,9 +2,10 @@
 // Running-task metrics: ETA, CPU formatting, usage/log-issue chips and in-place live patching of the dashboard gauges
 // and run cards. Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
-import { escHtml, dur } from '../util/format.js';
+import { escHtml } from '../util/format.js';
 import { tqRefreshFitsNow } from './fitsnow.js';
 import { _resourceModalBodyHtml, getResourceModalRunId } from './modals.js';
+import { renderSideLoad } from './sideload.js';
 import { tqRecordSparks } from './sparks.js';
 import { act as tqAct } from '../core/actions.js';
 
@@ -168,9 +169,10 @@ export function _computeGaugeModel() {
   return { sys, cfg, cpuLimit, gpuLimit, ramLimit, ramUsed, ramTotal, cpuUsed, gpuUsed, ramPct, ramColor };
 }
 
-/** In-place gauge + run-card live fields — avoids innerHTML wipe that flashes the UI. */
+/** In-place sidebar load, gauges and open metrics dialog — avoids innerHTML wipe that flashes the UI. */
 export function _patchDashboardLive() {
   tqRefreshFitsNow();  // throttled; live ticks only keep the strip from going stale
+  renderSideLoad();
   const g = _computeGaugeModel();
   const setText = (sel, text) => { const el = document.querySelector(sel); if (el) el.textContent = text; };
   const setWidth = (sel, pct) => { const el = document.querySelector(sel); if (el) el.style.width = pct + '%'; };
@@ -202,43 +204,6 @@ export function _patchDashboardLive() {
   }
 
   const running = (S.status && S.status.running) || [];
-  running.forEach(t => {
-    if (!t.run_id) return;
-
-    const elapsedEl = document.querySelector(`[data-elapsed-run-id="${t.run_id}"]`);
-    if (elapsedEl) elapsedEl.textContent = dur(t.elapsed_sec);
-
-    const etaEl = document.querySelector(`[data-eta-run-id="${t.run_id}"]`);
-    if (etaEl && t.progress_pct != null) {
-      const pct = t.progress_pct;
-      let eta = '';
-      const rem = _etaRemainingSec(t, t.elapsed_sec, pct);
-      if (rem != null) eta = ` · ${i18n.t('task.etaApprox', {dur: dur(rem)})}`;
-      etaEl.textContent = `${pct.toFixed(0)}%${eta}`;
-    }
-
-    const pbar = /** @type {HTMLElement | null} */ (document.querySelector(`[data-pbar-run-id="${t.run_id}"]`));
-    if (pbar && t.progress_pct != null) pbar.style.width = t.progress_pct + '%';
-
-    const logEl = document.querySelector(`[data-log-run-id="${t.run_id}"]`);
-    if (logEl) logEl.textContent = t.last_log_line ? t.last_log_line : i18n.t('log.noOutput');
-
-    const lastTsEl = document.querySelector(`[data-last-ts-run-id="${t.run_id}"]`);
-    if (lastTsEl) {
-      const idleSec = t.idle_sec || 0;
-      lastTsEl.textContent = idleSec > 5 ? ` · ${i18n.t('task.lastOutputAgo', {dur: dur(idleSec)})}` : '\u00a0';
-    }
-
-    const metricsEl = document.getElementById(`dash-metrics-${t.run_id}`);
-    if (metricsEl) {
-      const html = _usageHtml(t, { panel: 'd' });
-      if (metricsEl.dataset.lastHtml !== html) {
-        metricsEl.innerHTML = html;
-        metricsEl.dataset.lastHtml = html;
-      }
-    }
-  });
-
   // Keep open metrics modal in sync without wiping unchanged DOM (avoids flash).
   const _mrid = getResourceModalRunId();
   if (_mrid != null) {

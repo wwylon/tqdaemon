@@ -2,8 +2,11 @@
 // Data refresh: /api/status polling, status pill/title/health indicators, offline + SSE indicators, live-update
 // transport (SSE with polling heartbeat) and per-tab data loading. Views and helpers are imported explicitly
 // (they used to be page globals resolved at call time). Refresh bookkeeping is module-local.
+import { queueStatusParam, noteOpenViewMissing } from '../components/queuefilters.js';
 import { S } from '../core/state.js';
 import { tqPerfEnabled, tqDominantTimingPhase, tqEventSource, fetchJsonEtag as _fetchJsonEtag } from './api.js';
+import { tqRefreshFitsNow } from '../components/fitsnow.js';
+import { idleText, renderNeedsYou, silentAfterSec } from '../components/needsyou.js';
 import { inputValue, dur, qrowId } from '../util/format.js';
 import { loadFailureSummary } from '../components/failsummary.js';
 import { _populateProjectChips, _populateProjectSelect, _populateWorkerSelect, _updateBrokenDepsBanner, _updateProjectChipStates, _updateTagChips } from '../components/filterbars.js';
@@ -13,7 +16,7 @@ import { _etaRemainingSec, _gaugeStructureKey, _patchDashboardLive, _runningIden
 import { _populateSetBar } from '../components/setfilter.js';
 import { tqBusy, tqLoadTab, tqRefreshActivePage } from './loader.js';
 import { _captureLogScrollStates, _pageSize, _restoreLogScrollStates, jumpToStatus, setQueueActive } from './nav.js';
-import { renderDashboard, renderWorkers, renderDashWaiting } from '../views/dashboard.js';
+import { renderGauges, renderWorkers } from '../views/machine.js';
 import { _populateGroupChips, _updateGroupChips, loadGroups } from '../views/groups.js';
 import { renderHistory } from '../views/history.js';
 import { renderQueue } from '../views/queue.js';
@@ -22,9 +25,9 @@ import { loadUsage } from '../views/usage.js';
 import { showToast } from '../components/modals.js';
 
 export function _loadTabData(name) {
-  if (name === 'queue' || name === 'history' || name === 'workers' || name === 'dashboard') return refresh();
+  if (name === 'queue' || name === 'history' || name === 'workers') return refresh();
   if (name === 'groups') return loadGroups();
-  if (name === 'resources') return loadResources();
+  if (name === 'resources') { tqRefreshFitsNow(true); return loadResources(); }
   if (name === 'usage') return loadUsage();
 }
 
@@ -126,6 +129,11 @@ export function _patchQueueLiveFromRunning(running) {
           ? i18n.t('task.pctEta', { pct: live.progress_pct.toFixed(0), dur: dur(rem) })
           : (live.progress_pct.toFixed(0) + '%');
       }
+      const idleEl = root.querySelector('[data-q-idle]');
+      if (idleEl && live.idle_sec != null) {
+        idleEl.textContent = idleText(live);
+        idleEl.classList.toggle('q-silent', live.idle_sec > silentAfterSec());
+      }
       const elapsedEl = root.querySelector('[data-q-elapsed]');
       if (elapsedEl && live.elapsed_sec != null) {
         elapsedEl.textContent = dur(live.elapsed_sec);
@@ -166,6 +174,19 @@ export function _applyMessagesBadge(n) {
   badge.textContent = String(n);
   badge.hidden = n === 0;
   badge.setAttribute('aria-label', `${n} open messages`);  // a bare number means nothing to a screen reader
+  _syncInboxBadge();
+}
+
+/** Menu entry "Messages": open messages plus alerts, whose own numbers are on their tabs. */
+function _syncInboxBadge() {
+  const el = document.getElementById('nav-inbox-badge');
+  if (!el) return;
+  const n = ['nav-messages-badge', 'nav-alerts-badge'].reduce((sum, id) => {
+    const b = document.getElementById(id);
+    return sum + (b && !b.hidden ? Number(b.textContent) || 0 : 0);
+  }, 0);
+  el.textContent = String(n);
+  el.hidden = n === 0;
 }
 
 export function _updateStatusPill(s) {
@@ -197,6 +218,7 @@ export function _updateStatusPill(s) {
     const n = Number(s.alert_firing) || 0;
     badge.hidden = n <= 0;
     badge.textContent = String(n);
+    _syncInboxBadge();
   }
   const n = (s.running || []).length;
   const pill = document.getElementById('daemon-pill');
@@ -237,6 +259,8 @@ export function _updateHealth(h) {
   const pill = document.getElementById('health-pill');
   if (!pill || !h || !h.level) return;
   _health = h;
+  S.health = h;
+  renderNeedsYou();
   const icons = h.icons || {level: {}, parts: {}};
   // Blocked projects (frozen) are shown in the queue's "active" view, not in the header pill.
   const parts = (h.parts || []).filter(p => p.kind !== 'frozen');
@@ -316,6 +340,7 @@ export function _appendProjectScopeParams(parts) {
  * running[] — otherwise the top bar and dashboard flash between all vs project.
  */
 export function _scopeStatusPayload(s) {
+  if (s && typeof s === 'object') S.fleetRunning = s.running || [];  // the sidebar shows the whole computer
   const proj = _statusScopeProject();
   if (!proj || !s || typeof s !== 'object') return s;
   const prev = S.status || {};
@@ -376,17 +401,18 @@ export async function refresh() {
     const proj = _statusScopeProject();
     const parts = [];
     _appendProjectScopeParams(parts);
-    if (S.queueStatusFilter !== 'all') parts.push(`status=${encodeURIComponent(S.queueStatusFilter)}`);
+    const onHistory = !!document.getElementById('history')?.classList.contains('active');
+    // One status per request (the server reads the first): the queue's own must not reach History.
+    if (!onHistory && queueStatusParam()) parts.push(queueStatusParam());
     if (!proj && !(S.selectedProjects || []).length && S.queueActiveOnly) parts.push('hide_blocked=1');
-    if (S.queueNewFailedOnly && S.queueStatusFilter === 'failed') parts.push('new_failed=1');
+    if (!onHistory && S.queueNewFailedOnly && S.queueStatusFilter === 'failed') parts.push('new_failed=1');
     if (S.tagFilter) parts.push(`tag=${encodeURIComponent(S.tagFilter)}`);
     if (S.groupFilter) parts.push(`group=${encodeURIComponent(S.groupFilter)}`);
     // R8: mine scope → started_by (operator from prefs / TQ_OPERATOR equivalent).
     if (S.mineOnly && S.operator) parts.push(`started_by=${encodeURIComponent(S.operator)}`);
     // Determine active tab for /api/dashboard so it bundles the right payload.
-    const _histEl = document.getElementById('history');
     const _wrkEl = document.getElementById('workers');
-    const dashTab = (_histEl && _histEl.classList.contains('active')) ? 'history'
+    const dashTab = onHistory ? 'history'
       : (_wrkEl && _wrkEl.classList.contains('active')) ? 'workers' : 'queue';
     // The server reads the first value of each param, so send queue OR history
     // search/limit/offset — never both (a duplicate made History ignore its own).
@@ -411,6 +437,8 @@ export async function refresh() {
       if (_qSearch.trim()) parts.push(`search=${encodeURIComponent(_qSearch.trim())}`);
       parts.push(`sort=${encodeURIComponent(S.queueSort.field)}`);
       parts.push(`sort_dir=${S.queueSort.dir > 0 ? 'asc' : 'desc'}`);
+      // An extra flag, not sort=group: a daemon older than this page ignores it and still sorts by status.
+      if (S.queueSort.field === 'status') parts.push('grouped=1');
       // F-258: server-side worker filter (paged)
       if (S.globalWorkerFilter) {
         parts.push(`worker=${encodeURIComponent(S.globalWorkerFilter)}`);
@@ -481,6 +509,7 @@ export async function refresh() {
     }
     const s = resp.status;
     const q = resp.queue || {};
+    if (noteOpenViewMissing(q)) _refreshPending = true;
     const h = resp.history || {};
     const w = resp.workers || null;
     const tg = resp.tags || {};
@@ -549,6 +578,8 @@ export async function refresh() {
     if (hasQueue) {
       S.queue = Array.isArray(q) ? q : (q.tasks || []); S.queueTotal = q.total || S.queue.length;
       S.queueStatusCounts = (!Array.isArray(q) && q.status_counts) || null;
+      // The first load does not know how many tasks the folded sections hold: load the full page once it does.
+      if (dashTab === 'queue' && S.queueFolded.length && Number(q.limit) < _pageSize()) _refreshPending = true;
       S.brokenDeps = Array.isArray(q) ? [] : (q.broken_deps || []);
       _updateBrokenDepsBanner();
       if (!Array.isArray(q) && q.error === 'project_required_for_sort') {
@@ -579,12 +610,11 @@ export async function refresh() {
     const scrollStates = _captureLogScrollStates();
 
     if (dashStructureChanged) {
-      try { renderDashboard(); } catch(e2) { console.error('[tq] renderDashboard threw:', e2); throw new Error('renderDashboard: ' + e2.message, { cause: e2 }); }
+      try { renderGauges(); } catch(e2) { console.error('[tq] renderGauges threw:', e2); throw new Error('renderGauges: ' + e2.message, { cause: e2 }); }
     } else {
       _patchDashboardLive();
     }
 
-    if (queueChanged) { try { renderDashWaiting(); } catch (e3) { console.error('[tq] renderDashWaiting threw:', e3); } }
     if (queueChanged || S.forceQueueRender) {
       S.forceQueueRender = false;
       try {
@@ -613,13 +643,6 @@ export async function refresh() {
 
     _restoreLogScrollStates(scrollStates);
 
-    // F-257: dashboard live logs use dashLogSseMap; only static-fetch when no stream.
-    for (const t of (s.running || [])) {
-      if (t.run_id && S.expandedLogs[`d:${t.run_id}`] && !S.dashLogSseMap[t.run_id]) {
-        _fetchLog(t.run_id, `d-log-pre-${t.run_id}`);
-      }
-    }
-
     S.lastRefreshTime = Date.now();
     _capUiMaps();
     tqRefreshActivePage();
@@ -643,7 +666,7 @@ export async function refresh() {
       // Reachable but slow: keep the data on screen, warn amber, never flip to offline.
       _refreshFailStreak = 0;
       _setHealthBanner(true, 'slow');
-    } else if (msg.startsWith('renderQueue:') || msg.startsWith('renderDashboard:') || msg.startsWith('renderHistory:') || msg.startsWith('renderWorkers:')) {
+    } else if (msg.startsWith('renderQueue:') || msg.startsWith('renderGauges:') || msg.startsWith('renderHistory:') || msg.startsWith('renderWorkers:')) {
       _refreshFailStreak = 0;
     } else {
       _refreshFailStreak += 1;
@@ -871,7 +894,7 @@ function _applySseUi(s) {
       || !document.querySelector('#gauges [data-gauge]')) {
     S.prevRunningStr = runIdentity;
     S.prevGaugeStructStr = gaugeStruct;
-    renderDashboard();
+    renderGauges();
   } else {
     _patchDashboardLive();
   }
@@ -938,7 +961,6 @@ export function startLiveUpdates() {
     _setHealthBanner(false);
     const dot = document.getElementById('live-dot');
     if (dot) dot.classList.add('live');
-    // F-257: dashboard logs use openLogStream — do not _fetchLog on every SSE tick.
     scheduleUiUpdate(s);
   }
   // F-255: openStream owns reconnect; outer handler only updates UI indicators.
@@ -997,7 +1019,7 @@ export function startLiveUpdates() {
     if (!document.hidden) return;
     if (_sse) { _sse.onopen = _sse.onmessage = _sse.onerror = null; _sse.close(); _sse = null; }
     // F-347: a hidden tab also holds log streams; each one is a daemon SSE slot (there are only a few).
-    for (const m of [S.logSseMap, S.cardLogSseMap, S.dashLogSseMap]) {
+    for (const m of [S.logSseMap, S.cardLogSseMap]) {
       for (const k of Object.keys(m)) { try { m[k].close(); } catch (_) { /* already closed */ } delete m[k]; }
     }
     _sseActive = false; S.sseState = 'paused'; _updateSseIndicator();

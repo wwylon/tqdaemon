@@ -61,6 +61,41 @@ def sample_cpu() -> float | None:
         return _cpu["cpu_pct"]
 
 
+def sample_cpu_value() -> float | None:
+    """The last CPU reading, without taking a new sample."""
+    with _lock:
+        return _cpu["cpu_pct"]
+
+
+# Request latency per API route since the daemon started: api_usage stores only the average and the maximum, which
+# hide what a typical call costs.
+_API_KEEP = 256
+_API_MAX_OPS = 300
+_api: dict[str, deque[float]] = {}
+
+
+def record_api(op: str, ms: float) -> None:
+    with _lock:
+        q = _api.get(op)
+        if q is None:
+            if len(_api) >= _API_MAX_OPS:
+                return
+            q = _api[op] = deque(maxlen=_API_KEEP)
+        q.append(ms)
+
+
+def api_latency(limit: int = 30) -> list[dict[str, Any]]:
+    """p50 / p95 of the last calls of each route, slowest p95 first."""
+    with _lock:
+        ops = {k: sorted(v) for k, v in _api.items() if v}
+    rows = [
+        {"op": op, "n": len(v), "p50_ms": round(_pct(v, 0.5), 1), "p95_ms": round(_pct(v, 0.95), 1)}
+        for op, v in ops.items()
+    ]
+    rows.sort(key=lambda r: r["p95_ms"], reverse=True)
+    return rows[:limit]
+
+
 def _pct(sorted_vals: list[float], q: float) -> float:
     i = min(len(sorted_vals) - 1, round(q * (len(sorted_vals) - 1)))
     return sorted_vals[i]
@@ -90,6 +125,7 @@ def snapshot() -> dict[str, Any]:
         "cpu_pct_avg_one_core": round(100.0 * _process_cpu_sec() / up, 1) if up > 0 else None,
         "tick_phases": out,
         "events": counters,
+        "api_latency": api_latency(10),
     }
 
 
@@ -97,5 +133,6 @@ def reset() -> None:
     """Test helper."""
     with _lock:
         _phases.clear()
+        _api.clear()
         _counters.clear()
         _cpu.update(started=time.monotonic(), cpu0=None, cpu_pct=None)

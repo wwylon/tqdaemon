@@ -11,7 +11,7 @@ from tests.test_web_routes import _make_request
 from tqdaemon.db import open_db, set_config
 from tqdaemon.operator_features import create_token, list_tokens
 from tqdaemon.web import make_handler
-from tqdaemon.web.api_docs import _API_REGISTRY, _register_api_docs
+from tqdaemon.web.api_docs import _API_REGISTRY
 
 _ALLOWED_GET = ("/api/queue", "/api/history", "/api/audit", "/api/messages", "/api/messages.atom")
 
@@ -60,8 +60,6 @@ def test_unscoped_token_unaffected(env):
 
 def test_leak_matrix_every_registered_route_denied(env):
     handler, db = env
-    if not _API_REGISTRY:
-        _register_api_docs()
     tok = create_token(db, "ci", "write", ["proj"])["token"]
     checked = 0
     for e in list(_API_REGISTRY):

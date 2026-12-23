@@ -20,10 +20,14 @@ from tqdaemon._cli_helpers import (
     read_last_lines,
     warn_enabled_but_terminal,
 )
+from tqdaemon._db_runs import get_last_run_for_task
 from tqdaemon._db_tasks import get_task, get_task_status
 from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.config import cfg_bool
+from tqdaemon.db import open_ro
+from tqdaemon.fencing import continues_from_checkpoint
 from tqdaemon.jsonutil import json_list, parse_json_obj
+from tqdaemon.outage import down_probe, warn_if_down
 from tqdaemon.rows import has_col, row_get, row_resources
 
 
@@ -285,6 +289,7 @@ def cmd_list(
         rows = rows[offset:]
     if limit is not None:
         rows = rows[:limit]
+    warn_if_down(home)
     if not rows:
         if as_json:
             print("[]")
@@ -712,6 +717,18 @@ def _print_retry_wait_hint(project: str, task_ids: list[str]) -> None:
     print_wait_hint(keys, project=project)
 
 
+def _start_note(db, row, *, fresh: bool, set_args: bool) -> str:
+    """Say which argument list the retry will use, when the task has two."""
+    if row is None or set_args or not json_list(row_get(row, "resume_args")):
+        return ""
+    if fresh:
+        return " It starts over (args)."
+    last_run = get_last_run_for_task(db, row["project"], row["task_id"])
+    if continues_from_checkpoint(row, last_run["status"] if last_run else None):
+        return " It continues from its checkpoint (resume_args); --fresh starts over."
+    return " It starts over (args)."
+
+
 def cmd_retry(
     home: Path,
     key: str,
@@ -720,6 +737,7 @@ def cmd_retry(
     downstream: bool = False,
     enable_downstream: bool = False,
     force: bool = False,
+    fresh: bool = False,
 ) -> int:
     from tqdaemon.db import (
         collect_downstream_task_ids,
@@ -739,10 +757,6 @@ def cmd_retry(
 
     if downstream and set_args:
         print("  --downstream cannot be combined with --set")
-        db.close()
-        return 1
-    if enable_downstream and set_args:
-        print("  --enable-downstream cannot be combined with --set")
         db.close()
         return 1
 
@@ -783,7 +797,10 @@ def cmd_retry(
         except (TypeError, ValueError):
             base_args = []
         base_args = merge_arg_overrides(base_args, list(set_args))
+    elif fresh and row is not None:
+        base_args = [str(a) for a in json_list(row["args"])]  # a one-shot override: resume_args are skipped once
 
+    start_note = _start_note(db, row, fresh=fresh, set_args=bool(set_args))
     chain_ids = [task_id]
     if downstream:
         chain_ids = [task_id] + collect_downstream_task_ids(db, project, task_id)
@@ -796,7 +813,7 @@ def cmd_retry(
     from tqdaemon.master_client import via_master
 
     body: dict = {}
-    if set_args and row is not None:
+    if (set_args or fresh) and row is not None:
         body["args_override"] = base_args
     if downstream:
         body["downstream"] = True
@@ -825,7 +842,7 @@ def cmd_retry(
             elif set_args:
                 print(f"{key} re-queued with arg overrides: {' '.join(set_args)}")
             else:
-                print(f"{key} re-queued.")
+                print(f"{key} re-queued.{start_note}")
             _print_retry_wait_hint(project, resp.get("requeued") or [task_id])
             return 0
         print(resp.get("error") or f"{key} not in a retryable state.")
@@ -850,7 +867,7 @@ def cmd_retry(
         return 0
     ok = retry_task(db, project, task_id, home=home)
     # F-086: write override only after a successful retry to avoid stale override on failure.
-    if ok and set_args and row is not None:
+    if ok and (set_args or fresh) and row is not None:
         set_args_override(db, project, task_id, base_args)
     reason = None if ok else retry_skip_reason(db, project, task_id)
     db.close()
@@ -858,7 +875,7 @@ def cmd_retry(
         if set_args:
             print(f"{key} re-queued with arg overrides: {' '.join(set_args)}")
         else:
-            print(f"{key} re-queued.")
+            print(f"{key} re-queued.{start_note}")
         _print_retry_wait_hint(project, [task_id])
         return 0
     if reason == "max_attempts":
@@ -1113,7 +1130,6 @@ def cmd_hint_show(home: Path, key: str) -> int:
     """Explain a task's RAM hint: declared value, recent own peaks, ignored outlier, final source."""
     from tqdaemon.db import get_task, open_db
     from tqdaemon.estimate import explain_ram_hint
-    from tqdaemon.rows import row_resources
 
     if "/" not in key:
         print("Usage: tq hint show <project/task_id>")
@@ -1276,6 +1292,9 @@ def cmd_metrics(home: Path, key: str, *, as_json: bool = False, samples: int = 6
         )
     finally:
         conn.close()
+    down = warn_if_down(home)
+    if down is not None:
+        m["daemon_down"] = down.text
     if as_json:
         emit_json(m, ensure_ascii=False)
         return 0
@@ -1387,6 +1406,43 @@ def cmd_deps(home: Path, key: str, *, mermaid: bool = False) -> int:
     return 0
 
 
+def cmd_dead_deps(home: Path, project: str | None, *, drop: bool = False) -> int:
+    """``tq deps [project] --dead``: queued tasks whose dependency can never complete by itself.
+
+    ``--drop`` removes dependencies on *disabled* and *removed* tasks from the YAML files. A failed or interrupted one is
+    only listed: retry it, or decide yourself that its result is not needed.
+    """
+    from tqdaemon.queries import dead_dependencies
+
+    db = _db(home)
+    if not db.exists():
+        print("No queue DB.")
+        return 1
+    conn = open_ro(db)
+    try:
+        found = dead_dependencies(conn, project)
+    finally:
+        conn.close()
+    if not found:
+        print("No queued task waits for a dependency that can never complete by itself.")
+        return 0
+    droppable: dict[str, list[str]] = {}
+    for d in found:
+        key = f"{d['project']}/{d['task_id']}"
+        print(f"  {key}  waits for {d['dependency']}  [{d['state']}]")
+        if d["state"] in ("disabled", "removed"):
+            droppable.setdefault(key, []).append(d["dependency"])
+    if not drop:
+        n = sum(len(v) for v in droppable.values())
+        if n:
+            print(f"{n} of these can be removed from the YAML files with --drop; the tasks then start without them.")
+        return 0
+    rc = 0
+    for key, refs in droppable.items():
+        rc = max(rc, cmd_patch(home, key, [f"drop_dependencies={','.join(refs)}"]))
+    return rc
+
+
 def cmd_logs_extended(
     home: Path,
     key: str,
@@ -1429,6 +1485,9 @@ def cmd_logs_extended(
         return 1
 
     lines = tail.text.splitlines(keepends=True)
+    if not lines:
+        print(f"(the log of the last run is empty: {log}; see `tq diagnose {key}`)", file=sys.stderr)
+        return 0
     if grep:
         pattern_lower = grep.lower()
         lines = [ln for ln in lines if pattern_lower in ln.lower()]
@@ -1905,8 +1964,8 @@ def cmd_wait(
     """Block until selected tasks settle.
 
     Exit codes: 0 all completed, 1 a task failed/stopped/etc., 2 timeout,
-    3 task not found. ``raw_exit`` restores the legacy single-task behaviour
-    (task's own exit code, 124 on timeout, 1 on not found).
+    3 task not found, 4 the daemon is down. ``raw_exit`` restores the legacy single-task
+    behaviour (task's own exit code, 124 on timeout, 125 daemon down, 1 on not found).
     """
 
     from tqdaemon.db import open_db
@@ -1934,6 +1993,7 @@ def cmd_wait(
         mode=mode,
         timeout_sec=timeout_sec,
         poll_sec=poll_sec,
+        down=down_probe(home),
     )
     if as_json:
         emit_json(result)
@@ -1952,9 +2012,13 @@ def cmd_wait(
             print(f"Task not found: {k}", file=sys.stderr)
         if result["timed_out"]:
             print(f"Timeout after {result['waited_sec']}s", file=sys.stderr)
+        if result.get("daemon_down"):
+            print(f"Stopped waiting: {result['daemon_down']}", file=sys.stderr)
     if raw_exit and len(resolved) == 1:
         if result["timed_out"]:
             return 124
+        if result.get("daemon_down"):
+            return 125
         t = result["tasks"][0] if result["tasks"] else None
         if t is None:
             return 1

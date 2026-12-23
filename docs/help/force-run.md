@@ -2,7 +2,7 @@
 id: force-run
 title: Force
 summary: Bypass soft resource gates once; still waits on deps and locks.
-ui_pages: [queue, dashboard]
+ui_pages: [queue]
 audience: [human, agent]
 guide_anchors:
   web-ui: force-run

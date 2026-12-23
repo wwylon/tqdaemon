@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from tqdaemon.models import STATUS_QUEUED, STATUS_UNKNOWN
+from typing import Any
+
+from tqdaemon.models import (
+    STATUS_FAILED,
+    STATUS_INTERRUPTED,
+    STATUS_QUEUED,
+    STATUS_STOPPED,
+    STATUS_SUSPENDED,
+    STATUS_UNKNOWN,
+)
+from tqdaemon.rows import row_get
 
 SEM_IDEMPOTENT = "idempotent"
 SEM_CHECKPOINTABLE = "checkpointable"
@@ -45,6 +55,36 @@ def may_auto_requeue(semantics: str) -> bool:
 def lost_attempt_task_status(semantics: str) -> str:
     """Task status after lease reclaim / hung escalation for a lost attempt."""
     return STATUS_QUEUED if may_auto_requeue(semantics) else STATUS_UNKNOWN
+
+
+def row_semantics(row: Any) -> str:
+    """``execution_semantics`` of a tasks row (an unreadable value counts as the default, non_idempotent)."""
+    raw = row_get(row, "execution_semantics") if row is not None else None
+    idempotent = bool(row_get(row, "idempotent")) if row is not None else False
+    try:
+        return resolve_execution_semantics(raw, idempotent=idempotent)
+    except ValueError:
+        return SEM_NON_IDEMPOTENT
+
+
+def may_restart_locally(row: Any) -> bool:
+    """May tq itself start this task again after a local run ended early (crash, reboot, pressure stop, shutdown)?
+
+    Only ``at_most_once`` (also what a YAML that says ``idempotent: false`` gets) forbids it. Unlike a lost *remote* attempt, a lost local run is known to be dead, so the
+    default ``non_idempotent`` is restarted too: otherwise every reboot would park most of the queue.
+    """
+    return row_semantics(row) != SEM_AT_MOST_ONCE
+
+
+def continues_from_checkpoint(row: Any, last_status: str | None) -> bool:
+    """Does the next start use ``resume_args`` (local and remote)?
+
+    After a run that was stopped early: always. After a failed one: only for a ``checkpointable`` task, whose
+    script promises to continue from its last checkpoint or to start over when there is none.
+    """
+    if last_status in (STATUS_INTERRUPTED, STATUS_SUSPENDED, STATUS_STOPPED):
+        return True
+    return last_status == STATUS_FAILED and row_semantics(row) == SEM_CHECKPOINTABLE
 
 
 def session_id_mismatch(stored: str | None, provided: str | None) -> bool:

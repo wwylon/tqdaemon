@@ -27,6 +27,7 @@ from tqdaemon.logio import tail_log_lines
 from tqdaemon.mcp_surface import LEGACY_HINTS, build_public, route
 from tqdaemon.mcp_tool_meta import finish_tools
 from tqdaemon.mutations import approve_op
+from tqdaemon.outage import daemon_down, down_probe
 from tqdaemon.project_rename import resolve_project_in_home
 from tqdaemon.queries import build_task_health, list_attention, list_operator_tasks
 from tqdaemon.rows import has_col
@@ -777,9 +778,13 @@ def _why_not_running(home: Path, args: dict[str, Any]) -> Any:
 
     conn = _conn(home)
     try:
-        return explain_task(conn, str(args["project"]), str(args["task_id"]))
+        info = explain_task(conn, str(args["project"]), str(args["task_id"]))
     finally:
         conn.close()
+    down = daemon_down(home)
+    if down is not None:
+        info["daemon_down"] = down.text
+    return info
 
 
 def _queue_plan(home: Path, args: dict[str, Any]) -> Any:
@@ -1598,6 +1603,7 @@ def _wait_for_task(home: Path, args: dict[str, Any], on_tick: Any = None) -> Any
         timeout_sec=timeout_sec,
         poll_sec=poll_sec,
         on_tick=on_tick,
+        down=down_probe(home),
     )
     _attach_failure_details(home, result)
     _attach_wait_artifacts(home, result)

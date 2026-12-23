@@ -1,11 +1,11 @@
 // @ts-check
-// Per-run log plumbing shared by queue, history and dashboard: live SSE maps (S.logSseMap / S.cardLogSseMap),
+// Per-run log plumbing shared by queue and history: live SSE maps (S.logSseMap / S.cardLogSseMap),
 // per-task run-history toggles, the one-shot log fetch with ANSI colouring, copy helpers and log-issue jumps.
 // Uses app.js and other-module globals at call time (i18n, tqAct, showAnchorToast, _applyLogSearch, openLogStream, ...).
 import { S } from '../core/state.js';
 import { latest } from '../core/api.js';
 import { copyText } from '../util/clipboard.js';
-import { escHtml, taskKey, domIdPart, LOG_CAP_CHARS, dur } from '../util/format.js';
+import { escHtml, taskKey, LOG_CAP_CHARS, dur } from '../util/format.js';
 import { trackLogSse, ansiToHtml as _ansiToHtml } from './logview.js';
 import { applyLogSearch as _applyLogSearch, logTailText, openLogStream, toggleQueueLog } from './logpanel.js';
 import { closeResourceModal, openAlert, showAnchorToast } from './modals.js';
@@ -16,7 +16,7 @@ export { _ansiToHtml };
 /** Register a log EventSource (see js/components/logview.js trackLogSse). */
 // F-347: ONE cap across every map. Each caller used to pass only its own maps, so the queue, its cards and the
 // dashboard each kept LOG_SSE_MAX streams and a few tabs could exhaust the daemon's SSE slots.
-export const allLogSseMaps = () => [S.logSseMap, S.cardLogSseMap, S.dashLogSseMap];
+export const allLogSseMaps = () => [S.logSseMap, S.cardLogSseMap];
 export function _trackLogSse(map, runId, es) { trackLogSse(allLogSseMaps(), map, runId, es); }
 if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('pagehide', () => {
   allLogSseMaps().forEach(m => Object.keys(m).forEach(k => {
@@ -25,31 +25,6 @@ if (typeof window !== 'undefined' && window.addEventListener) window.addEventLis
   }));
 });
 
-
-export async function toggleTaskHistory(project, taskId, rowId) {
-  const key = `${project}/${taskId}`;
-  const row = document.getElementById(rowId);
-  const btn = document.getElementById(`q-histbtn-${domIdPart(project)}-${domIdPart(taskId)}`);
-  if (!row) return;
-  if (S.expandedHistory[key]) {
-    delete S.expandedHistory[key];
-    delete S._histGen?.[key];
-    row.classList.remove('open');
-    if (btn) btn.textContent = i18n.t('btn.history');
-    return;
-  }
-  S._histGen = S._histGen || {};
-  const gen = (S._histGen[key] = (S._histGen[key] || 0) + 1);
-  S.expandedHistory[key] = '<em>' + i18n.t('log.loading') + '</em>';
-  row.classList.add('open');
-  if (btn) btn.textContent = i18n.t('btn.hideHistory');
-  const html = await _loadTaskRunHistoryHtml(project, taskId);
-  // F-133: ignore late response after collapse / newer open.
-  if (S._histGen[key] !== gen || !S.expandedHistory[key]) return;
-  S.expandedHistory[key] = html;
-  const content = document.getElementById(`q-hist-content-${domIdPart(project)}-${domIdPart(taskId)}`);
-  if (content) content.innerHTML = html;
-}
 
 export async function _loadTaskRunHistoryHtml(project, taskId) {
   try {
@@ -154,41 +129,16 @@ export async function toggleCardLog(runId, project, taskId, isRunning) {
   }
 }
 
-export async function toggleCardHistory(project, taskId) {
-  const key = `${project}/${taskId}`;
-  const wrap = document.getElementById(`qc-hist-wrap-${domIdPart(project)}-${domIdPart(taskId)}`);
-  const btn = document.getElementById(`qc-histbtn-${domIdPart(project)}-${domIdPart(taskId)}`);
-  if (!wrap) return;
-  if (S.expandedHistory[key]) {
-    delete S.expandedHistory[key];
-    delete S._histGen?.[key];
-    wrap.style.display = 'none';
-    if (btn) btn.textContent = i18n.t('btn.history');
-    return;
-  }
-  S._histGen = S._histGen || {};
-  const gen = (S._histGen[key] = (S._histGen[key] || 0) + 1);
-  wrap.style.display = 'block';
-  if (btn) btn.textContent = i18n.t('btn.hideHistory');
-  const content = document.getElementById(`qc-hist-content-${domIdPart(project)}-${domIdPart(taskId)}`);
-  if (content) content.innerHTML = `<em>${i18n.t('log.loading')}</em>`;
-  const html = await _loadTaskRunHistoryHtml(project, taskId);
-  if (S._histGen[key] !== gen || !wrap || wrap.style.display === 'none') return;
-  S.expandedHistory[key] = html;
-  if (content) content.innerHTML = html;
-}
-
 // ---- Shared log fetch ----
 
 // W3.2: _fetchLog now writes only to the requesting panel's preId.
 // Panel key helpers: 'd:', 'q:', 'h:' prefixed by panel.
 export function _panelKey(preId, runId) {
-  if (preId && preId.startsWith('d-')) return `d:${runId}`;
   if (preId && preId.startsWith('qc-')) return `qc:${runId}`;
   if (preId && preId.startsWith('q-')) return `q:${runId}`;
   if (preId && preId.startsWith('hc-')) return `h:${runId}`;
   if (preId && preId.startsWith('h-')) return `h:${runId}`;
-  return `d:${runId}`;
+  return `q:${runId}`;
 }
 
 // Max characters kept in a live-SSE log <pre> before old content is trimmed.
@@ -222,7 +172,7 @@ export function _sseAppend(pre, html) {
 
 export async function _fetchLog(runId, preId) {
   // Only write to the single panel that requested this fetch.
-  const targetId = preId || `d-log-pre-${runId}`;
+  const targetId = preId;
   const pre = /** @type {HTMLElement | null} */ (document.getElementById(targetId));
   if (!pre) return;
 
@@ -337,9 +287,6 @@ const _ISSUE_SEARCH = { warn: 'WARN', err: 'ERROR', other: 'LOW SCORE' };
 
 export function _resolveLogPanel(runId, opts) {
   opts = opts || {};
-  if (document.getElementById(`d-log-wrap-${runId}`)) {
-    return { panel: 'd', project: opts.project || '', taskId: opts.taskId || '' };
-  }
   if (document.getElementById(`qc-log-wrap-${runId}`)) {
     return {
       panel: 'qc',
@@ -364,16 +311,6 @@ export async function _ensureLogOpen(runId, panel, opts) {
   const preId = `${panel}-log-pre-${runId}`;
   if (S.expandedLogs[key]) {
     if (!S.expandedLogs[key].content) await _fetchLog(runId, preId);
-    return;
-  }
-  if (panel === 'd') {
-    const wrap = document.getElementById(`d-log-wrap-${runId}`);
-    const btn = document.getElementById(`d-logbtn-${runId}`);
-    if (!wrap) return;
-    S.expandedLogs[key] = { content: '', isRunning: true };
-    wrap.classList.add('open');
-    if (btn) btn.textContent = i18n.t('btn.hideLog');
-    await _fetchLog(runId, preId);
     return;
   }
   if (panel === 'q') {

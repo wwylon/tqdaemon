@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
 import time
+import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ from tqdaemon.jsonutil import parse_json_obj
 from tqdaemon.messages import emit as emit_message
 from tqdaemon.messages import reconcile_inbox_acks
 from tqdaemon.project_limits import get_all_effective_project_limits, set_paths_from_projects
+from tqdaemon.queries import dead_dependencies
 
 log = logging.getLogger("tqdaemon.message_signals")
 
@@ -133,6 +136,13 @@ def next_free_slot(conn: Any, project: str, now: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(min(finishes)))
 
 
+def _reason_key(reason: str) -> str:
+    """Stable key of a block reason: changing amounts ("RAM: 41.2 of 40 GiB") are the same reason."""
+    if "(not found)" not in reason and "[" not in reason:  # dependency labels hold task ids: compare those exactly
+        reason = re.sub(r"\d+(\.\d+)?", "#", reason)
+    return f"{zlib.crc32(reason.encode('utf-8')):08x}"
+
+
 def _blocked_long(conn: Any, home: Path, now: float) -> int:
     from tqdaemon.messages import emit as _emit_raw
 
@@ -151,7 +161,16 @@ def _blocked_long(conn: Any, home: Path, now: float) -> int:
         " WHERE waiting_since < ? ORDER BY waiting_since LIMIT 50",
         (cutoff,),
     ).fetchall()
+    dead = {(d["project"], d["task_id"]): d for d in reversed(dead_dependencies(conn))} if rows else {}
     for r in rows:
+        # Once per reason and waiting period: this used to repeat every hour for as long as the task waited.
+        key = f"task.blocked_long:{r['task_id']}:{_reason_key(str(r['block_reason']))}"
+        if conn.execute(
+            "SELECT 1 FROM messages WHERE project = ? AND dedupe_key = ? AND last_ts >= ? LIMIT 1",
+            (r["project"], key, r["waiting_since"]),
+        ).fetchone():
+            continue
+        dep = dead.get((r["project"], r["task_id"]))
         emit(
             home,
             "task.blocked_long",
@@ -161,11 +180,17 @@ def _blocked_long(conn: Any, home: Path, now: float) -> int:
             summary=str(r["block_reason"])[:200],
             body="`tq why` explains what it is waiting for."
             + (
+                f" Its dependency {dep['dependency']} is {dep['state']}, so it will never start by itself: "
+                f"`tq deps {r['project']} --dead` lists such tasks and can remove the dependency."
+                if dep
+                else ""
+            )
+            + (
                 f" A running task of this project is expected to end ~{slot}; a slot may free then."
                 if (slot := next_free_slot(conn, r["project"], now))
                 else ""
             ),
-            dedupe_key=f"task.blocked_long:{r['task_id']}",
+            dedupe_key=key,
         )
         n += 1
     return n

@@ -5,7 +5,7 @@ import { S } from '../core/state.js';
 import { escHtml } from '../util/format.js';
 import { showToast } from './modals.js';
 import { _updateSetBulkBar, projectsInSetFilter, setProjectSet } from './setfilter.js';
-import { act as tqAct } from '../core/actions.js';
+import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
 import { setQueueActive } from '../core/nav.js';
 import { refresh } from '../core/refresh.js';
 import { _syncProjSelect, _syncUrl, setProject } from '../core/url.js';
@@ -86,6 +86,7 @@ export function _populateWorkerSelect(workers) {
   if (!sel) return;
   const prev = sel.value;
   const ids = (Array.isArray(workers) ? workers : []).map(w => w.worker_id);
+  if (prev && prev !== 'master' && !ids.includes(prev)) ids.push(prev);  // an active filter stays visible
   sel.innerHTML = `<option value="">${i18n.t('filter.all')}</option>` +
     `<option value="master"${prev === 'master' ? ' selected' : ''}>master</option>` +
     ids.map(id => `<option value="${escHtml(id)}"${id===prev?' selected':''}>${escHtml(id)}</option>`).join('');
@@ -113,66 +114,95 @@ export function onWorkerChange() {
   refresh();
 }
 
-export function _populateProjectChips(projects) {
-  let visibleProjects = projectsInSetFilter(projects);
+/** Projects of the queue bar: the picked set, tag and "mine" scope. */
+function _visibleProjects(projects) {
+  let out = projectsInSetFilter(projects);
   if (S.tagFilter && S.allTagProjects[S.tagFilter]) {
     const taggedSet = new Set(S.allTagProjects[S.tagFilter]);
-    visibleProjects = visibleProjects.filter(p => taggedSet.has(p));
+    out = out.filter(p => taggedSet.has(p));
   }
   if (S.mineOnly && S.operator && Array.isArray(S.myProjects)) {
     const mine = new Set(S.myProjects);
-    visibleProjects = visibleProjects.filter(p => mine.has(p));
+    out = out.filter(p => mine.has(p));
   }
+  return out;
+}
+
+export function _populateProjectChips(projects) {
+  const visibleProjects = _visibleProjects(projects);
   const mineChip = (S.operator)
     ? `<button class="filter-chip${S.mineOnly ? ' active' : ''}" data-scope="mine" data-click="${tqAct([['tqSetMineScope', true]])}" data-i18n="filter.mine" data-i18n-title="filter.mineTitle" title="${escHtml(i18n.t('filter.mineTitle'))}">mine</button>` +
       `<button class="filter-chip${!S.mineOnly ? ' active' : ''}" data-scope="all" data-click="${tqAct([['tqSetMineScope', false]])}" data-i18n="filter.viewAll" data-i18n-title="filter.viewAllTitle" title="${escHtml(i18n.t('filter.viewAllTitle'))}">all ops</button>`
     : '';
-  const selected = new Set(
-    (Array.isArray(S.selectedProjects) && S.selectedProjects.length)
-      ? S.selectedProjects
-      : (S.selectedProject && S.selectedProject !== 'all' ? [S.selectedProject] : [])
-  );
+  const selected = _selectedSet();
   const allActive = selected.size === 0 && !S.queueActiveOnly;
-  const qbar = document.getElementById('queue-proj-bar');
-  if (qbar) {
-    qbar.innerHTML = `<span class="filter-label">${i18n.t('filter.labelProject')}</span>` + mineChip +
-      `<button class="filter-chip${allActive ? ' active' : ''}" data-project="all" data-click="${tqAct([['setProject', 'all']])}">${i18n.t('filter.all')}</button>` +
-      `<button class="filter-chip${S.queueActiveOnly?' active':''}" data-queue-view="active" data-click="${tqAct([['setQueueActive']])}" title="${escHtml(i18n.t('filter.activeTitle'))}" data-i18n="filter.active" data-i18n-title="filter.activeTitle">${i18n.t('filter.active')}</button>` +
-      visibleProjects.map(p => {
-        const froz = !!(S.cfg && S.cfg[`project_frozen_${p}`]);
-        const on = selected.has(p);
-        return `<button class="filter-chip${on?' active':''}${froz?' chip-frozen':''}${_projStateClass(p)}" data-project="${escHtml(p)}" data-click="${tqAct([['toggleProjectChip', String(p)]])}">${on?'☑ ':'☐ '}${froz?'❄ ':''}${escHtml(p)}</button>`;
-      }).join('');
-  }
-  const hbar = document.getElementById('history-proj-bar');
-  if (hbar) {
-    let histProjects = projectsInSetFilter(projects);
-    if (S.mineOnly && S.operator && Array.isArray(S.myProjects)) {
-      histProjects = histProjects.filter(p => S.myProjects.includes(p));
-    }
-    hbar.innerHTML = `<span class="filter-label">${i18n.t('filter.labelProject')}</span>` + mineChip +
-      `<button class="filter-chip${allActive ? ' active' : ''}" data-project="all" data-click="${tqAct([['setProject', 'all']])}">${i18n.t('filter.all')}</button>` +
-      `<button class="filter-chip${S.queueActiveOnly?' active':''}" data-history-view="active" data-click="${tqAct([['setQueueActive']])}" title="${escHtml(i18n.t('filter.activeTitle'))}" data-i18n="filter.active" data-i18n-title="filter.activeTitle">${i18n.t('filter.active')}</button>` +
-      histProjects.map(p => {
-        const on = selected.has(p);
-        return `<button class="filter-chip${on?' active':''}" data-project="${escHtml(p)}" data-click="${tqAct([['toggleProjectChip', String(p)]])}">${on?'☑ ':'☐ '}${escHtml(p)}</button>`;
-      }).join('');
-  }
-  const gbar = document.getElementById('groups-proj-bar');
-  if (gbar) {
-    let groupProjects = projectsInSetFilter(projects);
-    if (S.mineOnly && S.operator && Array.isArray(S.myProjects)) {
-      groupProjects = groupProjects.filter(p => S.myProjects.includes(p));
-    }
-    gbar.innerHTML = `<span class="filter-label">${i18n.t('filter.labelProject')}</span>` + mineChip +
-      `<button class="filter-chip${allActive ? ' active' : ''}" data-project="all" data-click="${tqAct([['setProject', 'all']])}">${i18n.t('filter.all')}</button>` +
-      `<button class="filter-chip${S.queueActiveOnly?' active':''}" data-groups-view="active" data-click="${tqAct([['setQueueActive']])}" title="${escHtml(i18n.t('filter.activeTitle'))}" data-i18n="filter.active" data-i18n-title="filter.activeTitle">${i18n.t('filter.active')}</button>` +
-      groupProjects.map(p => {
-        const on = selected.has(p);
-        return `<button class="filter-chip${on?' active':''}" data-project="${escHtml(p)}" data-click="${tqAct([['toggleProjectChip', String(p)]])}">${on?'☑ ':'☐ '}${escHtml(p)}</button>`;
-      }).join('');
-  }
+  const inMine = list => (S.mineOnly && S.operator && Array.isArray(S.myProjects))
+    ? list.filter(p => S.myProjects.includes(p)) : list;
+  const runProjects = inMine(projectsInSetFilter(projects));
+  _projectBar('queue', visibleProjects, { mineChip, selected, allActive, states: true });
+  _projectBar('history', runProjects, { mineChip, selected, allActive });
+  _projectBar('groups', runProjects, { mineChip, selected, allActive });
+  _chipKey = _collapsedKey(visibleProjects, selected);
   _updateSetBulkBar();
+}
+
+/** More projects than this: show the selected and the busy or failing ones, the rest behind "+N more". */
+export const PROJ_CHIP_CAP = 12;
+let _chipKey = '';
+
+/** @param {string[]} projects @param {Set<string>} selected */
+function _chipsToShow(projects, selected) {
+  if (projects.length <= PROJ_CHIP_CAP || S.projBarExpanded) return projects;
+  const states = (S.status && S.status.project_states) || {};
+  const rank = p => (selected.has(p) ? -1 : ['failed', 'interrupted', 'running', 'waiting'].indexOf(states[p]));
+  const wanted = projects.filter(p => selected.has(p) || rank(p) >= 0);
+  const kept = new Set(wanted.slice().sort((x, y) => rank(x) - rank(y)).slice(0, PROJ_CHIP_CAP + 4));
+  return wanted.filter(p => kept.has(p) || selected.has(p));
+}
+
+function _selectedSet() {
+  return new Set(Array.isArray(S.selectedProjects) && S.selectedProjects.length
+    ? S.selectedProjects
+    : (S.selectedProject && S.selectedProject !== 'all' ? [S.selectedProject] : []));
+}
+
+function _collapsedKey(projects, selected) { return S.projBarExpanded ? '' : _chipsToShow(projects, selected).join('\n'); }
+
+/** Project filter bar of one page (queue, history, groups). */
+function _projectBar(view, projects, { mineChip, selected, allActive, states = false }) {
+  const bar = document.getElementById(view + '-proj-bar');
+  if (!bar) return;
+  const shown = _chipsToShow(projects, selected);
+  const hidden = projects.length - shown.length;
+  const chip = p => {
+    const froz = states && !!(S.cfg && S.cfg[`project_frozen_${p}`]);
+    return `<button class="filter-chip${selected.has(p) ? ' active' : ''}${froz ? ' chip-frozen' : ''}${states ? _projStateClass(p) : ''}" data-project="${escHtml(p)}" data-click="${tqAct([['toggleProjectChip', String(p)]])}">${froz ? '❄ ' : ''}${escHtml(p)}</button>`;
+  };
+  const more = hidden > 0 || (S.projBarExpanded && projects.length > PROJ_CHIP_CAP)
+    ? `<button class="filter-chip chip-more" data-click="${tqAct([['tqToggleProjectBar']])}" aria-expanded="${S.projBarExpanded ? 'true' : 'false'}">${escHtml(hidden > 0 ? i18n.t('filter.moreProjects', { n: hidden }) : i18n.t('filter.fewerProjects'))}</button>` : '';
+  const search = S.projBarExpanded && projects.length > PROJ_CHIP_CAP
+    ? `<input type="search" class="proj-chip-search" data-input="${tqAct([['tqFilterProjectChips', TQ_THIS]])}" placeholder="${escHtml(i18n.t('filter.findProject'))}" aria-label="${escHtml(i18n.t('filter.findProject'))}">` : '';
+  bar.innerHTML = `<span class="filter-label">${i18n.t('filter.labelProject')}</span>` + mineChip
+    + `<button class="filter-chip${allActive ? ' active' : ''}" data-project="all" data-click="${tqAct([['setProject', 'all']])}">${i18n.t('filter.all')}</button>`
+    + `<button class="filter-chip${S.queueActiveOnly ? ' active' : ''}" data-${view}-view="active" data-click="${tqAct([['setQueueActive']])}" title="${escHtml(i18n.t('filter.activeTitle'))}" data-i18n="filter.active" data-i18n-title="filter.activeTitle">${i18n.t('filter.active')}</button>`
+    + search + shown.map(chip).join('') + more;
+}
+
+/** "+N more" / "Fewer": all project chips, with a search box. */
+export function tqToggleProjectBar() {
+  S.projBarExpanded = !S.projBarExpanded;
+  _populateProjectChips(S.projects);
+}
+
+/** Search box of the expanded project bar: hide the chips that do not match. @param {HTMLInputElement} input */
+export function tqFilterProjectChips(input) {
+  const q = input.value.trim().toLowerCase();
+  const bar = input.closest('.filter-bar');
+  if (!bar) return;
+  bar.querySelectorAll('[data-project]').forEach(el => {
+    const p = el.getAttribute('data-project') || '';
+    /** @type {HTMLElement} */ (el).hidden = !!q && p !== 'all' && !p.toLowerCase().includes(q);
+  });
 }
 
 const _PROJECT_STATES = ['failed', 'interrupted', 'running', 'waiting', 'completed'];
@@ -186,6 +216,11 @@ function _projStateClass(p) {
 /** Re-colour existing chips on each status refresh without rebuilding the bar. */
 export function _updateProjectChipStates() {
   const states = (S.status && S.status.project_states) || {};
+  if (S.projects && S.projects.length > PROJ_CHIP_CAP && !S.projBarExpanded
+      && _collapsedKey(_visibleProjects(S.projects), _selectedSet()) !== _chipKey) {
+    _populateProjectChips(S.projects);  // a project started, failed or recovered: the short list changes
+    return;
+  }
   document.querySelectorAll('#queue-proj-bar [data-project]').forEach(el => {
     const p = el.getAttribute('data-project');
     for (const st of _PROJECT_STATES) el.classList.remove('chip-st-' + st);

@@ -23,6 +23,7 @@ _STOP_REASON_LABELS: dict[str, str] = {
     "over_limit": "running-task limit lowered (restarts when there is room)",
     "daemon_shutdown": "daemon shutdown",
     "host-sleep": "host sleep / clock jump",
+    "host_shutdown": "Windows shut down or signed out",
     "stop_requested": "stop requested",
     "orphan": "orphan after daemon restart",
     "clock-jump": "host clock jump",
@@ -32,6 +33,7 @@ _STOPPED_BY_LABELS: dict[str, str] = {
     "tq": "TqDaemon",
     "user": "operator",
     "host-sleep": "host sleep",
+    "host-shutdown": "Windows shutdown",
     "lease-timeout": "worker lease timeout",
     "wall-cap": "wall-clock cap",
 }

@@ -272,10 +272,7 @@ def test_stream_output_recovers_from_reader_crash(tmp_path: Path, monkeypatch) -
         def __init__(self) -> None:
             self._yielded_first = False
 
-        def __iter__(self):
-            return self
-
-        def __next__(self):
+        def readline(self, _limit: int = -1) -> str:
             if not self._yielded_first:
                 self._yielded_first = True
                 return "(10.0%) partial progress\n"

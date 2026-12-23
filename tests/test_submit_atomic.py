@@ -71,3 +71,15 @@ def test_submit_honours_the_queue_cap(env) -> None:
     assert not (qdir / "b.yaml").exists()
     # re-submitting an existing task does not count as new
     submit_yaml_to_queue(db, proj, "task_id: a\ncommand: python\nargs: [x]\n", filename="a.yaml")
+
+
+@pytest.mark.parametrize("nl", [b"\n", b"\r\n"])
+def test_submit_keeps_the_line_endings_of_the_file(env, nl: bytes) -> None:
+    db, proj, qdir = env
+    path = qdir / "a.yaml"
+    before = b"task_id: a" + nl + b"command: python" + nl
+    path.write_bytes(before)
+    submit_yaml_to_queue(db, proj, path.read_text(encoding="utf-8"), filename="a.yaml")
+    assert path.read_bytes() == before
+    submit_yaml_to_queue(db, proj, MATRIX, filename="a.yaml")
+    assert path.read_bytes() == MATRIX.encode().replace(b"\n", nl)

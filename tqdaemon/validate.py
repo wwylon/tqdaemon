@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -141,14 +143,32 @@ def fix_home(home: Path) -> dict[str, Any]:
     return {"fixed": fixed, "errors": errors, "files_rewritten": len(fixed)}
 
 
-def _parse_collecting(yaml_path: Path, project: Any, allow_remote: bool, project_name: str, sink: list) -> list:
+READ_THREADS = 8  # opening thousands of small files one by one was half of `tq validate` on a busy disk
+
+
+def _read_all(paths: list[Path]) -> Iterator[tuple[Path, str | None]]:
+    """(path, content) in order, read by a few threads; None when unreadable (the parser reports why)."""
+
+    def read(path: Path) -> str | None:
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    with ThreadPoolExecutor(READ_THREADS) as pool:
+        yield from zip(paths, pool.map(read, paths), strict=True)
+
+
+def _parse_collecting(
+    yaml_path: Path, project: Any, allow_remote: bool, project_name: str, sink: list, text: str | None = None
+) -> list:
     """Parse a task file; ``UserWarning``s the parser raises (ignored keys, absolute paths...) become report
     warnings instead of leaking to stderr as raw Python warnings in the middle of the report."""
     import warnings as _w
 
     with _w.catch_warnings(record=True) as caught:
         _w.simplefilter("always")
-        tasks = parse_task_yaml_many(yaml_path, project, allow_remote_notify=allow_remote)
+        tasks = parse_task_yaml_many(yaml_path, project, allow_remote_notify=allow_remote, text=text)
     for item in caught:
         if issubclass(item.category, UserWarning):
             sink.append({"project": project_name, "task_id": yaml_path.name, "warning": str(item.message)})
@@ -308,9 +328,9 @@ def validate_home(
                 }
             )
             continue
-        for yaml_path in iter_queue_files(proj.queue_dir):
+        for yaml_path, text in _read_all(list(iter_queue_files(proj.queue_dir))):
             try:
-                for task in _parse_collecting(yaml_path, proj, allow_remote, name, warnings):
+                for task in _parse_collecting(yaml_path, proj, allow_remote, name, warnings, text):
                     ok_count += 1
                     parsed.append((name, yaml_path, task))
                     warnings.extend(

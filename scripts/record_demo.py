@@ -48,7 +48,7 @@ DEMO = {
     ],
 }
 # Frame counts kept modest so a busy host still finishes under Playwright timeouts.
-TOUR = [("queue", 10), ("dashboard", 6), ("deps", 4), ("timeline", 6), ("queue", 4)]
+TOUR = [("queue", 10), ("resources", 6), ("deps", 4), ("timeline", 6), ("queue", 4)]
 
 
 def _inputs_hash() -> str:

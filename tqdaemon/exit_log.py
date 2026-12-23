@@ -6,6 +6,7 @@ import faulthandler
 import os
 import sys
 import time
+import traceback
 from collections.abc import Callable
 
 
@@ -34,3 +35,27 @@ def run_logged[T](body: Callable[[], T]) -> T:
         raise  # the interpreter prints the traceback
     finally:
         _line(f"daemon process ending pid={os.getpid()} ({reason})")
+
+
+def run_and_exit(main: Callable[[], int]) -> None:
+    """Run ``main`` and end the process at once, whatever other threads still do.
+
+    A normal interpreter exit waits for every thread-pool thread. One open web page (a live-updates connection)
+    kept a stopped daemon alive for hours, holding the web port, so no new daemon could start (2026-12-23).
+    """
+    code: object = 1
+    try:
+        code = main()
+    except SystemExit as exc:
+        code = exc.code
+        if code is not None and not isinstance(code, int):
+            print(code, file=sys.stderr)
+            code = 1
+    except BaseException:  # noqa: BLE001 - reported here because os._exit skips the interpreter's own report
+        traceback.print_exc()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError, AttributeError):
+            pass
+    os._exit(int(code or 0))  # type: ignore[call-overload]

@@ -54,8 +54,12 @@ def apply_finalize_wake_hooks(
     task_row: Any | None = None,
     run_teardown: bool = True,
     teardown_async: bool = True,
+    requeued: bool = False,
 ) -> None:
-    """Run on_complete/on_fail, rearm_on, and optional teardown after a terminal finalize."""
+    """Run on_complete/on_fail, rearm_on, and optional teardown after a terminal finalize.
+
+    ``requeued``: tq already queued the task again, so only the per-run teardown applies.
+    """
     parent_ref = f"{project}/{task_id}"
 
     # on_complete / on_fail
@@ -74,7 +78,7 @@ def apply_finalize_wake_hooks(
             ).fetchone()
             if fresh:
                 hook_ids_raw = fresh[0]
-        hook_ids = json_list(hook_ids_raw)
+        hook_ids = [] if requeued else json_list(hook_ids_raw)
         for tid in hook_ids:
             _retry_and_stamp_spawned(conn, project, str(tid), parent_ref)
     except Exception:  # noqa: BLE001 - hooks must not block finalize

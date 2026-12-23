@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -118,10 +119,11 @@ def update_run_metrics(conn: sqlite3.Connection, run_id: int, metrics: dict, *, 
         conn.commit()
 
 
-def set_run_stop_reason(conn: sqlite3.Connection, run_id: int, reason: str) -> None:
+def set_run_stop_reason(conn: sqlite3.Connection, run_id: int, reason: str, *, commit: bool = True) -> None:
     """R9: Record the human-supplied stop reason for a run."""
     conn.execute("UPDATE runs SET stop_reason = ? WHERE run_id = ?", (reason, run_id))
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def finish_run(
@@ -217,6 +219,16 @@ def _update_predicted_duration(
     )
 
 
+def _run_followup(conn: sqlite3.Connection, followup: Callable[[sqlite3.Connection], object], label: str) -> None:
+    conn.execute("SAVEPOINT tq_followup")
+    try:
+        followup(conn)
+    except Exception:  # noqa: BLE001 - a failed re-queue must not undo the finished run
+        _log.warning("%s: follow-up after the run failed", label, exc_info=True)
+        conn.execute("ROLLBACK TO tq_followup")
+    conn.execute("RELEASE tq_followup")
+
+
 def finalize_run_and_task(
     conn: sqlite3.Connection,
     run_id: int,
@@ -234,6 +246,7 @@ def finalize_run_and_task(
     only_if_running: bool = True,
     clear_task_error: bool = False,
     clear_stop: bool = False,
+    followup: Callable[[sqlite3.Connection], object] | None = None,
 ) -> bool:
     """Atomically finalize a run and its task row. Returns False if run was not running.
 
@@ -241,6 +254,8 @@ def finalize_run_and_task(
     same transaction; otherwise ``last_error_code`` is stamped on the task (block_reason kept,
     or filled from the code's description). A completed run resets the cap auto-retry
     counter. ``clear_stop`` clears ``stop_requested`` in the same transaction (F-221).
+    ``followup`` (an automatic re-queue, see ``run_outcome``) runs last in the same transaction, so nobody reads the
+    ended state of a task that is already queued again; if it raises, only its own writes are undone.
     """
     from tqdaemon._db_tasks import _TERMINAL_STATUSES
 
@@ -299,6 +314,8 @@ def finalize_run_and_task(
                 "cap_auto_retry_count = 0 WHERE project = ? AND task_id = ?",
                 (project, task_id),
             )
+        if followup is not None:
+            _run_followup(conn, followup, f"{project}/{task_id}")
         conn.commit()
         return True
     except Exception:
@@ -388,7 +405,7 @@ def reclaim_expired_leases(conn: sqlite3.Connection, *, heartbeat_sec: float = 3
     from tqdaemon import errors as tqerr
     from tqdaemon.fencing import (
         lost_attempt_task_status,
-        resolve_execution_semantics,
+        row_semantics,
     )
 
     now = _now()
@@ -431,15 +448,7 @@ def reclaim_expired_leases(conn: sqlite3.Connection, *, heartbeat_sec: float = 3
             "SELECT idempotent, execution_semantics FROM tasks WHERE project = ? AND task_id = ?",
             (row["project"], row["task_id"]),
         ).fetchone()
-        raw_sem = ""
-        idem = False
-        if task_row is not None:
-            keys = task_row.keys()
-            if "execution_semantics" in keys:
-                raw_sem = task_row["execution_semantics"] or ""
-            idem = bool(int(task_row["idempotent"] or 0)) if "idempotent" in keys else False
-        semantics = resolve_execution_semantics(raw_sem, idempotent=idem)
-        new_status = lost_attempt_task_status(semantics)
+        new_status = lost_attempt_task_status(row_semantics(task_row))
         # W0.7: also clear stop_requested so a re-queued task doesn't immediately stop again
         # (permanent flap when lease expires under stop). F-144: clear the stale block_reason so the
         # UI does not show a pre-lease capacity explanation after a requeue from lease loss.

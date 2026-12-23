@@ -21,6 +21,10 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_TIMEOUT = 2
 EXIT_NOT_FOUND = 3
+EXIT_DAEMON_DOWN = 4
+
+# A daemon restart takes seconds; a wait gives up only when nothing has run the queue for this long.
+DAEMON_DOWN_GRACE_SEC = 60.0
 
 _SELECT = (
     "SELECT t.project, t.task_id, t.status, t.enabled, t.last_error_code, t.block_reason, "
@@ -232,11 +236,15 @@ def wait_for(
     on_tick: Callable[[dict[str, Any]], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    down: Callable[[], tuple[float, str] | None] | None = None,
 ) -> dict[str, Any]:
     """Block until ``all``/``any`` of ``keys`` settle, or ``timeout_sec`` elapses.
 
     ``timeout_sec`` None or <= 0 means wait forever. Polling starts at 1 s and
     backs off to ``poll_sec``. Returns a plain dict (JSON-serialisable).
+
+    ``down`` (see ``outage.down_probe``) ends the wait early, with ``daemon_down`` set to its text,
+    once no daemon has run the queue for ``DAEMON_DOWN_GRACE_SEC``.
     """
     if mode not in ("all", "any"):
         raise ValueError("mode must be 'all' or 'any'")
@@ -260,6 +268,7 @@ def wait_for(
     # Keys observed at least once: if they later vanish (remove/sync), settle as
     # ``removed`` instead of ``not_found`` (exit 1 vs 3 — never-existed typo).
     seen: set[str] = set()
+    down_seen: float | None = None  # clock() when this wait first saw the daemon down
     conn = open_conn()
     try:
         while True:
@@ -287,10 +296,18 @@ def wait_for(
             timed_out = False
             if not done and deadline is not None and now >= deadline:
                 timed_out = True
-            if done or timed_out:
+            down_text = None
+            outage = down() if down is not None and not done and not timed_out else None
+            if outage is None:
+                down_seen = None
+            else:
+                down_seen = now if down_seen is None else down_seen
+                if max(outage[0], now - down_seen) >= DAEMON_DOWN_GRACE_SEC:
+                    down_text = outage[1]
+            if done or timed_out or down_text:
                 _attach_eta(conn, tasks)
                 result = {
-                    "ok": not not_found and not timed_out,
+                    "ok": not not_found and not timed_out and not down_text,
                     "done": done,
                     "timed_out": timed_out,
                     "mode": mode,
@@ -299,6 +316,8 @@ def wait_for(
                     "pending": pending,
                     "not_found": not_found,
                 }
+                if down_text:
+                    result["daemon_down"] = down_text
                 if timed_out:
                     result["hint"] = "still running; call wait again"
                     etas = [t["eta"]["text"] for t in tasks if not t["settled"] and (t.get("eta") or {}).get("text")]
@@ -332,6 +351,8 @@ def exit_code_for(result: dict[str, Any]) -> int:
         return EXIT_NOT_FOUND
     if result["timed_out"]:
         return EXIT_TIMEOUT
+    if result.get("daemon_down"):
+        return EXIT_DAEMON_DOWN
     if result["not_found"]:
         return EXIT_NOT_FOUND
     settled = [t for t in result["tasks"] if t["settled"]]

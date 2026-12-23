@@ -36,8 +36,10 @@ from typing import Any
 
 from tqdaemon import errors as tqerr
 from tqdaemon._caches import bounds_maxsize, put_bounded
-from tqdaemon.config import cfg_bool
-from tqdaemon.jsonutil import parse_json_obj
+from tqdaemon._time import parse_iso
+from tqdaemon.config import cfg_bool, limit_notes, load_projects
+from tqdaemon.jsonutil import json_list, parse_json_obj
+from tqdaemon.rows import row_resources
 
 log = logging.getLogger("tqdaemon.messages")
 
@@ -69,8 +71,10 @@ KINDS: dict[str, KindInfo] = {
     "task.hung": KindInfo("task", "warn", "Task hung on a worker"),
     "task.started": KindInfo("task", "info", "Task started"),
     "task.preempted": KindInfo("task", "warn", "Run paused for a higher-priority task"),
+    "task.retrying": KindInfo("task", "info", "Run failed or hit its cap; tq re-queued the task"),
     "task.overdue": KindInfo("task", "warn", "Run is taking much longer than usual"),
     "hint.ram_outlier": KindInfo("advice", "warn", "RAM hint looks like an outlier"),
+    "hint.ram_stops": KindInfo("advice", "warn", "Task was stopped for host RAM several times"),
     "hint.ram_declared_off": KindInfo("advice", "warn", "Declared RAM differs a lot from measured peaks"),
     "advice.no_progress": KindInfo("advice", "warn", "Long run reported no progress"),
     "advice.not_restartable": KindInfo("advice", "warn", "Long run may have lost its work"),
@@ -477,6 +481,7 @@ def list_messages(
     kinds: list[str] | None = None,
     limit: int = 100,
     newest: bool = False,
+    min_severity: str = "info",
 ) -> list[dict[str, Any]]:
     """Newest-last messages with ``id > since_id`` (the cursor the ``mcp`` channel uses).
 
@@ -496,6 +501,8 @@ def list_messages(
         base.append(f'%"{esc}"%')
     if not include_acked:
         where += " AND acked_at IS NULL"
+    if min_severity != "info":
+        where += " AND severity != 'info'" if min_severity == "warn" else " AND severity = 'action'"
     out: list[dict[str, Any]] = []
     cursor = 0 if newest else int(since_id or 0)
     chunk = want if not kinds else 500
@@ -544,22 +551,75 @@ def prune_messages(conn: Any, *, per_project: int = 500) -> int:
     return cur.rowcount or 0
 
 
+INFO_OPEN_DAYS = 3
+
+
+def close_stale(conn: Any, home: Path | None = None) -> int:
+    """Close open messages nobody has to act on any more; returns how many.
+
+    - ``info`` messages older than ``INFO_OPEN_DAYS`` days;
+    - a task's problem when a newer run of that task has started since;
+    - a YAML problem when the file was changed or removed since (a problem that is still there is reported again).
+    """
+    now = datetime.now(UTC)
+    cutoff = (now - timedelta(days=INFO_OPEN_DAYS)).isoformat()
+    closed = [
+        int(r[0])
+        for r in conn.execute(
+            "SELECT id FROM messages WHERE acked_at IS NULL AND severity = 'info' AND last_ts < ?", (cutoff,)
+        )
+    ]
+    closed += [
+        int(r[0])
+        for r in conn.execute(
+            "SELECT m.id FROM messages m WHERE m.acked_at IS NULL AND m.severity != 'info' AND m.kind LIKE 'task.%'"
+            " AND m.task_id IS NOT NULL AND EXISTS (SELECT 1 FROM runs r WHERE r.project = m.project"
+            " AND r.task_id = m.task_id AND r.run_id > COALESCE(m.run_id, 0) AND r.started_at > m.last_ts)"
+        )
+    ]
+    if home is not None:
+        projects = load_projects(home)
+        for r in conn.execute(
+            "SELECT id, project, last_ts, refs FROM messages WHERE acked_at IS NULL"
+            " AND kind IN ('spec.invalid', 'spec.warning')"
+        ).fetchall():
+            proj, refs, said = projects.get(r["project"]), json_list(r["refs"]), parse_iso(r["last_ts"])
+            if proj is None or not refs or said is None:
+                continue
+            try:
+                changed = (proj.queue_dir / str(refs[0])).stat().st_mtime
+            except FileNotFoundError:
+                closed.append(int(r["id"]))
+                continue
+            except OSError:
+                continue
+            if changed > said.timestamp():
+                closed.append(int(r["id"]))
+    conn.executemany(
+        "UPDATE messages SET acked_at = ? WHERE id = ? AND acked_at IS NULL", [(now.isoformat(), i) for i in closed]
+    )
+    conn.commit()
+    return len(closed)
+
+
 def count_open(conn: Any) -> int:
-    """Unacknowledged messages that need a look (severity above info): the Messages tab badge (0 when unavailable)."""
+    """Open messages a person has to act on (severity ``action``): the Messages tab badge (0 when unavailable)."""
     try:
         return int(
-            conn.execute("SELECT COUNT(*) FROM messages WHERE acked_at IS NULL AND severity != 'info'").fetchone()[0]
+            conn.execute("SELECT COUNT(*) FROM messages WHERE acked_at IS NULL AND severity = 'action'").fetchone()[0]
         )
     except sqlite3.Error:
         return 0
 
 
-def ack_all(conn: Any, project: str | None = None) -> int:
-    """Acknowledge every open message (of ``project`` when given). Returns how many were closed."""
-    if project:
-        cur = conn.execute("UPDATE messages SET acked_at = ? WHERE acked_at IS NULL AND project = ?", (_now(), project))
-    else:
-        cur = conn.execute("UPDATE messages SET acked_at = ? WHERE acked_at IS NULL", (_now(),))
+def ack_all(conn: Any, project: str | None = None, kind: str | None = None) -> int:
+    """Acknowledge every open message (of ``project`` and ``kind`` when given). Returns how many were closed."""
+    sql, args = "UPDATE messages SET acked_at = ? WHERE acked_at IS NULL", [_now()]
+    for col, value in (("project", project), ("kind", kind)):
+        if value:
+            sql += f" AND {col} = ?"
+            args.append(value)
+    cur = conn.execute(sql, args)
     conn.commit()
     return int(cur.rowcount or 0)
 
@@ -1071,7 +1131,6 @@ def emit_ram_hint_advice(home: Path, project: str, task_id: str) -> None:
         row = conn.execute(
             "SELECT resources FROM tasks WHERE project = ? AND task_id = ?", (project, task_id)
         ).fetchone()
-        from tqdaemon.rows import row_resources
 
         declared = row_resources(row) if row else None
         why = explain_ram_hint(conn, project, task_id, declared)
@@ -1109,6 +1168,58 @@ def emit_ram_hint_advice(home: Path, project: str, task_id: str) -> None:
             "`tq hint show` explains the estimate, `tq hint reset` clears it."
         ),
         dedupe_key=f"hint.ram_outlier:{task_id}:{round(float(dropped), 1)}",
+    )
+
+
+RAM_STOP_ADVICE_RUNS = 3
+RAM_STOP_ADVICE_DAYS = 14
+
+
+def emit_ram_stop_advice(home: Path, project: str, task_id: str) -> None:
+    """After a RAM stop: when it keeps happening to this task, say whether its own size is the cause and what to set."""
+    from tqdaemon.db import get_config
+
+    conn = _open_home_ro(home)
+    if conn is None:
+        return
+    try:
+        since = (datetime.now(UTC) - timedelta(days=RAM_STOP_ADVICE_DAYS)).isoformat()
+        rows = conn.execute(
+            "SELECT peak_ram_gib, estimated_ram_gib FROM runs WHERE project = ? AND task_id = ? "
+            "AND last_error_code = 'tq.stop.ram' AND started_at >= ?",
+            (project, task_id, since),
+        ).fetchall()
+        task = conn.execute(
+            "SELECT resources, block_reason FROM tasks WHERE project = ? AND task_id = ?", (project, task_id)
+        ).fetchone()
+        cfg = get_config(conn)
+    finally:
+        conn.close()
+    if len(rows) < RAM_STOP_ADVICE_RUNS or task is None:
+        return
+
+    declared = float(row_resources(task).get("ram_gib") or 0.0)
+    peak = max((float(r["peak_ram_gib"] or 0.0) for r in rows), default=0.0)
+    if peak > max(declared, 1.0) * 1.2:
+        advice = (
+            f"It uses up to {peak:.1f} GiB but declares {declared:g}. Set `resources.ram_gib: {peak * 1.1:.0f}` or "
+            "`ram_gib: auto`, so it starts only when that much is free."
+        )
+    else:
+        advice = (
+            f"Its own use is small (peak {peak:.1f} GiB, declared {declared:g}), so something else filled the memory. "
+            "Changing this task will not help: look at what held the memory below, and at tasks that declare too little."
+        )
+    notes = " ".join(n["text"] + "." for n in limit_notes(cfg) if n["key"] == "ram_limit_pct")
+    emit(
+        home,
+        "hint.ram_stops",
+        project,
+        task_id=task_id,
+        title=f"{task_id}: stopped for host RAM {len(rows)} times in {RAM_STOP_ADVICE_DAYS} days",
+        summary=advice[:200],
+        body="\n\n".join(x for x in (advice, str(task["block_reason"] or ""), notes) if x),
+        dedupe_key=f"hint.ram_stops:{task_id}:{datetime.now(UTC):%G-W%V}",
     )
 
 

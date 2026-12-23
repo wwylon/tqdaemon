@@ -39,14 +39,14 @@ These appear as `block_reason` on `queued` tasks, not on runs.
 | `tq.run.nonzero` | Non-zero exit | Process exited non-zero (not stop/cap) | Depends on `max_attempts` — `tq retry` manually |
 | `tq.run.cap` | Hit wall-clock cap | Hit `wall_clock_cap_sec` (status `interrupted`). Opt-in auto-requeue: set `auto_retry_on_cap: true` on checkpointable/idempotent tasks | Opt-in via `auto_retry_on_cap`; else `tq retry` |
 | `tq.run.cap_no_progress` | Cap loop without progress | Two runs in a row hit the cap with no checkpoint and no higher `(X.X%)`; auto-retry stops (status `interrupted`). Make the task checkpoint or raise `wall_clock_cap_sec`, then `tq retry` | No |
-| `tq.run.killed_outside` | Ended from outside tq | Windows only: an `idempotent` / `checkpointable` local run ended with exit code `0x40010004` (something terminated it from outside tq, such as the session ending); re-queued at the next daemon start if less than a day old, at most 3 times in a row | Yes |
+| `tq.run.killed_outside` | Ended from outside tq | Windows only: an `idempotent` / `checkpointable` local run ended with exit code `0x40010004` (something terminated it from outside tq, such as the session ending); re-queued at the next daemon start if less than a day old, at most 3 times in a row. While Windows shuts down or signs out, any local run it ended (`0x40010004`, `0xC000013A`, `0xC0000142`) is left `interrupted`: start it again with `tq retry` | Yes |
 
 | `tq.run.stalled` | No output for too long | The run printed nothing for its `progress_timeout_sec`. Check the log, then `tq retry` | No |
 | `tq.run.preflight` | Preflight failed | Command or required path missing before start | Fix command / ensure path exists |
 | `tq.run.frozen` | No output / idle process | No stdout **and** no process CPU for ≥2× `frozen_threshold_sec` (attention only; task keeps running) | No — manual investigation required |
 | `tq.run.progress_suspect` | Progress suspect | Progress `%` advanced without matching process CPU time | No — check task's progress reporting |
 | `tq.run.artifacts_missing` | Required artifacts missing | One or more declared `artifacts` paths absent after completion | No — fix task output path |
-| `tq.run.cache_hit` | Content-addressed skip | Idempotent task skipped: command/args/`requires_paths` fingerprint matches last green run | No — intentional skip; change inputs or disable idempotent to force a run |
+| `tq.run.cache_hit` | Content-addressed skip | Task with `cache: content` skipped: command/args/`requires_paths` fingerprint matches the last completed run (env and external data are not checked) | No — intentional skip; `tq retry` always runs, or remove `cache: content` |
 | `tq.run.negative` | Completed — negative result | Exit code listed in `negative_exit_codes`: the run worked and the answer is "no". Status is `completed`, not `failed`. | No — it is a result, not an error |
 
 ## `tq.stop.*` — scheduler eviction (auto-restartable)
@@ -104,8 +104,9 @@ Every `tq` command follows one contract (constants in `tqdaemon/_cli_helpers.py`
 | 1 | a settled task is `failed` / `interrupted` / `stopped` / `suspended` / `unknown` / `disabled` / `removed` (deleted after wait had seen it; `tq.wait.removed`) |
 | 2 | `--timeout` elapsed with tasks still pending |
 | 3 | task never existed (or no DB / bad arguments) — not the same as mid-wait remove |
+| 4 | the daemon is down: nothing has run the queue for 60 s, so waiting is pointless. Start it (`tq start`), then wait again |
 
-`--raw-exit` (single task) restores the legacy codes: the task's own exit code, `124` on timeout, `1` if not found or removed. With `--json` the task exit code is in `tasks[].exit_code`.
+`--raw-exit` (single task) restores the legacy codes: the task's own exit code, `124` on timeout, `125` when the daemon is down, `1` if not found or removed. With `--json` the task exit code is in `tasks[].exit_code`.
 
 If wait observed a task and it is later deleted (`tq remove`, YAML sync), the result lists it under `tasks` with `status: removed` and `last_error_code: tq.wait.removed` (exit **1**). A key that was never in the DB stays in `not_found` (exit **3**).
 

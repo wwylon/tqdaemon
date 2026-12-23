@@ -6,6 +6,65 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-23
+
+### Added
+- `tq deps [project] --dead [--drop]` lists queued tasks that can never start because a dependency is disabled, cancelled or missing, and removes that dependency from the YAML on request (`drop_dependencies` in the patch API).
+- `tq report` shows the hours of work lost after the last checkpoint, by cause.
+- `tq doctor`, `tq config set` and the settings API say when a memory limit contradicts its partner or has no effect (RAM soft limit at or above the hard one; VRAM hard stop with `gpu_limit_pct: 100`).
+- Advice `hint.ram_stops` when the RAM limit stopped the same task 3 times in 14 days.
+- `tq doctor` and the daemon log say when the computer restarted; `/api/health` reports API latency and the daemon's own YAML cache.
+
+- The daemon writes one line a week with its own speed and RAM stops to `~/.tqdaemon/health_baseline.jsonl`; `tq doctor` compares with the last one.
+- Web menu shortened from 16 entries to six (Queue, History, Timeline, Messages, Machine, More); related pages are tabs of a section. The Dashboard is merged into the Queue and Machine pages (`?page=dashboard` opens the Queue), and the menu always shows the load of the computer.
+- Web filters are kept on refresh on every page: worker, History status, search and sort, Timeline range, Deps statuses and focus, Tasks search, Usage range and project, Messages switches.
+- Web queue sections (Running, Waiting, Interrupted or stopped, Failed, Finished; the interrupted and failed ones sorted by project) fold and open with a click on the heading; the choice is remembered.
+- Web queue page redesigned: tasks grouped under Running / Waiting / Failed or interrupted / Finished headings, compact rows with the main actions only, a shared wait reason said once, one row of status tabs with everything else behind **Filters**, a **Needs you** line instead of the header counters, and task details beside the list on wide windows. `grouped=1` on the queue API gives the same order.
+- Web queue: opens on "open" tasks (everything except completed, disabled and cancelled; `status=open` in the API). The project bar shows the selected, busy and failing projects; the rest are behind "+N more" with a search box.
+- Web messages: the badge counts only messages a person has to act on, similar messages fold into one row, and news is hidden until asked for. Messages that no longer matter are closed hourly (see `docs/messaging.md`).
+- The page keeps working while the daemon is still an older version (after an update, before the restart).
+- Web on phones: a bottom bar with labelled pages instead of the icon rail, and the queue filters behind one button.
+- Web queue: a button next to a wait reason removes a dead dependency, opens the limit that blocks, or shows what uses the GPU.
+- Web resources: RAM and VRAM bars mark the soft and hard limits and say when a limit has no effect.
+
+### Performance
+- Starting a task no longer waits for `git` (one call instead of three, off the scheduler tick).
+- `tq validate` reads task files with 8 threads.
+- Each web thread's database page cache is 16 MiB instead of 64.
+- Metric curves of runs older than 30 days are thinned to 12 points (final values are kept).
+
+### Fixed
+- `tq list`, `tq why` and `tq metrics` showed old states as live while the daemon was down. They now print a warning with the time it went down (on stderr; `daemon_down` in the JSON of `why` and `metrics`, and in MCP `why_not_running` and `wait_for_task`), and `tq wait` ends after 60 s without a daemon with its own exit code 4 (`--raw-exit`: 125).
+- The hard RAM limit stopped small tasks although a program outside tq held the memory, so work was lost and nothing was gained. Tasks are now stopped only when that brings the host under a limit; otherwise the log and the wait reason name the outside program.
+- An exclusive task could wait for hours while GPU tasks of lower priority kept starting: `gpu_first` put the next GPU task ahead of it each time the GPU became idle. An exclusive task that is first by priority now stays first.
+- `tq restart` could leave the queue down: an open web page kept the stopped daemon's process alive, it held the web port and the new daemon could not start. The daemon now ends at once after its shutdown, and `tq restart` ends an old process that stays.
+- A task that ended while no daemon was running was recorded as stopped by its time limit when the daemon came back late; its own exit code counts now.
+- `tq submit` changed the line endings of the project's YAML to CRLF on Windows, which made the repository dirty.
+- Windows shutdown: the daemon kept starting waiting tasks while Windows closed, and each failed at once. Now nothing starts, and the tasks Windows ended are `interrupted` instead of `failed`.
+- A task with `idempotent: false` in its YAML was killed and started again after the computer slept, and restarted after a daemon stop. It now keeps running after a wake, and tq never starts it again by itself. Tasks that do not write the key restart as before.
+- GPU warnings ("asked for GPU memory but uses none", "GPU mostly idle") fired seconds after the start when `settle_window_sec` was 0, before a program had loaded its model. They now wait 10 and 3 minutes, a mostly idle GPU is not reported for a model under 0.5 GiB, and work inside WSL, which tq cannot measure, is no longer reported as unused.
+- A `checkpointable` task that failed started over on the next retry; it now continues with `resume_args`. `tq retry` says which arguments it will use, and `--fresh` starts over.
+- `tq sync` says that its total counts added or changed tasks, `tq logs` says when the log is empty, and the refusal to write without a daemon says that the daemon is not running.
+- With `auth_token` set and the local bypass off, the daemon's self-check took "401" for a hung web server.
+- `cache: content`: changes inside a directory listed in `requires_paths`, in `env:`, or beyond the first 64 MB of a file were not noticed; inputs changed while the task ran counted as already used; a run with one-off arguments (`tq retry --set`) counted as the task's result; and a skipped run did not trigger `on_complete`. Inputs are now hashed before the start and off the scheduler tick. Each such task runs once more after the upgrade.
+- A task YAML read while it was being saved could be reported as `spec.invalid` ("empty or not a mapping") when its file time was a few milliseconds ahead of the clock.
+- Web resources: CPU, RAM and VRAM limits always showed "unlimited".
+- `tq patch` and the web editor rewrote a CRLF task YAML with LF line ends, so git showed the whole file as changed.
+- `task.blocked_long` was sent again on every reason wording change; it now speaks once per reason and names the dead dependency.
+- The daemon's own `TQ_OPERATOR` no longer becomes the owner of every task it starts, and a task's `env:` cannot override the variables tq sets.
+- API usage counted in the last minute before a daemon stop was lost; a log line without a line end could grow in memory without limit.
+- The 0.18.0 content cache skipped every `idempotent` task whose command, args and `requires_paths` files were unchanged, even when its real inputs (env, databases, network data) had changed: runs ended as `tq.run.cache_hit` in 0 s. The cache is now opt-in with YAML `cache: content` (needs `idempotent: true`), and an explicit retry (`tq retry`, web UI, MCP) always runs. Schema 48 (`tasks.content_cache`, `tasks.cache_bypass`).
+- A run that tq re-queues by itself (transient failure with `max_attempts`, `auto_retry_on_cap`, frozen restart) is no longer announced as failed first: no failure alert, no `on_fail`, and `tq wait` keeps waiting. Subscribers get `task.retrying` instead. Remote runs now follow the same `max_attempts` rule.
+- A stop you request is no longer turned into a wall-clock cap (and re-queued by `auto_retry_on_cap`) when the cap passes while the task is stopping, locally or on a worker.
+- A missing `artifacts_required` file is alerted and logged as a failure, not as success, and is now checked on remote workers too.
+- After a reboot, a task whose old process ID now belongs to another program is re-queued instead of being left `interrupted` with "orphan still alive".
+- tq no longer restarts an `execution_semantics: at_most_once` task by itself after a local run was lost or stopped early (daemon crash, reboot, sleep, shutdown, RAM/VRAM/limit stop, transient failure): it becomes `unknown`, `interrupted` or `failed` and waits for `tq retry`. Local `non_idempotent` tasks (the default) are still re-queued, which `docs/task_standards.md` now says.
+
+### Changed
+- GPU inventory comes from NVML (nvidia-smi stays the fallback) and is refreshed on its own thread, so a slow driver or a paging host no longer holds the scheduler tick (hardware refresh was 4.9 s at p95). NVML readings no longer count driver-reserved memory as used, and callers that need a GPU reading at the same time share one probe.
+- Timeline forecast at 10k tasks with long run histories: 120 s to 4 s (resource estimates look up each YAML file's and group's history once, not once per task). Queue `sort=order` on a large project: 0.75 s to 0.13 s per page.
+- Retry: re-queuing a task and stopping its running dependents commit together; a failed batch retry no longer rolls back the caller's earlier writes.
+
 ## [0.18.1] - 2026-12-21
 
 ### Fixed

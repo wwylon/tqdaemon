@@ -203,11 +203,13 @@
    "auto_retry_on_cap",
    "block_reason",
    "bundle_hash",
+   "cache_bypass",
    "cap_auto_retry_count",
    "client_info",
    "code_provider",
    "command",
    "completed_run_count",
+   "content_cache",
    "data",
    "depends_on",
    "depends_on_any",
@@ -305,5 +307,5 @@
    "worker_id"
   ]
  },
- "version": 47
+ "version": 48
 }

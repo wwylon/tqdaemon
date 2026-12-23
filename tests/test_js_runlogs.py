@@ -21,14 +21,14 @@ def _js(body: str) -> str:
 def test_panel_key_prefixes_and_ansi_rendering_escapes_html():
     out = run_js(
         _js("""
-r.keys = ['d-log-pre-1', 'qc-log-pre-1', 'q-log-pre-1', 'hc-x', 'h-x', 'zzz'].map(p => g._panelKey(p, 9));
+r.keys = ['qc-log-pre-1', 'q-log-pre-1', 'hc-x', 'h-x', 'zzz'].map(p => g._panelKey(p, 9));
 r.esc = g._ansiToHtml('<b>&</b>');
 r.color = g._ansiToHtml('\\x1b[31mred\\x1b[0m plain');
 r.kw = [g._ansiToHtml('ERROR boom'), g._ansiToHtml('WARN x'), g._ansiToHtml('DEBUG y'), g._ansiToHtml('fine')];
 r.unclosed = g._ansiToHtml('\\x1b[31mred');
 """)
     )
-    assert out["keys"] == ["d:9", "qc:9", "q:9", "h:9", "h:9", "d:9"]
+    assert out["keys"] == ["qc:9", "q:9", "h:9", "h:9", "q:9"]
     assert out["esc"] == "&lt;b&gt;&amp;&lt;/b&gt;"
     assert "red</span>" in out["color"] and out["color"].endswith(" plain")
     assert "#e74c3c" in out["kw"][0] and "#f39c12" in out["kw"][1] and "0.6" in out["kw"][2] and out["kw"][3] == "fine"
@@ -49,17 +49,17 @@ r.len = pre._t.length; r.count = pre._sseCount;
 def test_fetch_log_renders_banner_stores_content_and_reports_errors():
     out = run_js(
         _js("""
-const pre = $('d-log-pre-3');
-S.expandedLogs['d:3'] = { content: '' };
+const pre = $('q-log-pre-3');
+S.expandedLogs['q:3'] = { content: '' };
 const hdr = { 'X-Log-Size': String(3 * 1024 * 1024), 'X-Log-Truncated': '1' };
 g.fetch = async () => ({ ok: true, headers: { get: k => hdr[k] || null }, text: async () => 'hello <x>\\nERROR bad' });
-await g._fetchLog(3);
-r.html = [pre.innerHTML.includes('hello &lt;x&gt;'), pre.innerHTML.includes('runlog.largeBanner'), S.expandedLogs['d:3'].content];
+await g._fetchLog(3, 'q-log-pre-3');
+r.html = [pre.innerHTML.includes('hello &lt;x&gt;'), pre.innerHTML.includes('runlog.largeBanner'), S.expandedLogs['q:3'].content];
 hdr['X-Log-Truncated'] = '0';
-await g._fetchLog(3, 'd-log-pre-3');
+await g._fetchLog(3, 'q-log-pre-3');
 r.noBanner = !pre.innerHTML.includes('runlog.largeBanner');
 g.fetch = async () => { throw new Error('offline'); };
-await g._fetchLog(3, 'd-log-pre-3');
+await g._fetchLog(3, 'q-log-pre-3');
 r.err = pre.textContent;
 """)
     )
@@ -72,12 +72,12 @@ def test_copy_log_tail_prefers_stored_content_and_alerts_when_empty():
         _js("""
 const copied = []; g.navigator.clipboard.writeText = async t => copied.push(t);
 const lines = Array.from({ length: 150 }, (_, i) => 'l' + i).join('\\n');
-S.expandedLogs['d:5'] = { content: lines };
-await g.copyLogTail(5, 'd-log-pre-5', null);
+S.expandedLogs['q:5'] = { content: lines };
+await g.copyLogTail(5, 'q-log-pre-5', null);
 const tail = copied[0].split('\\n');
 r.tail = [tail.length <= 100, tail[tail.length - 1]];
-S.expandedLogs['d:7'] = { content: '' }; $('d-log-pre-7').textContent = '   ';
-await g.copyLogTail(7, 'd-log-pre-7', null);
+S.expandedLogs['q:7'] = { content: '' }; $('q-log-pre-7').textContent = '   ';
+await g.copyLogTail(7, 'q-log-pre-7', null);
 r.empty = [copied.length, alerts.length];
 await g.copyTaskName('p', 't', null);
 r.name = copied[1];
@@ -110,17 +110,17 @@ def test_resolve_log_panel_and_open_log_issue_prefills_search():
     out = run_js(
         _js("""
 r.none = g._resolveLogPanel(1);
-$('d-log-wrap-2'); $('q-log-row-3');
+$('qc-log-wrap-2'); $('q-log-row-3');
 r.panels = [g._resolveLogPanel(2).panel, g._resolveLogPanel(3, { rowId: 'x' }).panel];
 const applied = []; g._applyLogSearch = (...a) => applied.push(a);
-const inp = $('log-search-inp-d-log-pre-2');
-S.expandedLogs['d:2'] = { content: 'ERROR here' };
-await g.openLogIssue(2, 'd', 'err', 'p', 't', '', true);
-r.issue = [S.logSearch['d-log-pre-2'], inp.value];
-await g.openLogIssue(0, 'd', 'warn'); r.noRun = S.logSearch['d-log-pre-0'] === undefined;
+const inp = $('log-search-inp-q-log-pre-2');
+S.expandedLogs['q:2'] = { content: 'ERROR here' };
+await g.openLogIssue(2, 'q', 'err', 'p', 't', '', true);
+r.issue = [S.logSearch['q-log-pre-2'], inp.value];
+await g.openLogIssue(0, 'q', 'warn'); r.noRun = S.logSearch['q-log-pre-0'] === undefined;
 """)
     )
-    assert out["none"] is None and out["panels"] == ["d", "q"]
+    assert out["none"] is None and out["panels"] == ["qc", "q"]
     assert out["issue"] == [{"query": "error", "current": 0}, "ERROR"]
     assert out["noRun"] is True
 
@@ -128,10 +128,10 @@ await g.openLogIssue(0, 'd', 'warn'); r.noRun = S.logSearch['d-log-pre-0'] === u
 def test_fetch_log_drops_a_response_that_arrives_after_a_newer_request():
     out = run_js(
         _js("""
-const pre = $('d-log-pre-4');
+const pre = $('q-log-pre-4');
 const pending = [];
 g.fetch = url => new Promise(res => pending.push(t => res({ ok: true, headers: { get: () => null }, text: async () => t })));
-const older = g._fetchLog(4); const newer = g._fetchLog(4);
+const older = g._fetchLog(4, 'q-log-pre-4'); const newer = g._fetchLog(4, 'q-log-pre-4');
 pending[1]('NEW'); await newer;
 pending[0]('OLD'); await older;
 r.html = pre.innerHTML;
@@ -143,20 +143,20 @@ r.html = pre.innerHTML;
 def test_fetch_log_incremental_appends_from_offset():
     out = run_js(
         _js("""
-const pre = $('d-log-pre-4');
+const pre = $('q-log-pre-4');
 const urls = [];
 let hdr = { 'X-Log-Next': '6' }, body = 'a\\nb\\nc\\n';
 g.fetch = async u => (urls.push(u), { ok: true, headers: { get: k => hdr[k] || null }, text: async () => body });
-await g._fetchLog(4);
+await g._fetchLog(4, 'q-log-pre-4');
 hdr = { 'X-Log-From': '6', 'X-Log-Next': '8' }; body = 'd\\n';
-await g._fetchLog(4);
+await g._fetchLog(4, 'q-log-pre-4');
 r.after = pre.innerHTML.includes('a') && pre.innerHTML.includes('d');
 const before = pre.innerHTML;
 hdr = { 'X-Log-From': '8', 'X-Log-Next': '8' }; body = '';
-await g._fetchLog(4);
+await g._fetchLog(4, 'q-log-pre-4');
 r.same = pre.innerHTML === before;
 g._sseAppend(pre, 'x\\n');
-await g._fetchLog(4);
+await g._fetchLog(4, 'q-log-pre-4');
 r.urls = urls;
 """)
     )
@@ -164,16 +164,16 @@ r.urls = urls;
     assert out["after"] and out["same"]
 
 
-def test_log_stream_cap_spans_queue_cards_and_dashboard_maps():
-    """F-347: one LOG_SSE_MAX across all three maps, so tabs cannot each keep their own streams."""
+def test_log_stream_cap_spans_every_map():
+    """F-347: one LOG_SSE_MAX across all maps, so views cannot each keep their own streams."""
     out = run_js(
         _js("""
 const mk = () => ({ closed: false, close() { this.closed = true; } });
 const es = [mk(), mk(), mk(), mk()];
 g._trackLogSse(S.logSseMap, 1, es[0]);
 g._trackLogSse(S.cardLogSseMap, 2, es[1]);
-g._trackLogSse(S.dashLogSseMap, 3, es[2]);
-g._trackLogSse(S.dashLogSseMap, 4, es[3]);   // 4th stream across ALL maps: the oldest must be evicted
+g._trackLogSse(S.logSseMap, 3, es[2]);
+g._trackLogSse(S.cardLogSseMap, 4, es[3]);   // 4th stream across ALL maps: the oldest must be evicted
 r.closed = es.map(e => e.closed);
 """)
     )

@@ -18,7 +18,7 @@ from pathlib import Path
 import psutil
 
 from tqdaemon.platform_proc import open_run_job, terminate_job
-from tqdaemon.reap import kill_process_tree
+from tqdaemon.reap import kill_process_tree, same_start
 
 _log = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ def _same_process(proc: psutil.Process, create_time: float | None) -> bool:
     if create_time is None:
         return True
     try:
-        return abs(proc.create_time() - float(create_time)) < 1.0
+        return same_start(proc.create_time(), create_time)
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return False
 

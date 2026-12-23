@@ -549,10 +549,7 @@ export async function dagNodeClick(projOrId, taskId) {
   if (proj && S.selectedProject !== proj) {
     await setProjectAndWait(proj);
   }
-  const qbtn = Array.from(document.querySelectorAll('nav button')).find(b =>
-    b.getAttribute('data-i18n') === 'nav.queue' || b.textContent.trim().toLowerCase() === 'queue'
-  );
-  if (qbtn) tab('queue', qbtn);
+  tab('queue');
   _flashQueueRow(proj, tid, { smooth: false });
 }
 

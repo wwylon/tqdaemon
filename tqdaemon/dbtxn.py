@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import FrameType
+
+_log = logging.getLogger(__name__)
+
+
+def _caller() -> str:
+    """file:line of the code that entered write_transaction (skips contextlib frames)."""
+    f: FrameType | None = sys._getframe(2)
+    while f is not None and f.f_code.co_filename.endswith("contextlib.py"):
+        f = f.f_back
+    return f"{f.f_code.co_filename}:{f.f_lineno}" if f is not None else "?"
 
 
 @contextmanager
 def write_transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """BEGIN IMMEDIATE; commit on success; rollback on error or prior open txn.
+    """BEGIN IMMEDIATE; commit on success; rollback on error.
 
-    Callers must not hold an open transaction across claim/finalize entry points —
-    this helper clears a leftover txn (same as claim_and_insert_local_run historically).
+    A caller that still holds an open transaction has its pending writes committed first
+    (never silently rolled back), with a warning naming the call site so it can be fixed.
     """
     if conn.in_transaction:
-        conn.rollback()
+        _log.warning("write_transaction: committing a caller's open transaction first (%s)", _caller())
+        conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn

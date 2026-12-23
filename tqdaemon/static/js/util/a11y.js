@@ -26,11 +26,11 @@ export function syncStateAttrs(root) {
     if (!hasTab) th.setAttribute('tabindex', '0');
   });
   // F-135: icon-only mobile nav needs accessible names from the label span.
-  root.querySelectorAll('#side-nav button[data-tab]').forEach(btn => {
+  root.querySelectorAll('#side-nav button, #page-tabs button').forEach(btn => {
     const label = typeof btn.querySelector === 'function' ? btn.querySelector('.side-label') : null;
     const base = label && (label.textContent || '').trim();
     // F-407: keep badge counts in the accessible name (aria-label replaces the content screen readers hear).
-    const badge = typeof btn.querySelector === 'function' ? btn.querySelector('.badge, .nav-badge') : null;
+    const badge = typeof btn.querySelector === 'function' ? btn.querySelector('.badge, .nav-badge, .nav-count') : null;
     const count = badge && !badge.hidden ? (badge.textContent || '').trim() : '';
     const text = base && (count ? `${base} (${count})` : base);
     if (text && btn.getAttribute('aria-label') !== text) btn.setAttribute('aria-label', text);

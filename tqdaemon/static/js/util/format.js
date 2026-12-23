@@ -44,6 +44,16 @@ export function fmt(s) {
   return isNaN(d.getTime()) ? escHtml(s) : d.toLocaleString();
 }
 
+/** Short time for tables: the clock today, else day and clock (the full date goes in the title). */
+export function fmtShort(s) {
+  if (!s) return '—';
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return escHtml(s);
+  const clock = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? clock
+    : d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ', ' + clock;
+}
+
 export function dur(sec) {
   if (sec == null || sec < 0) return '—';
   const h = Math.floor(sec/3600), m = Math.floor((sec%3600)/60), s = Math.floor(sec%60);

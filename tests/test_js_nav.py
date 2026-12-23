@@ -37,7 +37,7 @@ const calls = [];
 g.tqCloseShortcuts = () => calls.push('close'); g.tqSyncHeaderMark = () => calls.push('mark');
 g.tqLoadTabBusy = n => calls.push('load:' + n); g._syncUrl = o => calls.push('url:' + o.replace);
 const page = doc.getElementById('audit') || doc.add('audit');
-const btn = doc.add('b-audit', { tag: 'button' });
+const btn = doc.querySelector('nav button[data-tab="audit"]');
 S.applyingUrl = false;
 g.tab('audit', btn);
 r.page = [page.classList.has('active'), btn.classList.has('active'), g.localStorage.getItem('tq_last_tab')];

@@ -58,6 +58,7 @@ Tasks
   tq unhold <project/task_id>       Clear a cooperative hold
   tq retry <project/task_id> [--downstream] [--enable-downstream]
                                     Re-queue (+ dependents; optional enable-then-retry)
+  tq retry <project/task_id> --fresh  Start over: use args, not resume_args
   tq retry --project P              Retry all terminal-retryable in P
   tq reverify <project/root> --up-to <task_id>
                                     Enable root→target, disable other downstream, retry
@@ -84,6 +85,7 @@ Tasks
   tq hint reset <project/task_id> [--run N]  Clear bad peak RAM/VRAM samples feeding admission hints
   tq explain <error_code|project/task>  Describe a tq.* code, or RCA for a task (why + diagnose summary)
   tq deps <project/task_id> [--mermaid]  Dependency tree
+  tq deps [project] --dead [--drop]  Tasks waiting for a disabled/missing dependency; --drop removes it from the YAML
   tq tag add|rm <project/task_id> <tags…>
   tq group list|stop|retry <project> <group>
   tq metrics <project/task_id> [--json] [--samples N]  UI/MCP progress payload
@@ -159,6 +161,7 @@ from tqdaemon._cli_worker import *
 from tqdaemon.flagparse import FlagError, parse_flags
 from tqdaemon.init_templates import TEMPLATES, apply_template, list_templates
 from tqdaemon.mutations import approve_op
+from tqdaemon.outage import warn_if_down
 from tqdaemon.project_init import InitError, register
 from tqdaemon.worker_accept import diagnose_worker_accept
 
@@ -437,7 +440,7 @@ def _cmd_retry(home: Path, rest: list[str]) -> int:
     try:
         opts, rest = parse_flags(
             rest,
-            bools=["downstream", "enable-downstream", "force"],
+            bools=["downstream", "enable-downstream", "force", "fresh"],
             values=["status"],
             repeat=["set"],
             aliases={"-d": "--downstream"},
@@ -449,8 +452,12 @@ def _cmd_retry(home: Path, rest: list[str]) -> int:
     downstream = bool(opts["downstream"])
     enable_downstream = bool(opts["enable-downstream"])
     force = bool(opts["force"])
+    fresh = bool(opts["fresh"])
     status_filter: str | None = opts.get("status") or None  # type: ignore[assignment]
     project, rest2 = _pop_project(rest)
+    if fresh and (project or len(rest2) != 1 or downstream or enable_downstream or set_args):
+        print("Usage: tq retry <project/task_id> --fresh (one task, without --downstream / --set)")
+        return 1
     if project and rest2:
         print("Error: --project and explicit task ID are mutually exclusive")
         return 1
@@ -477,12 +484,13 @@ def _cmd_retry(home: Path, rest: list[str]) -> int:
             home,
             rest2[0],
             set_args=set_args or None,
+            fresh=fresh,
             downstream=downstream,
             enable_downstream=enable_downstream,
             force=force,
         )
     print(
-        "Usage: tq retry <project/task_id>… [--downstream] [--enable-downstream] [--force] "
+        "Usage: tq retry <project/task_id>… [--downstream] [--enable-downstream] [--force] [--fresh] "
         "[--set --flag=val ...] | tq retry --project P [--status STATUS]"
     )
     return 1
@@ -1565,8 +1573,12 @@ def _cmd_suite(home: Path, rest: list[str]) -> int:
 
 def _cmd_deps(home: Path, rest: list[str]) -> int:
     if not rest:
-        print("Usage: tq deps <project[/task_id]> [--mermaid]")
+        print("Usage: tq deps <project[/task_id]> [--mermaid]\n       tq deps [project] --dead [--drop]")
         return 1
+    dead, rest = _pop_flag(list(rest), "--dead")
+    drop, rest = _pop_flag(rest, "--drop")
+    if dead:
+        return cmd_dead_deps(home, rest[0] if rest else None, drop=drop)
     use_mermaid, rest2 = _pop_flag(list(rest), "--mermaid")
     return cmd_deps(home, rest2[0] if rest2 else rest[0], mermaid=use_mermaid)
 
@@ -1769,11 +1781,13 @@ def _cli_usage_error_code(cmd: str, rest: list[str], rc: object) -> str:
         return ""
     if cmd == "wait":
         if "--raw-exit" in rest:
-            return "wait.timeout" if rc == 124 else "wait.task_failed"
+            return {124: "wait.timeout", 125: "wait.daemon_down"}.get(int(str(rc)), "wait.task_failed")
         if rc == 1:
             return "wait.task_failed"
         if rc == 2:
             return "wait.timeout"
+        if rc == 4:
+            return "wait.daemon_down"
     return f"exit.{rc}"
 
 
@@ -2078,6 +2092,9 @@ def _cmd_why(home: Path, rest: list[str]) -> int:
         info = explain_task(conn, project, task_id)
     finally:
         conn.close()
+    down = warn_if_down(home)
+    if down is not None:
+        info["daemon_down"] = down.text
     if as_json:
         import json as _json
 

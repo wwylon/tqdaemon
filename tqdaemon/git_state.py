@@ -7,7 +7,7 @@ import json
 import subprocess
 from pathlib import Path
 
-_TIMEOUT_SEC = 2.0
+_TIMEOUT_SEC = 30.0  # callers run it off the scheduler tick
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -29,14 +29,24 @@ def _git(root: Path, *args: str) -> str | None:
 def capture_git_state(root: Path) -> str | None:
     """JSON ``{"commit", "branch", "dirty"}`` for the repository holding *root*, or None outside one.
 
-    ``dirty`` is a digest of ``git status --porcelain`` (which files differ, not their content), null when clean.
+    One ``git status`` call. ``dirty`` is a digest of its file lines (which files differ, not their content), null when clean.
     """
     if not any((d / ".git").exists() for d in (root, *root.parents)):
         return None  # no process spawned for a project that is not a repository
-    commit = _git(root, "rev-parse", "HEAD")
-    if not commit:
+    out = _git(root, "status", "--porcelain=v2", "--branch")
+    if out is None:
         return None
-    branch = (_git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
-    status = _git(root, "status", "--porcelain")
-    dirty = hashlib.sha256(status.encode()).hexdigest()[:12] if status else None
-    return json.dumps({"commit": commit.strip(), "branch": branch, "dirty": dirty})
+    head: dict[str, str] = {}
+    changed: list[str] = []
+    for line in out.splitlines():
+        if line.startswith("# branch."):
+            key, _, value = line[len("# branch.") :].partition(" ")
+            head[key] = value
+        elif not line.startswith("#"):
+            changed.append(line)
+    commit = head.get("oid", "")
+    if not commit or commit == "(initial)":
+        return None
+    branch = head.get("head", "")
+    dirty = hashlib.sha256("\n".join(changed).encode()).hexdigest()[:12] if changed else None
+    return json.dumps({"commit": commit, "branch": "HEAD" if branch == "(detached)" else branch, "dirty": dirty})

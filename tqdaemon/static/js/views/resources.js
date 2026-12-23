@@ -46,14 +46,26 @@ export function renderClusterUsage(cap) {
   </div>`;
 }
 
+/** This computer's part of ``/api/capacity`` plus its limits in cores and GiB (null when the call failed). */
+export function hostCapacity(raw) {
+  const m = raw && raw.master;
+  if (!m) return null;
+  const pct = m.limits_pct || {};
+  const share = (total, p) => (Number(total) || 0) * (Number(p) || 0) / 100;
+  const vram = (m.gpus || []).reduce((a, g) => a + (Number(g.vram_gib_total) || 0), 0);
+  return { ...m, cpu_cores_limit: share(m.cpu_cores_total, pct.cpu), ram_gib_limit: share(m.ram_gib_total, pct.ram),
+    gpu_vram_gib_limit: share(vram, pct.gpu) };
+}
+
 export async function loadResources() {
   const live = latest('resources');
   try {
-    const [cap, hw] = await Promise.all([
+    const [raw, hw] = await Promise.all([
       fetch('/api/capacity').then(r => r.json()).catch(() => null),
       fetch('/api/hardware').then(r => r.json()).catch(() => ({})),
     ]);
     if (!live()) return;
+    const cap = hostCapacity(raw);
     // H1: cache cpu_cores_total for _usageHtml
     if (cap && cap.cpu_cores_total) S.cpuTotalCores = cap.cpu_cores_total;
     renderClusterUsage(cap);  // M1/M2
@@ -76,6 +88,20 @@ export async function loadHardware() {
   } catch(e) { /* ignore */ }
 }
 
+/** Memory use on a bar of the whole memory, with a mark at the soft limit (no new starts) and the hard limit (stops). */
+export function limitBarHtml(label, used, total, soft, hard) {
+  const pct = total > 0 ? Math.min(100, used / total * 100) : 0;
+  const color = hard > 0 && pct >= hard ? 'var(--fail)' : pct >= soft ? 'var(--warn)' : 'var(--ok)';
+  const mark = (kind, at) => (at > 0 && at < 100
+    ? `<span class="res-mark res-mark-${kind}" data-style="left:${at}%" title="${escHtml(i18n.t('resources.' + kind + 'Limit', { pct: at }))}"></span>` : '');
+  return `<div class="res-bar-row">
+      <span class="res-bar-label">${escHtml(label)}</span>
+      <div class="res-bar-track res-bar-limits"><div class="res-bar-fill" data-style="width:${pct.toFixed(1)}%;background:${color}"></div>${mark('soft', soft)}${mark('hard', hard)}</div>
+      <span class="res-bar-value">${used.toFixed(1)} / ${total.toFixed(1)}</span>
+    </div>
+    <div class="res-bar-legend">${escHtml(i18n.t('resources.limitLegend', { soft, hard: hard > 0 ? hard + '%' : i18n.t('resources.limitOff') }))}</div>`;
+}
+
 export function renderResourceBars(cap, hw) {
   const el = document.getElementById('res-bars');
   if (!el) return;
@@ -90,9 +116,7 @@ export function renderResourceBars(cap, hw) {
   const cpuPct = cpuLimit > 0 ? Math.min(100, cpuUsed / cpuLimit * 100) : 0;
 
   const ramUsed = sys.ram_used_gib || 0;
-  const ramLimit = cap ? (cap.ram_gib_limit || 0) : (sys.ram_total_gib||0) * (cfg.ram_limit_pct||50)/100;
   const ramTotal = sys.ram_total_gib || 0;
-  const ramPct = ramLimit > 0 ? Math.min(100, ramUsed / ramLimit * 100) : 0;
 
   const maxTasks = cfg.max_running_tasks || 0;
   const runCount = running.length;
@@ -110,7 +134,15 @@ export function renderResourceBars(cap, hw) {
 
   let html = '';
   html += bar(i18n.t('resources.cpuCores'), cpuUsed, cpuLimit, cpuTotal, cpuPct, v => v.toFixed(0));
-  html += bar(i18n.t('resources.ramGib'), ramUsed, ramLimit, ramTotal, ramPct, v => v.toFixed(1));
+  const lim = (cap && cap.limits_pct) || {};
+  html += limitBarHtml(i18n.t('resources.ramGib'), ramUsed, ramTotal, Number(lim.ram ?? cfg.ram_limit_pct ?? 80), Number(lim.ram_hard ?? cfg.ram_hard_limit_pct ?? 95));
+  const gpus = (cap && cap.gpus) || [];
+  const vramTotal = gpus.reduce((a, g) => a + (Number(g.vram_gib_total) || 0), 0);
+  if (vramTotal > 0) {
+    const vramUsed = gpus.reduce((a, g) => a + (Number(g.vram_gib_total) || 0) - (Number(g.vram_gib_free) || 0), 0);
+    html += limitBarHtml(i18n.t('resources.vramGib'), vramUsed, vramTotal, Number(lim.gpu ?? 100),
+      Number(lim.gpu ?? 100) >= 100 ? 0 : Number(lim.vram_hard ?? 95));  // the hard stop needs a soft limit below 100 %
+  }
   if (maxTasks > 0) {
     html += bar(i18n.t('resources.tasksRunning'), runCount, maxTasks, maxTasks, taskPct, v => v.toFixed(0));
   } else {
@@ -118,6 +150,8 @@ export function renderResourceBars(cap, hw) {
       <div class="res-bar-track"><div class="res-bar-fill" data-style="width:0%;background:var(--ok)"></div></div>
       <span class="res-bar-value">${runCount} / ${i18n.t('status.unlimited')}</span></div>`;
   }
+
+  html += ((cap && cap.limit_notes) || []).map(n => `<p class="limit-note ${n.level === 'warn' ? 'warn' : ''}">${escHtml(i18n.t('limitNote.' + n.key, { soft: n.soft, hard: n.hard }))}</p>`).join('');
 
   // Limit edit inputs with POST to /api/config
   html += `<div data-style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">

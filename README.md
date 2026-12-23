@@ -63,8 +63,9 @@ builds and tests with `submit_task` and `wait_for_task`. Details: [MCP setup](#b
 | [Per-operator quotas](docs/features.md#per-operator-quotas-since-0180) | Cap how many jobs one agent or person can run at once, and how much GPU or wall time they use in a day. |
 | [Clone a task and tweak it](docs/features.md#clone-a-task-and-tweak-it-since-0180) | Copy a task from the drawer or CLI, override RAM, VRAM or priority, and queue the copy. |
 | [Browse and restore checkpoints](docs/features.md#browse-and-restore-checkpoints-since-0180) | List checkpoint files for a project in the task drawer and restore one over another path. |
+| [A queue page sorted by what needs you](docs/features.md#a-queue-page-sorted-by-what-needs-you-since-0190) | Running, waiting, interrupted, failed and finished tasks in their own foldable sections, with the reason for waiting and a button that fixes it. |
 
-Everything it can do: [docs/features.md](docs/features.md).
+**New in 0.19.0:** A queue page sorted by what needs you; Tells you when the daemon is down. Everything it can do: [docs/features.md](docs/features.md).
 
 <!-- features:end -->
 

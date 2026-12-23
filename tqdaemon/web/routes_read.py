@@ -8,7 +8,7 @@ import time
 from typing import Any
 from urllib.parse import unquote
 
-from tqdaemon import yaml_history
+from tqdaemon import tick_profile, yaml_history
 from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon._db_tasks import bulk_prior_run_seconds, get_task
 from tqdaemon._time import parse_iso as _parse_iso
@@ -100,6 +100,12 @@ def _qs_int(qs: dict, key: str, default: int, lo: int, hi: int) -> int:
     except (TypeError, ValueError, IndexError):
         return default
     return max(lo, min(hi, value))
+
+
+def _queue_sort(qs: dict) -> str:
+    """``grouped=1`` turns the status sort into the web queue's headings order (older daemons ignore the flag)."""
+    sort = qs.get("sort", ["status"])[0]
+    return "group" if sort == "status" and qs.get("grouped", ["0"])[0] == "1" else sort
 
 
 def _qs_float(qs: dict, key: str, default: float, lo: float, hi: float) -> float:
@@ -464,7 +470,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         except ImportError:
             _ver = "unknown"
         # W4.12: daemon self-budget
-        daemon_cpu_pct: float | None = None
+        daemon_cpu_pct = tick_profile.sample_cpu_value()  # a new psutil.Process always reads 0 the first time
         daemon_rss_mb: float | None = None
         try:
             import os as _os
@@ -472,7 +478,6 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             import psutil as _psutil
 
             _proc = _psutil.Process(_os.getpid())
-            daemon_cpu_pct = round(_proc.cpu_percent(interval=None), 1)
             daemon_rss_mb = round(_proc.memory_info().rss / 1_048_576, 1)
         except (OSError, _psutil.Error):
             pass
@@ -762,7 +767,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             hide_blocked=qs.get("hide_blocked", ["0"])[0] in ("1", "true"),
             new_failed=qs.get("new_failed", ["0"])[0] in ("1", "true"),
             ack_at=read_ack(Path(self._db_path).parent),
-            sort=qs.get("sort", ["status"])[0],
+            sort=_queue_sort(qs),
             sort_dir=qs.get("sort_dir", ["asc"])[0],
             limit=limit,
             offset=offset,
@@ -976,7 +981,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
 
         d = run_detail(self._rconn(), run_id)
         if d is None:
-            self._json({"ok": False, "error": "run not found"}, status=404)
+            self._error("run not found", 404)
             return
         self._json(d)
 
@@ -988,11 +993,11 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         try:
             a, b = int(qs.get("a", [""])[0]), int(qs.get("b", [""])[0])
         except ValueError:
-            self._json({"ok": False, "error": "a and b must be run ids"}, status=400)
+            self._error("a and b must be run ids")
             return
         d = diff_runs(self._rconn(), a, b)
         if d is None:
-            self._json({"ok": False, "error": "run not found"}, status=404)
+            self._error("run not found", 404)
             return
         self._json(d)
 
@@ -1439,7 +1444,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             try:
                 int(since_s)
             except ValueError:
-                self._json({"ok": False, "error": "since must be an integer (unix seconds)"}, status=400)
+                self._error("since must be an integer (unix seconds)")
                 return
         try:
             if since_s:
@@ -1641,7 +1646,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
                 )
             )
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
 
     def _get_task_stats_route(self) -> None:
         qs = self._query()

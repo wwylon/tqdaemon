@@ -1,4 +1,4 @@
-"""Dashboard "What fits now" strip (components/fitsnow.js) against /api/plan."""
+"""Machine page "What fits now" strip (components/fitsnow.js) against /api/plan."""
 
 from __future__ import annotations
 
@@ -38,10 +38,10 @@ def test_fits_now_html_free_next_blocked_and_empty():
     assert none == ""
 
 
-def test_fits_now_strip_fetches_on_dashboard_and_throttles():
+def test_fits_now_strip_fetches_on_the_machine_page_and_throttles():
     out = run_js(
         f"""
-const {{ g, doc, S }} = await setup({{ app: true, url: 'http://localhost:8765/?page=dashboard', routes: {{ '/api/plan': {json.dumps(PLAN)} }} }});
+const {{ g, doc, S }} = await setup({{ app: true, url: 'http://localhost:8765/?page=resources', routes: {{ '/api/plan': {json.dumps(PLAN)} }} }});
 await g.flush();
 const plans = () => g.fetches.filter(f => f.url.startsWith('/api/plan')).length;
 const strip = doc.getElementById('fits-now');
@@ -54,7 +54,7 @@ await g.tqRefreshFitsNow();                         // within 15 s: throttled
 r.throttled = plans() === n;
 await g.tqRefreshFitsNow(true);                     // forced (structural change)
 r.forced = plans() === n + 1;
-doc.getElementById('dashboard').classList.remove('active');
+doc.getElementById('resources').classList.remove('active');
 await g.tqRefreshFitsNow(true);                     // another page is showing: no dry run
 r.offPage = plans() === n + 1;
 console.log('RESULT:' + JSON.stringify(r));

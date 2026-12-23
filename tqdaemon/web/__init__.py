@@ -20,8 +20,6 @@ from . import responses as responses
 from .api_docs import (
     _API_REGISTRY,
     _build_api_docs_html,
-    _register_api_docs,
-    api_doc,
 )
 from .context import HandlerContext
 from .handler import Handler, make_handler
@@ -190,7 +188,6 @@ __all__ = [
     "make_handler",
     "start_web_server",
     "start_standby_server",
-    "api_doc",
     "_API_REGISTRY",
     "_STATIC",
     "_UNGROUPED",

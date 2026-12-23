@@ -57,9 +57,10 @@ def add_run(
     worker_id: str | None = None,
     log_path: str = "x.log",
     link: bool = True,
+    started_at: str | None = None,
 ) -> int:
     """Insert a run for an existing task and (``link``) point ``tasks.last_run_id`` at it. Returns the run id."""
-    now = _now()
+    now = started_at or _now()
     finished = None if status == "running" else now
     cur = db.execute(
         "INSERT INTO runs (project, task_id, started_at, finished_at, status, log_path, worker_id) "

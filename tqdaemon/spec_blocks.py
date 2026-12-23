@@ -62,7 +62,7 @@ def check_new_task(
             return str(row[1]), False
         unblock(conn, project, task_id)
         return None
-    if not enabled or semantics != "non_idempotent" or not sha:
+    if not enabled or semantics not in ("non_idempotent", "at_most_once") or not sha:
         return None
     try:
         age = (time.time() if now is None else now) - yaml_path.stat().st_mtime

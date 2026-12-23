@@ -13,6 +13,7 @@ from typing import Any
 from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon._db_tasks import get_task
 from tqdaemon.config import cfg_bool
+from tqdaemon.fencing import continues_from_checkpoint
 from tqdaemon.jsonutil import json_list
 from tqdaemon.rows import has_col, row_get
 
@@ -269,7 +270,7 @@ def _insert_claimed_run(
     run_id = cur.lastrowid
 
     cur_claim = wdb.execute(
-        "UPDATE tasks SET status = 'running', force_run = 0, stop_requested = 0, "  # F-396
+        "UPDATE tasks SET status = 'running', force_run = 0, stop_requested = 0, cache_bypass = 0, "  # F-396
         "block_reason = NULL, last_error_code = NULL, last_run_id = ?, updated_at = ?, "
         "total_run_count = COALESCE(total_run_count, 0) + 1 "
         "WHERE project = ? AND task_id = ? AND status IN ('queued', 'stopped') AND enabled = 1",
@@ -590,8 +591,7 @@ def _claim_next_remote_task(
             "SELECT status FROM runs WHERE project = ? AND task_id = ? ORDER BY run_id DESC LIMIT 1",
             (selected_proj, selected_tid),
         ).fetchone()
-        # F-044: match local scheduler — "stopped" also resumes
-        use_resume = bool(last_run and last_run["status"] in ("interrupted", "suspended", "stopped"))
+        use_resume = continues_from_checkpoint(still_claimable, last_run["status"] if last_run else None)
 
         claimed = _insert_claimed_run(
             wdb,

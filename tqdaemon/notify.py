@@ -579,6 +579,8 @@ def _emit_task_message(
             messages.emit_script_advice(home, project, task_id, run_id)
         if status in ("completed", "failed"):
             messages.emit_ram_hint_advice(home, project, task_id)
+        elif error_code == "tq.stop.ram":
+            messages.emit_ram_stop_advice(home, project, task_id)
     except Exception:  # noqa: BLE001 - messaging must never break task finalisation
         _log.debug("task message emit failed", exc_info=True)
 

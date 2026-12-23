@@ -19,6 +19,7 @@ from tqdaemon.db import (
     DAEMON_EVENT_CLEAN_SHUTDOWN,
     get_config,
 )
+from tqdaemon.fencing import may_restart_locally
 from tqdaemon.lease import (  # noqa: F401  (re-exported for callers/tests)
     MasterLease,
     MasterLeaseLockTimeout,
@@ -81,6 +82,20 @@ class BootClass:
     prev_alive: bool
     had_clean: bool
     last_kind: str | None
+    host_restarted_at: str | None = None  # local time, when the computer started after the previous daemon did
+
+
+def _host_restart_since(pid_file: Path) -> str | None:
+    """When the computer started, if that was after the previous daemon wrote its PID file (at its start)."""
+    import psutil
+
+    try:
+        boot = float(psutil.boot_time())
+        if boot <= pid_file.stat().st_mtime + 5:  # boot time moves a little with clock corrections
+            return None
+    except (OSError, psutil.Error):
+        return None
+    return datetime.fromtimestamp(boot).strftime("%Y-%m-%d %H:%M")
 
 
 def classify_daemon_boot(home: Path, conn) -> BootClass:
@@ -137,6 +152,7 @@ def classify_daemon_boot(home: Path, conn) -> BootClass:
         prev_alive=prev_alive,
         had_clean=had_clean,
         last_kind=last_kind,
+        host_restarted_at=_host_restart_since(pid_file) if dirty else None,
     )
 
 
@@ -244,6 +260,7 @@ def requeue_orphaned_running(
     F-080: flip DB status to ``interrupted`` **before** killing process trees
     so a slow graceful kill cannot leave ``running`` rows if the daemon dies
     mid-reap (create_time still guards against PID reuse on kill).
+    An ``at_most_once`` task stays ``interrupted`` instead of queued: an operator decides.
     When ``out_tasks`` is provided, append ``project/task_id`` for each task
     whose status was transitioned (for ``daemon_events`` / doctor).
     """
@@ -324,7 +341,7 @@ def requeue_orphaned_running(
             f"[queue] {_ts()} reap orphan pid={pid} {task_key(row['project'], row['task_id'])} → {result}",
             flush=True,
         )
-        if result in ("denied", "skipped_reuse"):
+        if result == "denied":  # "skipped_reuse": the PID belongs to another process now, so ours is gone
             kill_failed.add((str(row["project"]), str(row["task_id"])))
     orphaned = conn.execute(
         "SELECT DISTINCT t.project, t.task_id FROM tasks t "  # noqa: S608
@@ -339,7 +356,7 @@ def requeue_orphaned_running(
     n = 0
     for row in orphaned:
         task_row = conn.execute(
-            "SELECT stop_requested FROM tasks WHERE project = ? AND task_id = ? AND status = 'running'",
+            "SELECT stop_requested, idempotent, execution_semantics FROM tasks WHERE project = ? AND task_id = ? AND status = 'running'",
             (row["project"], row["task_id"]),
         ).fetchone()
         if task_row is None:
@@ -353,6 +370,8 @@ def requeue_orphaned_running(
             task_status = STATUS_INTERRUPTED
             task_err = tqerr.INFRA_ORPHAN_ALIVE
             task_block = tqerr.describe(tqerr.INFRA_ORPHAN_ALIVE)
+        elif not stop_req and not may_restart_locally(task_row):
+            task_status = STATUS_INTERRUPTED
         elif not stop_req:
             if reason == "clock-jump" and _max_requeue > 0:
                 recent = _count_recent_clock_jump_runs(conn, row["project"], row["task_id"], _requeue_window)
@@ -380,7 +399,7 @@ def requeue_orphaned_running(
                 task_err,
                 block_reason=task_block,
             )
-        action = "re-queued" if task_status == STATUS_QUEUED else "left interrupted"
+        action = "re-queued" if task_status == STATUS_QUEUED else f"left {task_status}"
         print(
             f"[queue] {_ts()} {action} {reason} task: {task_key(row['project'], row['task_id'])}",
             flush=True,

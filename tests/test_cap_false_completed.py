@@ -108,6 +108,7 @@ def _frozen_restart_run(db, *, disabled_meanwhile: bool):
         db.execute("UPDATE tasks SET status = ? WHERE project='p' AND task_id='t1'", (status,))
         if disabled_meanwhile:  # operator pauses the task between finalize and the requeue
             db.execute("UPDATE tasks SET status = 'disabled', enabled = 0 WHERE project='p' AND task_id='t1'")
+        kw["followup"](db)
         db.commit()
 
     run, _ = _fake_run(-1, "frozen_restart")

@@ -78,6 +78,7 @@ class QueueTask:
     on_dependency_negative: str = "run"  # run | cancel when a dependency ended negative
     task_class: str = "normal"  # T-204: normal | scavenger (idle-capacity filler, preemptible)
     preempt: dict[str, Any] = field(default_factory=dict)  # preemptible task's knobs; {} = never preempted
+    content_cache: bool = False  # YAML cache: content; skip a run whose fingerprint matches the last green one
     min_trust: str = ""  # C2: minimum worker trust tier: trusted | lab | spot | untrusted | ""
 
     def argv(self, *, use_resume: bool = False) -> list[str]:

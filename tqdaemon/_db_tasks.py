@@ -17,8 +17,22 @@ from typing import Any
 from tqdaemon import errors as tqerr
 from tqdaemon import spec_blocks
 from tqdaemon._time import _now  # canonical ISO timestamp helper
+from tqdaemon.dbtxn import write_transaction
 from tqdaemon.deprefs import row_dep_refs
-from tqdaemon.models import STATUS_QUEUED, QueueTask, TaskResources  # noqa: F401
+from tqdaemon.models import (  # noqa: F401
+    STATUS_CANCELLED,
+    STATUS_COMPLETED,
+    STATUS_DISABLED,
+    STATUS_FAILED,
+    STATUS_INTERRUPTED,
+    STATUS_QUEUED,
+    STATUS_RUNNING,
+    STATUS_STOPPED,
+    STATUS_SUSPENDED,
+    STATUS_UNKNOWN,
+    QueueTask,
+    TaskResources,
+)
 from tqdaemon.project_limits import get_all_project_limits
 from tqdaemon.rows import has_col, row_resources
 
@@ -178,7 +192,7 @@ def bulk_prior_run_seconds(
                 rid = int(r["run_id"])
                 if rid >= open_id:
                     break
-                if r["status"] == "completed":
+                if r["status"] == STATUS_COMPLETED:
                     last_completed = rid
             total = 0.0
             for r in runs:
@@ -315,6 +329,7 @@ _UPSERT_TASK_COLUMNS = (
     "progress_timeout_sec",
     "requires_approval",
     "preempt",
+    "content_cache",
 )
 # Not refreshed from YAML on conflict: identity, live status (CASE below), first-enqueue time.
 _UPSERT_KEEP = frozenset({"project", "task_id", "status", "enqueued_at", "predicted_duration_sec"})
@@ -365,7 +380,7 @@ def _upsert_task_params(task: QueueTask) -> tuple:
         task.yaml_source,
         yaml_num,
         task.priority,
-        STATUS_QUEUED if task.enabled else "disabled",
+        STATUS_QUEUED if task.enabled else STATUS_DISABLED,
         str(task.command),
         json.dumps(list(task.args)),
         json.dumps(list(task.resume_args)) if task.resume_args else None,
@@ -421,6 +436,7 @@ def _upsert_task_params(task: QueueTask) -> tuple:
         task.progress_timeout_sec,
         int(task.requires_approval),
         json.dumps(task.preempt or {}),
+        int(bool(getattr(task, "content_cache", False))),
     )
 
 
@@ -455,7 +471,7 @@ def get_queued_tasks(
     status_map: dict[tuple[str, str], str] | None = None,
     skip_projects: set[str] | frozenset[str] | None = None,
     extra_scan: int = 5000,
-    statuses: tuple[str, ...] = ("queued", "stopped"),
+    statuses: tuple[str, ...] = (STATUS_QUEUED, STATUS_STOPPED),
 ) -> list[sqlite3.Row]:
     """Return enabled queued/stopped tasks across all projects, by priority then age.
 
@@ -502,7 +518,7 @@ def get_queued_window(
     conn: sqlite3.Connection,
     *,
     limit: int,
-    statuses: tuple[str, ...] = ("queued", "stopped"),
+    statuses: tuple[str, ...] = (STATUS_QUEUED, STATUS_STOPPED),
     skip_projects: set[str] | frozenset[str] | None = None,
     extra_scan: int = 5000,
 ) -> tuple[list[sqlite3.Row], dict[tuple[str, str], str]]:
@@ -645,10 +661,30 @@ def check_ownership(started_by: str | None, operator: str | None, *, force: bool
 
 # --- task status mutations ---
 
-_TERMINAL_STATUSES = frozenset({"completed", "failed", "interrupted", "stopped", "suspended", "unknown", "cancelled"})
+_TERMINAL_STATUSES = frozenset(
+    {
+        STATUS_COMPLETED,
+        STATUS_FAILED,
+        STATUS_INTERRUPTED,
+        STATUS_STOPPED,
+        STATUS_SUSPENDED,
+        STATUS_UNKNOWN,
+        STATUS_CANCELLED,
+    }
+)
 
 # Statuses accepted by retry_task / suite retry / group retry (incl. completed).
-RETRYABLE_STATUSES = frozenset({"failed", "interrupted", "suspended", "stopped", "completed", "unknown", "cancelled"})
+RETRYABLE_STATUSES = frozenset(
+    {
+        STATUS_FAILED,
+        STATUS_INTERRUPTED,
+        STATUS_SUSPENDED,
+        STATUS_STOPPED,
+        STATUS_COMPLETED,
+        STATUS_UNKNOWN,
+        STATUS_CANCELLED,
+    }
+)
 
 
 def set_task_status(conn: sqlite3.Connection, project: str, task_id: str, status: str) -> None:
@@ -718,7 +754,7 @@ def claim_task_running(
     commit together with ``insert_run`` (F-088 local start).
     """
     cur = conn.execute(
-        "UPDATE tasks SET status = 'running', force_run = 0, block_reason = NULL, stop_requested = 0, "  # F-396
+        "UPDATE tasks SET status = 'running', force_run = 0, block_reason = NULL, stop_requested = 0, cache_bypass = 0, "  # F-396
         "last_error_code = NULL, updated_at = ? "
         "WHERE project = ? AND task_id = ? AND status IN ('queued', 'stopped') AND enabled = 1",
         (_now(), project, task_id),
@@ -742,8 +778,6 @@ def claim_and_insert_local_run(
     On failure after claim (unexpected), rolls back so the task is not left
     ``running`` without a run row.
     """
-    from tqdaemon.dbtxn import write_transaction
-
     try:
         with write_transaction(conn):
             if not claim_task_running(conn, project, task_id, commit=False):
@@ -911,14 +945,17 @@ def set_task_priority(conn: sqlite3.Connection, project: str, task_id: str, prio
     conn.commit()
 
 
-def request_stop(conn: sqlite3.Connection, project: str, task_id: str, *, hard: bool = False) -> None:
+def request_stop(
+    conn: sqlite3.Connection, project: str, task_id: str, *, hard: bool = False, commit: bool = True
+) -> None:
     """stop_requested: 1 = cooperative stop, 2 = hard stop (kill now). A later soft request never downgrades."""
     conn.execute(
         "UPDATE tasks SET stop_requested = CASE WHEN stop_requested >= 2 THEN stop_requested ELSE ? END, "
         "updated_at = ? WHERE project = ? AND task_id = ?",
         (2 if hard else 1, _now(), project, task_id),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def request_stop_with_control(
@@ -940,7 +977,7 @@ def request_stop_with_control(
     row = get_task(conn, project, task_id)
     status = str(row["status"]) if row is not None else ""
     path: Path | None = None
-    if status == "running":
+    if status == STATUS_RUNNING:
         path = write_control_action(home, project, task_id, action, requested_by=requested_by)
     else:
         clear_control_file(home, project, task_id)
@@ -962,7 +999,7 @@ def retry_skip_reason(conn: sqlite3.Connection, project: str, task_id: str) -> s
     if row is None:
         return "not_found"
     if not int(row["enabled"] or 0):
-        return "disabled"
+        return STATUS_DISABLED
     status = str(row["status"] or "")
     if status not in RETRYABLE_STATUSES:
         return f"status={status}"
@@ -1005,7 +1042,7 @@ def _requeue_row(conn: sqlite3.Connection, project: str, task_id: str, *, requir
     cur = conn.execute(
         "UPDATE tasks SET status = 'queued', "  # noqa: S608
         + enabled_set
-        + "stop_requested = 0, "
+        + "stop_requested = 0, cache_bypass = 1, "  # explicit retry always runs (content cache)
         "cap_auto_retry_count = 0, last_error_code = ?, block_reason = ?, "
         "retry_attempt_baseline = ?, "
         "updated_at = ?, finished_at = NULL "
@@ -1036,13 +1073,17 @@ def retry_task(
     # F-123: explicit retry resets the max_attempts window via retry_attempt_baseline.
     if skip == "max_attempts":
         skip = None
-    if skip is not None and not (force_enable and skip == "disabled"):
+    if skip is not None and not (force_enable and skip == STATUS_DISABLED):
         return False
-    changed = _requeue_row(conn, project, task_id, require_enabled=not force_enable)
-    conn.commit()
+    # R3: the re-queue and the stop of running dependents commit together; control files follow.
+    marked: list[tuple[str, str]] = []
+    with write_transaction(conn):
+        changed = _requeue_row(conn, project, task_id, require_enabled=not force_enable)
+        if changed:
+            marked = _mark_dependents_in_txn(conn, [(project, task_id)])
     if not changed:
         return False
-    invalidate_running_dependents(conn, project, task_id, home=home)
+    _deliver_stops(conn, home, marked)
     try:
         from tqdaemon.sched_wake import wake_scheduler
 
@@ -1088,11 +1129,11 @@ def retry_tasks_batch(
         seen.add(k)
         ordered.append(k)
 
-    # F-397: never commit the caller's open transaction blindly; join it instead (the caller commits on success
-    # the same way - this function's commit below finishes whichever transaction is open).
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")  # a lock timeout raises: never degrade into per-row writes
-    try:
+    # R2 (code health 2026-12-21): this function owns its transaction. A caller's pending writes are committed
+    # before it starts (write_transaction), so a failed batch rolls back only the batch. A lock timeout on
+    # BEGIN IMMEDIATE raises: never degrade into per-row writes.
+    marked: list[tuple[str, str]] = []
+    with write_transaction(conn):
         for project, task_id in ordered:
             reason = retry_skip_reason(conn, project, task_id)
             if reason == "max_attempts":
@@ -1104,16 +1145,9 @@ def retry_tasks_batch(
                 requeued.append(f"{project}/{task_id}")
             else:
                 skipped.append({"key": f"{project}/{task_id}", "reason": "unchanged"})
-        conn.commit()
-    except Exception:
-        try:
-            conn.rollback()
-        except sqlite3.Error:
-            pass
-        raise
-    for key in requeued:
-        project, task_id = key.split("/", 1)
-        invalidate_running_dependents(conn, project, task_id, home=home)
+        # R3: stops for running dependents commit with the re-queue; control files follow.
+        marked = _mark_dependents_in_txn(conn, [tuple(k.split("/", 1)) for k in requeued])
+    _deliver_stops(conn, home, marked)
     if requeued:
         try:
             from tqdaemon.sched_wake import wake_scheduler
@@ -1144,7 +1178,7 @@ def _capped_twice_without_progress(conn: sqlite3.Connection, project: str, task_
     return float(rows[0]["progress_pct"]) <= float(rows[1]["progress_pct"])
 
 
-def apply_cap_auto_retry(conn: sqlite3.Connection, project: str, task_id: str) -> str:
+def apply_cap_auto_retry(conn: sqlite3.Connection, project: str, task_id: str, *, commit: bool = True) -> str:
     """After a wall-clock cap interrupt: optionally re-queue.
 
     Returns ``queued``, ``exhausted``, ``no_progress``, or ``skipped``.
@@ -1178,14 +1212,16 @@ def apply_cap_auto_retry(conn: sqlite3.Connection, project: str, task_id: str) -
             "UPDATE tasks SET block_reason = ?, updated_at = ? WHERE project = ? AND task_id = ?",
             ("cap_auto_retries exhausted", _now(), project, task_id),
         )
-        conn.commit()
+        if commit:
+            conn.commit()
         return "exhausted"
     if _capped_twice_without_progress(conn, project, task_id):
         conn.execute(
             "UPDATE tasks SET last_error_code = ?, block_reason = ?, updated_at = ? WHERE project = ? AND task_id = ?",
             (tqerr.RUN_CAP_NO_PROGRESS, tqerr.describe(tqerr.RUN_CAP_NO_PROGRESS), _now(), project, task_id),
         )
-        conn.commit()
+        if commit:
+            conn.commit()
         return "no_progress"
     cur = conn.execute(
         "UPDATE tasks SET status = 'queued', "
@@ -1195,10 +1231,11 @@ def apply_cap_auto_retry(conn: sqlite3.Connection, project: str, task_id: str) -
         "AND status NOT IN ('running', 'completed', 'disabled', 'cancelled')",
         (_now(), project, task_id),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     if (cur.rowcount or 0) == 0:
         return "skipped"
-    return "queued"
+    return STATUS_QUEUED
 
 
 def apply_transient_auto_retry(
@@ -1207,6 +1244,7 @@ def apply_transient_auto_retry(
     task_id: str,
     *,
     signature: dict[str, Any],
+    commit: bool = True,
 ) -> str:
     """Re-queue a failed run when the failure looks transient and ``max_attempts`` allows (C-032).
 
@@ -1250,10 +1288,11 @@ def apply_transient_auto_retry(
         "WHERE project = ? AND task_id = ? AND status = 'failed'",
         (f"auto-retry after {sig}", _now(), project, task_id),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     if (cur.rowcount or 0) == 0:
         return "skipped"
-    return "queued"
+    return STATUS_QUEUED
 
 
 def unmet_dependency_label(
@@ -1291,7 +1330,7 @@ def unmet_dependency_label(
         st = _status(dep_proj, dep_id)
         if st is None:
             return f"{label} (not found)"
-        if st != "completed":
+        if st != STATUS_COMPLETED:
             return f"{label} [{st}]"
 
     deps_any = row_dep_refs(row, "depends_on_any", project)
@@ -1299,11 +1338,48 @@ def unmet_dependency_label(
         waiting: list[str] = []
         for dep_proj, dep_id, label in deps_any:
             st = _status(dep_proj, dep_id)
-            if st == "completed":
+            if st == STATUS_COMPLETED:
                 return None
             waiting.append(f"{label} (not found)" if st is None else f"{label} [{st}]")
         return f"any of: {', '.join(waiting)}"
     return None
+
+
+def running_dependents(
+    conn: sqlite3.Connection, keys: list[tuple[str, str]]
+) -> list[tuple[tuple[str, str], tuple[str, str]]]:
+    """R4: ``[(upstream_key, dependent_key), ...]`` for running tasks whose deps on ``keys`` are now unmet.
+
+    One read of the running tasks and one status query for all OR peers, whatever the number of keys.
+    Same rules as collect_running_dependents: an AND dep on a key is enough; an OR dep counts only
+    when no *other* OR peer is still completed. Order follows ``keys``, then running-task order.
+    """
+    from tqdaemon.queries import _fetch_status_map  # cycle: queries -> statuses -> this module
+
+    wanted = list(dict.fromkeys(keys))
+    if not wanted:
+        return []
+    wanted_set = set(wanted)
+    rows = conn.execute(
+        "SELECT project, task_id, depends_on, depends_on_any FROM tasks WHERE status = 'running'"
+    ).fetchall()
+    parsed = []
+    peers: set[tuple[str, str]] = set()
+    for row in rows:
+        owner = str(row["project"])
+        and_refs = {(dp, di) for dp, di, _ in row_dep_refs(row, "depends_on", owner)}
+        or_refs = [(dp, di) for dp, di, _ in row_dep_refs(row, "depends_on_any", owner)]
+        if wanted_set & (and_refs | set(or_refs)):
+            parsed.append(((owner, str(row["task_id"])), and_refs, or_refs))
+            peers.update(or_refs)
+    status = _fetch_status_map(conn, peers) if peers else {}
+    out: list[tuple[tuple[str, str], tuple[str, str]]] = []
+    for key in wanted:
+        for dep_key, and_refs, or_refs in parsed:
+            or_unmet = key in or_refs and not any(p != key and status.get(p) == STATUS_COMPLETED for p in or_refs)
+            if key in and_refs or or_unmet:
+                out.append((key, dep_key))
+    return out
 
 
 def collect_running_dependents(conn: sqlite3.Connection, project: str, task_id: str) -> list[tuple[str, str]]:
@@ -1330,7 +1406,7 @@ def collect_running_dependents(conn: sqlite3.Connection, project: str, task_id: 
                 lists_peer = True
                 continue
             peer = get_task(conn, dep_proj, dep_id)
-            if peer is not None and str(peer["status"] or "") == "completed":
+            if peer is not None and str(peer["status"] or "") == STATUS_COMPLETED:
                 other_completed = True
         if lists_peer and not other_completed:
             out.append((owner, tid))
@@ -1350,11 +1426,28 @@ def stop_running_for_unmet_deps(
     Records ``runs.stop_reason=deps_invalidated`` and ``tq.stop.deps`` so local
     and remote finalize paths land the task in auto-restartable ``stopped``.
     """
-    from tqdaemon import errors as tqerr
+    if not _mark_stop_for_unmet_deps(conn, project, task_id, unmet_label=unmet_label):
+        conn.commit()
+        return False
+    conn.commit()
+    if home is not None:
+        _write_stop_control(conn, home, project, task_id)
+    return True
+
+
+def _write_stop_control(conn: sqlite3.Connection, home: Path, project: str, task_id: str) -> None:
+    """Control file for a stop already recorded in the DB (F-198: only while the task is running)."""
+    row = get_task(conn, project, task_id)
+    if row is not None and str(row["status"] or "") == STATUS_RUNNING:
+        write_control_action(home, project, task_id, "suspend")
+
+
+def _mark_stop_for_unmet_deps(conn: sqlite3.Connection, project: str, task_id: str, *, unmet_label: str) -> bool:
+    """DB half of stop_running_for_unmet_deps, without committing. True when a new stop was recorded."""
     from tqdaemon._db_runs import set_run_stop_reason
 
     row = get_task(conn, project, task_id)
-    if row is None or str(row["status"] or "") != "running":
+    if row is None or str(row["status"] or "") != STATUS_RUNNING:
         return False
     already_stopping = bool(int(row["stop_requested"] or 0))
     run = conn.execute(
@@ -1371,24 +1464,42 @@ def stop_running_for_unmet_deps(
             and (row["last_error_code"] or "") == tqerr.STOP_DEPS
             and (run["stop_reason"] or "") in ("", "stop_requested")
         ):
-            set_run_stop_reason(conn, int(run["run_id"]), "deps_invalidated")
+            set_run_stop_reason(conn, int(run["run_id"]), "deps_invalidated", commit=False)
         return False
     if run is not None:
         existing = run["stop_reason"] or ""
         if existing in ("", "stop_requested"):
-            set_run_stop_reason(conn, int(run["run_id"]), "deps_invalidated")
+            set_run_stop_reason(conn, int(run["run_id"]), "deps_invalidated", commit=False)
     set_task_error(
         conn,
         project,
         task_id,
         tqerr.STOP_DEPS,
         block_reason=f"depends_on unmet while running: {unmet_label}",
+        commit=False,
     )
-    if home is not None:
-        request_stop_with_control(conn, home, project, task_id)
-    else:
-        request_stop(conn, project, task_id)
+    request_stop(conn, project, task_id, commit=False)
     return True
+
+
+def _mark_dependents_in_txn(conn: sqlite3.Connection, keys: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """R3: inside the re-queue transaction, record stops for running dependents of ``keys``."""
+    marked: list[tuple[str, str]] = []
+    for (project, task_id), (dep_proj, dep_tid) in running_dependents(conn, keys):
+        if _mark_stop_for_unmet_deps(conn, dep_proj, dep_tid, unmet_label=f"{project}/{task_id}"):
+            marked.append((dep_proj, dep_tid))
+    return marked
+
+
+def _deliver_stops(conn: sqlite3.Connection, home: Path | None, marked: list[tuple[str, str]]) -> None:
+    """After commit: control files for stops recorded by _mark_dependents_in_txn (best effort)."""
+    if home is None:
+        return
+    for project, task_id in marked:
+        try:
+            _write_stop_control(conn, home, project, task_id)
+        except OSError:
+            _log.warning("control file for %s/%s not written; the tick stops it", project, task_id, exc_info=True)
 
 
 def invalidate_running_dependents(
@@ -1679,11 +1790,11 @@ def enable_task(conn: sqlite3.Connection, project: str, task_id: str) -> tuple[b
         return False, "task not found"
     status = row["status"]
     enabled = int(row["enabled"])
-    if status == "running":
+    if status == STATUS_RUNNING:
         return False, "cannot enable a running task"
-    if enabled and status == "queued":
+    if enabled and status == STATUS_QUEUED:
         return True, None
-    if status == "completed" or (enabled and status != "disabled"):
+    if status == STATUS_COMPLETED or (enabled and status != STATUS_DISABLED):
         # F-370: a finished task is never re-queued by Enable (the upsert never does either).
         return False, f"task is {status}; use retry to re-queue"
     yaml_path = row["yaml_source"]

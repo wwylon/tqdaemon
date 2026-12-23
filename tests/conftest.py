@@ -89,6 +89,14 @@ def _reset_master_instance_id():
 
 
 @pytest.fixture(autouse=True)
+def _no_yaml_write_settle(monkeypatch):
+    """Tests write a YAML and sync it at once; the 2 s mid-save window (yaml_sync.WRITE_SETTLE_SEC) is off by default."""
+    from tqdaemon import yaml_sync
+
+    monkeypatch.setattr(yaml_sync, "WRITE_SETTLE_SEC", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def _reset_process_caches():
     """Module-level caches (parsed YAML, resolved paths, probe results, dedupe memory ...) must not leak between
     tests: they made results depend on test order. The list lives in tqdaemon/_caches.py."""

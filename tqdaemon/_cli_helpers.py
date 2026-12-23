@@ -262,8 +262,9 @@ def offline_sqlite_write_blocked(home: Path) -> str | None:
         return None
     if exp > int(time.time()):
         return (
-            f"master_lease held by {row['holder']!r} until {exp}; "
-            "refusing offline SQLite write (daemon may have just started)"
+            f"no running daemon found, but master_lease is held by {row['holder']!r} for another "
+            f"{exp - int(time.time())}s; refusing offline SQLite write. Either the daemon is just starting "
+            "(retry in a few seconds) or it ended without a clean stop (check `tq doctor`, then `tq start`)"
         )
     return None
 

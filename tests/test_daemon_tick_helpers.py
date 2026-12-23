@@ -255,6 +255,31 @@ def test_hardware_refresher_updates_in_place_and_backs_off(monkeypatch):
     assert len(calls) == 2 and h.fail_streak == 2
 
 
+def test_background_hardware_refresh_never_blocks_the_tick(monkeypatch):
+    import threading
+
+    release, calls = threading.Event(), []
+
+    def slow_detect():
+        calls.append(1)
+        assert release.wait(30)
+        return {"ram_total_gib": 64.0, "gpus": []}
+
+    monkeypatch.setattr(daemon, "detect_system", slow_detect)
+    info, ev = {"old": 1}, threading.Event()
+    h = daemon._HardwareRefresher(background=True)
+    assert h.maybe_refresh(info, 1000.0, ev) is False
+    ev.set()  # a resume while the probe runs: one probe at a time, and the request is kept
+    assert h.maybe_refresh(info, 1001.0, ev) is False
+    assert info == {"old": 1} and ev.is_set() and len(calls) == 1
+    release.set()
+    h._probe.join(30)
+    assert h.maybe_refresh(info, 1002.0, ev) is True and info["ram_total_gib"] == 64.0
+    assert h.maybe_refresh(info, 1003.0, ev) is False and not ev.is_set()  # the kept request starts the next one
+    h._probe.join(30)
+    assert len(calls) == 2
+
+
 def test_heartbeat_line_only_on_progress_change_or_every_few_minutes(monkeypatch, capsys):
     monkeypatch.setattr(daemon, "_note_block", lambda *a, **k: None)
     run = HbRun(idle=1.0)

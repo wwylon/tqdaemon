@@ -30,7 +30,7 @@ def test_load_block_project_topic():
 
 def test_page_topic_per_tab():
     manifest = load_manifest()
-    for tab in ("queue", "dashboard", "history", "workers", "groups", "deps", "resources", "usage"):
+    for tab in ("queue", "history", "workers", "groups", "deps", "resources", "usage"):
         pid = f"page-{tab}"
         assert pid in manifest["topics"]
 

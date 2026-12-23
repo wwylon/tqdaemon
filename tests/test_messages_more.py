@@ -541,7 +541,7 @@ def test_hygiene_span_handles_mixed_timestamp_formats(tmp_path: Path) -> None:
 
 
 def test_open_message_count_feeds_the_status_badge(tmp_path: Path) -> None:
-    """Wave 7: /api/status carries the number behind the Messages tab badge (warn/action, unacknowledged)."""
+    """Wave 7: /api/status carries the number behind the Messages tab badge (action, unacknowledged)."""
     from tqdaemon.db import open_db
 
     home, _ = _home(tmp_path)
@@ -554,7 +554,7 @@ def test_open_message_count_feeds_the_status_badge(tmp_path: Path) -> None:
             (ts, ts, "platform.test", sev, "demo", "t", key, acked),
         )
     conn.commit()
-    assert messages.count_open(conn) == 2  # info and acknowledged ones do not count
+    assert messages.count_open(conn) == 1  # only what a person has to act on
     conn.close()
 
 
@@ -568,7 +568,7 @@ def test_ack_all_closes_open_messages_of_one_project_or_all(tmp_path: Path, caps
     for key, project in (("a", "demo"), ("b", "demo"), ("c", "other")):
         conn.execute(
             "INSERT INTO messages (ts, last_ts, kind, severity, project, title, dedupe_key) VALUES (?,?,?,?,?,?,?)",
-            (ts, ts, "platform.test", "warn", project, "t", key),
+            (ts, ts, "platform.test", "action", project, "t", key),
         )
     conn.commit()
     assert messages.ack_all(conn, "demo") == 2 and messages.count_open(conn) == 1
@@ -590,7 +590,7 @@ def test_ack_all_http_route_is_audited_and_scoped(tmp_path: Path) -> None:
     for key, project in (("a", "p1"), ("b", "p2")):
         db.execute(
             "INSERT INTO messages (ts, last_ts, kind, severity, project, title, dedupe_key) VALUES (?,?,?,?,?,?,?)",
-            (ts, ts, "platform.test", "warn", project, "t", key),
+            (ts, ts, "platform.test", "action", project, "t", key),
         )
     db.commit()
     code, body = http_request(handler, "POST", "/api/messages/ack-all?project=p1", b"")

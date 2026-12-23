@@ -339,3 +339,11 @@ Copy a task from the drawer or CLI, override RAM, VRAM or priority, and queue th
 ### Project templates *(since 0.18.0)*
 
 tq init --template scaffolds pytest, cmake, ml-train, llm-batch, ffmpeg or whisper queues. [Details](operators/cli.md).
+
+### A queue page sorted by what needs you *(since 0.19.0)*
+
+Running, waiting, interrupted, failed and finished tasks in their own foldable sections, with the reason for waiting and a button that fixes it. [Details](operators/web-ui.md).
+
+### Tells you when the daemon is down *(since 0.19.0)*
+
+tq list, why, metrics and wait warn that the daemon stopped instead of showing old states as live. [Details](operators/cli.md).

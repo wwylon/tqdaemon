@@ -54,6 +54,7 @@ def _expected(conn, sort, sort_dir, limit, offset, where="", params=()):
     "sort",
     [
         "status",
+        "group",
         "task_id",
         "project",
         "priority",

@@ -8,7 +8,7 @@ from typing import Any
 
 from tqdaemon._db_tasks import get_task_status
 from tqdaemon.checkpoints import restore_checkpoint
-from tqdaemon.config import cfg_bool
+from tqdaemon.config import cfg_bool, limit_notes
 from tqdaemon.dbtxn import rollback_quietly
 from tqdaemon.dt_utils import iso_utc
 from tqdaemon.fsutil import atomic_write_text
@@ -137,7 +137,9 @@ class WriteRoutes:
             finally:
                 wdb.close()
             self._audit("config", detail=build_config_detail(before, parsed_items))
-        self._json({"ok": True})
+
+        notes = limit_notes({**before, **dict(parsed_items)}) if parsed_items else []
+        self._json({"ok": True, "warnings": [n["text"] for n in notes if n["level"] == "warn"]})
 
     def _post_audit_rollback(self, audit_id_s: str) -> None:
         """POST /api/audit/<id>/rollback — restore the config values recorded before that change."""
@@ -146,7 +148,7 @@ class WriteRoutes:
         try:
             audit_id = int(audit_id_s)
         except ValueError:
-            self._json({"ok": False, "error": "bad audit id"}, status=400)
+            self._error("bad audit id")
             return
         status, body = rollback_config_audit(self._wconn(), audit_id)
         if status == 200 and body["restored"]:
@@ -174,7 +176,7 @@ class WriteRoutes:
         if not errors and _mn is not None and _mx is not None and 0 < float(_mx) < float(_mn):
             errors.append("min_tasks cannot exceed max_tasks")
         if errors:
-            self._json({"ok": False, "error": "; ".join(errors)}, status=400)
+            self._error("; ".join(errors))
             return
         wdb = self._open_write_conn()
         try:
@@ -209,12 +211,12 @@ class WriteRoutes:
         action = data.get("action")
         raw = data.get("path")
         if action not in ("add", "remove") or not isinstance(raw, str) or not raw.strip():
-            self._json({"ok": False, "error": "body.action (add|remove) and body.path required"}, status=400)
+            self._error("body.action (add|remove) and body.path required")
             return
         try:
             path = normalize_path(raw.strip())
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
             return
         assert path is not None
         conn = self._wconn()
@@ -247,7 +249,7 @@ class WriteRoutes:
         path = str(data.get("path") or "").strip()
         fields = data.get("fields")
         if not isinstance(fields, dict):
-            self._json({"ok": False, "error": "body.fields must be an object"}, status=400)
+            self._error("body.fields must be an object")
             return
         if kind == "set":
             from tqdaemon.project_sets import normalize_path
@@ -255,11 +257,11 @@ class WriteRoutes:
             try:
                 path = normalize_path(path) or ""
             except ValueError as exc:
-                self._json({"ok": False, "error": str(exc)}, status=400)
+                self._error(str(exc))
                 return
         err = write_limit_node(self._wconn(), kind, path, fields)
         if err:
-            self._json({"ok": False, "error": err}, status=400)
+            self._error(err)
             return
         self._audit("limits", kind, path or "all", json.dumps(fields, sort_keys=True)[:200])
         self._json({"ok": True})
@@ -274,18 +276,18 @@ class WriteRoutes:
             return
         raw_path = data.get("set")
         if not isinstance(raw_path, str) or not raw_path.strip():
-            self._json({"ok": False, "error": "body.set required"}, status=400)
+            self._error("body.set required")
             return
         try:
             path = normalize_path(raw_path.strip())
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
             return
         assert path is not None
         errors: list[str] = []
         fields = {k: v for k, v in data.items() if k in _PROJECT_LIMIT_FIELDS}
         if not fields:
-            self._json({"ok": False, "error": "no limit fields in body"}, status=400)
+            self._error("no limit fields in body")
             return
         for field, val in fields.items():
             try:
@@ -296,7 +298,7 @@ class WriteRoutes:
         if not errors and _mn is not None and _mx is not None and 0 < float(_mx) < float(_mn):
             errors.append("min_tasks cannot exceed max_tasks")
         if errors:
-            self._json({"ok": False, "error": "; ".join(errors)}, status=400)
+            self._error("; ".join(errors))
             return
         parsed = {k: _parse_limit_float(v) for k, v in fields.items()}
         wdb = self._open_write_conn()
@@ -326,15 +328,15 @@ class WriteRoutes:
         action = data.get("action")
         names = data.get("projects")
         if action not in ("freeze", "unfreeze", "pause", "resume", "stop-all"):
-            self._json({"ok": False, "error": "action must be freeze|unfreeze|pause|resume|stop-all"}, status=400)
+            self._error("action must be freeze|unfreeze|pause|resume|stop-all")
             return
         if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
-            self._json({"ok": False, "error": "body.projects must be a non-empty string list"}, status=400)
+            self._error("body.projects must be a non-empty string list")
             return
         known = self._projects_ref()
         missing = [n for n in names if n not in known]
         if missing:
-            self._json({"ok": False, "error": f"unknown projects: {', '.join(missing)}"}, status=404)
+            self._error(f"unknown projects: {', '.join(missing)}", 404)
             return
         from tqdaemon.db import get_running_tasks, set_project_frozen, set_project_paused
 
@@ -375,11 +377,11 @@ class WriteRoutes:
             self._rconn().execute("SELECT 1 FROM tasks WHERE project = ? AND task_id = ?", (proj, task_id)).fetchone()
             is None
         ):
-            self._json({"ok": False, "error": f"task not found: {proj}/{task_id}"}, status=404)
+            self._error(f"task not found: {proj}/{task_id}", 404)
             return
         own_err = self._ownership_gate(proj, task_id, qs)
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         err = remove_task(self._wconn(), proj, task_id)
         if err is None:
@@ -411,7 +413,7 @@ class WriteRoutes:
             return
         set_path = data.get("set")
         if not isinstance(set_path, str) or not set_path.strip():
-            self._json({"ok": False, "error": "body.set required"}, status=400)
+            self._error("body.set required")
             return
         members, err, status = self._project_set_members(set_path.strip())
         if err or members is None:
@@ -444,7 +446,7 @@ class WriteRoutes:
                     stopped += 1
             affected = list(members)
         else:
-            self._json({"ok": False, "error": f"unknown action {action}"}, status=400)
+            self._error(f"unknown action {action}")
             return
         self._audit(
             f"project-set-{action}",
@@ -466,15 +468,15 @@ class WriteRoutes:
         if data is None:
             return
         if "set" not in data:
-            self._json({"ok": False, "error": "body.set required (string or null)"}, status=400)
+            self._error("body.set required (string or null)")
             return
         raw = data.get("set")
         if raw is not None and not isinstance(raw, str):
-            self._json({"ok": False, "error": "body.set must be string or null"}, status=400)
+            self._error("body.set must be string or null")
             return
         home = Path(self._db_path).parent
         if project not in self._projects_ref():
-            self._json({"ok": False, "error": f"project {project!r} not registered"}, status=404)
+            self._error(f"project {project!r} not registered", 404)
             return
         from tqdaemon.config import load_projects
         from tqdaemon.project_sets import normalize_path, set_project_set
@@ -483,7 +485,7 @@ class WriteRoutes:
             path_n = normalize_path(raw) if raw is not None else None
             prev = set_project_set(home, project, path_n)
         except (KeyError, ValueError) as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
             return
         try:
             from tqdaemon.config import replace_registry
@@ -503,7 +505,7 @@ class WriteRoutes:
         old = data.get("from")
         new = data.get("to")
         if not isinstance(old, str) or not isinstance(new, str):
-            self._json({"ok": False, "error": "body.from and body.to required"}, status=400)
+            self._error("body.from and body.to required")
             return
         home = Path(self._db_path).parent
         from tqdaemon.config import load_projects
@@ -512,7 +514,7 @@ class WriteRoutes:
         try:
             affected = rename_set_prefix(home, old, new)
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
             return
         try:
             fresh = load_projects(home)
@@ -593,7 +595,7 @@ class WriteRoutes:
         dry_run, keep_alias = bool(data.get("dry_run")), bool(data.get("alias", True))
         fn = getattr(self, "_rename_project", None) or getattr(self._ctx, "rename_project", None)
         if fn is None:
-            self._json({"ok": False, "error": "rename requires a running daemon"}, status=503)
+            self._error("rename requires a running daemon", 503)
             return
         result = fn(project, new, dry_run, keep_alias)
         status = 200 if result.get("ok") else (404 if "not registered" in str(result.get("error", "")) else 409)
@@ -636,7 +638,7 @@ class WriteRoutes:
             try:
                 job_id = jobs.submit("relocate", _job)
             except jobs.JobRegistryFull as exc:
-                self._json({"ok": False, "error": str(exc)}, status=503)
+                self._error(str(exc), 503)
                 return
             self._audit("relocate", project, project, f"async job {job_id} → {new_root}")
             self._json({"ok": True, "job": job_id}, status=202)
@@ -668,7 +670,7 @@ class WriteRoutes:
             return
         own_err = self._ownership_gate(proj, task_id, qs)
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         set_task_priority(self._wconn(), proj, task_id, prio)
         self._audit("priority", proj, task_id, str(prio))
@@ -678,7 +680,7 @@ class WriteRoutes:
         proj, task_id = self._split2(path[len("/api/mark-processed/") :])
         own_err = self._ownership_gate(proj, task_id, qs or {})  # F-305: like stop/hold/priority
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         now = iso_utc(datetime.now(UTC))
         cur = self._wconn().execute(
@@ -687,7 +689,7 @@ class WriteRoutes:
         )
         self._wconn().commit()
         if not (cur.rowcount or 0):
-            self._json({"ok": False, "error": f"task not found: {proj}/{task_id}"}, status=404)
+            self._error(f"task not found: {proj}/{task_id}", 404)
             return
         self._audit("mark_processed", proj, task_id)
         self._json({"ok": True})
@@ -698,11 +700,11 @@ class WriteRoutes:
             self._rconn().execute("SELECT 1 FROM tasks WHERE project = ? AND task_id = ?", (proj, task_id)).fetchone()
             is None
         ):
-            self._json({"ok": False, "error": f"task not found: {proj}/{task_id}"}, status=404)
+            self._error(f"task not found: {proj}/{task_id}", 404)
             return
         own_err = self._ownership_gate(proj, task_id, qs)
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         reason = ((qs.get("reason") or [""])[0] or "").strip()[:200]
         if reason:
@@ -755,20 +757,20 @@ class WriteRoutes:
         proj, task_id = self._split2(path[len("/api/hold/") :])
         row = get_task(self._rconn(), proj, task_id)
         if row is None:
-            self._json({"ok": False, "error": f"task not found: {proj}/{task_id}"}, status=404)
+            self._error(f"task not found: {proj}/{task_id}", 404)
             return
         if row["status"] != "running":
-            self._json({"ok": False, "error": f"task is not running (status={row['status']})"}, status=409)
+            self._error(f"task is not running (status={row['status']})", 409)
             return
         own_err = self._ownership_gate(proj, task_id, qs)
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         from tqdaemon.mutations import parse_hold_seconds
 
         duration_sec, dur_err = parse_hold_seconds((qs.get("duration_sec") or [None])[0])
         if dur_err:
-            self._json({"ok": False, "error": f"duration_sec: {dur_err}"}, status=400)
+            self._error(f"duration_sec: {dur_err}")
             return
         reason = ((qs.get("reason") or [""])[0] or "").strip()[:200] or None
         home = Path(self._db_path).parent
@@ -800,11 +802,11 @@ class WriteRoutes:
         proj, task_id = self._split2(path[len("/api/unhold/") :])
         row = get_task(self._rconn(), proj, task_id)
         if row is None:
-            self._json({"ok": False, "error": f"task not found: {proj}/{task_id}"}, status=404)
+            self._error(f"task not found: {proj}/{task_id}", 404)
             return
         own_err = self._ownership_gate(proj, task_id, qs)
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         clear_control_file(Path(self._db_path).parent, proj, task_id)
         self._audit("unhold", proj, task_id)
@@ -846,33 +848,33 @@ class WriteRoutes:
         try:
             run_id = int(run_id_s)
         except ValueError:
-            self._json({"ok": False, "error": "invalid run id"}, status=400)
+            self._error("invalid run id")
             return
         conn = self._wconn()
         run = conn.execute("SELECT project, task_id, args_json FROM runs WHERE run_id = ?", (run_id,)).fetchone()
         if run is None:
-            self._json({"ok": False, "error": "run not found"}, status=404)
+            self._error("run not found", 404)
             return
         try:
             args = json.loads(run["args_json"]) if run["args_json"] else None
         except ValueError:
             args = None
         if not isinstance(args, list):
-            self._json({"ok": False, "error": "run has no recorded args"}, status=409)
+            self._error("run has no recorded args", 409)
             return
         project, task_id = run["project"], run["task_id"]
         own_err = self._ownership_gate(project, task_id, self._query())
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         row = get_task(conn, project, task_id)
         if row is None:
-            self._json({"ok": False, "error": "task not found"}, status=404)
+            self._error("task not found", 404)
             return
         args = [str(x) for x in args]
         err = check_arg_overrides(row, args)
         if err:
-            self._json({"ok": False, "error": err}, status=409)
+            self._error(err, 409)
             return
         set_args_override(conn, project, task_id, args)
         if not retry_task(conn, project, task_id, home=Path(self._db_path).parent):
@@ -919,14 +921,14 @@ class WriteRoutes:
                 if not 0 <= prio <= 100:
                     raise ValueError
             except (TypeError, ValueError):
-                self._json({"ok": False, "error": "priority must be an integer 0-100"}, status=400)
+                self._error("priority must be an integer 0-100")
                 return
         keys: list[tuple[str, str]] = []
         for raw in tasks:
             s = str(raw)
             proj, sep, tid = s.partition("/")
             if not sep or not proj or not tid:
-                self._json({"ok": False, "error": f"bad task id (need project/task): {s}"}, status=400)
+                self._error(f"bad task id (need project/task): {s}")
                 return
             keys.append((proj, tid))
         results: list[dict[str, Any]] = []
@@ -1103,7 +1105,7 @@ class WriteRoutes:
         # F-252: ownership gate (parity with stop/hold/remove).
         own_err = self._ownership_gate(project, task_id, self._query())
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         if extra.get("enable_downstream"):
             from tqdaemon.db import collect_downstream_task_ids, get_config, parse_task_yaml, upsert_task
@@ -1139,7 +1141,7 @@ class WriteRoutes:
             if not requeued:
                 row = get_task_status(conn, project, task_id)
                 if not row:
-                    self._json({"ok": False, "error": "task not found"}, status=404)
+                    self._error("task not found", 404)
                 else:
                     self._json(
                         {
@@ -1169,11 +1171,11 @@ class WriteRoutes:
 
             full_row = get_task(conn, project, task_id)
             if full_row is None:
-                self._json({"ok": False, "error": "task not found"}, status=404)
+                self._error("task not found", 404)
                 return
             err = check_arg_overrides(full_row, [str(x) for x in override])
             if err:
-                self._json({"ok": False, "error": err}, status=409)
+                self._error(err, 409)
                 return
             set_args_override(conn, project, task_id, [str(x) for x in override])
             override_written = True
@@ -1232,11 +1234,11 @@ class WriteRoutes:
             try:
                 run_id = int(run_id)
             except (TypeError, ValueError):
-                self._json({"ok": False, "error": "run_id must be an integer"}, status=400)
+                self._error("run_id must be an integer")
                 return
         n = reset_task_peaks(self._wconn(), project, task_id, run_id=run_id)
         if n == 0:
-            self._json({"ok": False, "error": "no finished runs to reset"}, status=404)
+            self._error("no finished runs to reset", 404)
             return
         self._audit("hint-reset", project, task_id, f"n={n}")
         self._json({"ok": True, "cleared": n})
@@ -1262,7 +1264,7 @@ class WriteRoutes:
         conn = self._wconn()
         row = get_task(conn, project, task_id)
         if row is None:
-            self._json({"ok": False, "error": "task not found"}, status=404)
+            self._error("task not found", 404)
             return
         prev = row["started_by"] if "started_by" in row.keys() else None
         from tqdaemon.db import set_started_by
@@ -1349,7 +1351,7 @@ class WriteRoutes:
             try:
                 job_id = jobs.submit("retry-batch", _job)
             except jobs.JobRegistryFull as exc:
-                self._json({"ok": False, "error": str(exc)}, status=503)
+                self._error(str(exc), 503)
                 return
             self._audit("retry-batch", detail=f"async job {job_id} n={len(key_list)}")
             self._json({"ok": True, "job": job_id}, status=202)
@@ -1368,33 +1370,33 @@ class WriteRoutes:
             return
         updates = data.get("updates") if isinstance(data.get("updates"), dict) else data
         if not isinstance(updates, dict) or not updates:
-            self._json({"ok": False, "error": "updates dict required"}, status=400)
+            self._error("updates dict required")
             return
         # strip wrapper keys if the whole body was sent
         updates = {k: v for k, v in updates.items() if k != "updates"}
         # F-252: ownership gate
         own_err = self._ownership_gate(project, task_id, self._query())
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         row = get_task(self._wconn(), project, task_id)
         if row is None or not row["yaml_source"]:
-            self._json({"ok": False, "error": "task not found or has no yaml_source"}, status=404)
+            self._error("task not found or has no yaml_source", 404)
             return
         prior_status = str(row["status"] or "")
         path = Path(row["yaml_source"])
         # F-383: registration first - a 404 used to leave the YAML already rewritten.
         proj = self._projects_ref().get(project)
         if proj is None:
-            self._json({"ok": False, "error": f"project {project} not registered"}, status=404)
+            self._error(f"project {project} not registered", 404)
             return
         try:
             applied = patch_task_yaml(path, updates, task_id=task_id)
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
             return
         except OSError as exc:
-            self._json({"ok": False, "error": f"could not write {path.name}: {exc}"}, status=409)
+            self._error(f"could not write {path.name}: {exc}", 409)
             return
         self._audit("patch", project, task_id, ",".join(sorted(str(k) for k in updates))[:200])
         from tqdaemon.db import parse_task_yaml, upsert_task
@@ -1434,11 +1436,11 @@ class WriteRoutes:
         unknown_keys = set(data) - {"projects", "force"}
         if unknown_keys:
             # F-377: MCP sent {"project": X}; the route ignored it and synced every project.
-            self._json({"ok": False, "error": f"unknown field(s): {sorted(unknown_keys)}; use 'projects'"}, status=400)
+            self._error(f"unknown field(s): {sorted(unknown_keys)}; use 'projects'")
             return
         wanted = data.get("projects")
         if wanted is not None and (not isinstance(wanted, list) or not all(isinstance(x, str) for x in wanted)):
-            self._json({"ok": False, "error": "projects must be a list of names"}, status=400)
+            self._error("projects must be a list of names")
             return
         known = self._projects_ref()
         # Reload when projects.yaml exists so newly registered projects sync immediately.
@@ -1463,7 +1465,7 @@ class WriteRoutes:
                         return
         unknown = [n for n in (wanted or []) if n not in known]
         if unknown:
-            self._json({"ok": False, "error": f"Unknown project(s): {', '.join(unknown)}"}, status=404)
+            self._error(f"Unknown project(s): {', '.join(unknown)}", 404)
             return
         force = bool(data.get("force"))
         conn = self._wconn()
@@ -1514,7 +1516,7 @@ class WriteRoutes:
         max_completed_runs = data.get("max_completed_runs")
         task_glob = data.get("task_glob")
         if task_glob is not None and not isinstance(task_glob, str):
-            self._json({"ok": False, "error": "task_glob must be a string"}, status=400)
+            self._error("task_glob must be a string")
             return
         try:
             days = float(data.get("older_than_days", 30))
@@ -1532,12 +1534,12 @@ class WriteRoutes:
             or not all(isinstance(x, str) for x in statuses)
             or (wanted is not None and (not isinstance(wanted, list) or not all(isinstance(x, str) for x in wanted)))
         ):
-            self._json({"ok": False, "error": "invalid projects/statuses/older_than_days"}, status=400)
+            self._error("invalid projects/statuses/older_than_days")
             return
         known = self._projects_ref()
         unknown = [n for n in (wanted or []) if n not in known]
         if unknown:
-            self._json({"ok": False, "error": f"Unknown project(s): {', '.join(unknown)}"}, status=404)
+            self._error(f"Unknown project(s): {', '.join(unknown)}", 404)
             return
         if data.get("async") and not data.get("dry_run"):
             # C7: a bulk archive can outlast any client timeout; run it as a polled job (own connection).
@@ -1573,7 +1575,7 @@ class WriteRoutes:
             try:
                 job_id = jobs.submit("archive", _job)
             except jobs.JobRegistryFull as exc:
-                self._json({"ok": False, "error": str(exc)}, status=503)
+                self._error(str(exc), 503)
                 return
             progress_box["id"] = job_id
             self._audit("archive", detail=f"async job {job_id} started")
@@ -1606,7 +1608,7 @@ class WriteRoutes:
             return
         job = jobs.get(job_id)
         if job is None:
-            self._json({"ok": False, "error": "unknown job (jobs are forgotten on daemon restart)"}, status=404)
+            self._error("unknown job (jobs are forgotten on daemon restart)", 404)
             return
         self._json({"ok": True, **job})
 
@@ -1620,11 +1622,11 @@ class WriteRoutes:
         project_name = str(data.get("project") or "")
         yaml_text = data.get("yaml_text")
         if not project_name or not isinstance(yaml_text, str) or not yaml_text.strip():
-            self._json({"ok": False, "error": "project and yaml_text required"}, status=400)
+            self._error("project and yaml_text required")
             return
         proj = self._projects_ref().get(project_name)
         if proj is None:
-            self._json({"ok": False, "error": f"Unknown project '{project_name}'"}, status=404)
+            self._error(f"Unknown project '{project_name}'", 404)
             return
         via = (self.headers.get("X-TQ-Via") or "").strip().lower() or "api"
         operator = (self.headers.get("X-TQ-Operator") or "").strip()
@@ -1661,11 +1663,11 @@ class WriteRoutes:
         task_id = str(data.get("task_id") or "").strip()
         new_id = str(data.get("new_task_id") or "").strip()
         if not project_name or not task_id or not new_id:
-            self._json({"ok": False, "error": "project, task_id and new_task_id required"}, status=400)
+            self._error("project, task_id and new_task_id required")
             return
         proj = self._projects_ref().get(project_name)
         if proj is None:
-            self._json({"ok": False, "error": f"Unknown project '{project_name}'"}, status=404)
+            self._error(f"Unknown project '{project_name}'", 404)
             return
         overrides = data.get("overrides") if isinstance(data.get("overrides"), dict) else {}
         conn = self._wconn()
@@ -1673,7 +1675,7 @@ class WriteRoutes:
             dest = clone_task_yaml(conn, self._projects_ref(), project_name, task_id, new_id, overrides)
             _sync_project(conn, proj, home=self._home)
         except (ValueError, KeyError) as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
             return
         self._audit("task_clone", project_name, f"{task_id}->{new_id}", str(dest.name))
         self._json({"ok": True, "project": project_name, "task_id": new_id, "path": str(dest)})
@@ -1687,11 +1689,11 @@ class WriteRoutes:
         source = str(data.get("source") or "").strip()
         dest = str(data.get("dest") or "").strip()
         if not project_name or not source or not dest:
-            self._json({"ok": False, "error": "project, source, and dest required"}, status=400)
+            self._error("project, source, and dest required")
             return
         proj = self._projects_ref().get(project_name)
         if proj is None or not getattr(proj, "root", None):
-            self._json({"ok": False, "error": f"Unknown project '{project_name}'"}, status=404)
+            self._error(f"Unknown project '{project_name}'", 404)
             return
         result = restore_checkpoint(Path(proj.root), source_rel=source, dest_rel=dest)
         if not result.get("ok"):
@@ -1736,14 +1738,14 @@ class WriteRoutes:
         project_name = str(data.get("project") or "")
         yaml_text = data.get("yaml_text")
         if not project_name or not isinstance(yaml_text, str) or not yaml_text.strip():
-            self._json({"ok": False, "error": "project and yaml_text required"}, status=400)
+            self._error("project and yaml_text required")
             return
         if len(yaml_text.encode("utf-8")) > 1024 * 1024:
-            self._json({"ok": False, "error": "YAML too large (max 1 MiB)"}, status=413)
+            self._error("YAML too large (max 1 MiB)", 413)
             return
         proj = self._projects_ref().get(project_name)
         if proj is None:
-            self._json({"ok": False, "error": f"Unknown project '{project_name}'"}, status=404)
+            self._error(f"Unknown project '{project_name}'", 404)
             return
         tasks, error = self._parse_yaml_text(proj, yaml_text)
         if tasks is None:
@@ -1759,14 +1761,14 @@ class WriteRoutes:
         try:
             priority = int(data.get("priority", -1))
         except (TypeError, ValueError):
-            self._json({"ok": False, "error": "priority must be an integer"}, status=400)
+            self._error("priority must be an integer")
             return
         if not (0 <= priority <= 100):
-            self._json({"ok": False, "error": "priority must be between 0 and 100"}, status=400)
+            self._error("priority must be between 0 and 100")
             return
         own_err = self._ownership_gate(project, task_id, self._query())
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         set_task_priority(self._wconn(), project, task_id, priority)
         self._audit("priority", project, task_id, str(priority))
@@ -1783,45 +1785,45 @@ class WriteRoutes:
         except (TypeError, ValueError):
             length = -1
         if length < 0:
-            self._json({"ok": False, "error": "invalid Content-Length"}, status=400)
+            self._error("invalid Content-Length")
             return
         if length > _MAX_YAML:
-            self._json({"ok": False, "error": "YAML body too large (max 1 MiB)"}, status=413)
+            self._error("YAML body too large (max 1 MiB)", 413)
             return
         try:
             body_text = self.rfile.read(length).decode("utf-8")
         except UnicodeDecodeError:
-            self._json({"ok": False, "error": "YAML body must be UTF-8"}, status=400)
+            self._error("YAML body must be UTF-8")
             return
         # F-014: validate YAML before writing — reject malformed or non-dict documents
         try:
             parsed = _yaml.safe_load(body_text)
         except _yaml.YAMLError as exc:
-            self._json({"ok": False, "error": f"Invalid YAML: {exc}"}, status=400)
+            self._error(f"Invalid YAML: {exc}")
             return
         if not isinstance(parsed, dict):
-            self._json({"ok": False, "error": "YAML must be a mapping (dict)"}, status=400)
+            self._error("YAML must be a mapping (dict)")
             return
         task = get_task(self._wconn(), project, task_id)
         if not task or not task["yaml_source"]:
-            self._json({"ok": False, "error": "Task not found or no yaml_source"}, status=404)
+            self._error("Task not found or no yaml_source", 404)
             return
         yaml_path = Path(task["yaml_source"])
         # F-304: this rewrites the command the task will run — same ownership gate as stop/hold/priority,
         # and only for registered projects (an unregistered one cannot be validated).
         own_err = self._ownership_gate(project, task_id, self._query())
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return
         # F-238: the full task parse (command, resources, deps, ...), not only "is it a mapping" — a
         # saved file the sync then rejects leaves the task stuck on invalid_yaml.
         proj = self._projects_ref().get(project)
         if proj is None:
-            self._json({"ok": False, "error": f"project {project!r} is not registered"}, status=409)
+            self._error(f"project {project!r} is not registered", 409)
             return
         tasks, error = self._parse_yaml_text(proj, body_text, yaml_path.name)
         if tasks is None:
-            self._json({"ok": False, "error": f"Invalid task YAML: {error}"}, status=400)
+            self._error(f"Invalid task YAML: {error}")
             return
         task_ids = [t.task_id for t in tasks]
         # W3.5: mtime check — refuse to clobber a file changed on disk since the GET
@@ -1847,7 +1849,7 @@ class WriteRoutes:
         try:
             atomic_write_text(yaml_path, body_text)
         except OSError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=500)
+            self._error(str(exc), 500)
             return
         if old_text and old_text != body_text:
             try:  # round-4: keep the replaced text so the save can be undone
@@ -1902,16 +1904,14 @@ class WriteRoutes:
         try:
             rule = create_alert(self._wconn(), data)
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
             return
         self._audit("alert_create", rule.get("project"), str(rule.get("id")), rule.get("name"))
         self._json({"ok": True, "rule": rule})
 
     def _patch_alert(self, raw_id: str) -> None:
-        try:
-            rule_id = int(raw_id)
-        except ValueError:
-            self.send_error(400)
+        rule_id = self._path_id(raw_id)
+        if rule_id is None:
             return
         data = self._read_json()
         if data is None:
@@ -1919,22 +1919,20 @@ class WriteRoutes:
         try:
             rule = update_alert(self._wconn(), rule_id, data)
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
             return
         if rule is None:
-            self._json({"ok": False, "error": "not found"}, status=404)
+            self._error("not found", 404)
             return
         self._audit("alert_update", rule.get("project"), str(rule_id), rule.get("name"))
         self._json({"ok": True, "rule": rule})
 
     def _delete_alert(self, raw_id: str) -> None:
-        try:
-            rule_id = int(raw_id)
-        except ValueError:
-            self.send_error(400)
+        rule_id = self._path_id(raw_id)
+        if rule_id is None:
             return
         if not delete_alert(self._wconn(), rule_id):
-            self._json({"ok": False, "error": "not found"}, status=404)
+            self._error("not found", 404)
             return
         self._audit("alert_delete", target=str(rule_id))
         self._json({"ok": True})
@@ -1946,10 +1944,10 @@ class WriteRoutes:
         try:
             alert = update_system_alert(self._wconn(), key, data)
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
             return
         if alert is None:
-            self._json({"ok": False, "error": "not found"}, status=404)
+            self._error("not found", 404)
             return
         self._audit(
             "system_alert_update",
@@ -1971,7 +1969,7 @@ class WriteRoutes:
                 data.get("expires_in_days"),
             )
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)
+            self._error(str(exc))
             return
         self._audit(
             "token_create",
@@ -1985,26 +1983,22 @@ class WriteRoutes:
 
     def _post_token_rotate(self, raw_id: str) -> None:
         """POST /api/tokens/<id>/rotate - new secret, same name/scope/projects/lifetime; the old token is revoked."""
-        try:
-            token_id = int(raw_id)
-        except ValueError:
-            self.send_error(400)
+        token_id = self._path_id(raw_id)
+        if token_id is None:
             return
         fresh = rotate_token(self._wconn(), token_id)
         if fresh is None:
-            self._json({"ok": False, "error": "not found or already revoked"}, status=404)
+            self._error("not found or already revoked", 404)
             return
         self._audit("token_rotate", target=str(token_id), detail=f"new id={fresh['id']} prefix={fresh['prefix']}")
         self._json({"ok": True, **fresh})
 
     def _delete_token(self, raw_id: str) -> None:
-        try:
-            token_id = int(raw_id)
-        except ValueError:
-            self.send_error(400)
+        token_id = self._path_id(raw_id)
+        if token_id is None:
             return
         if not revoke_token(self._wconn(), token_id):
-            self._json({"ok": False, "error": "not found"}, status=404)
+            self._error("not found", 404)
             return
         self._audit("token_revoke", target=str(token_id))
         self._json({"ok": True})

@@ -388,6 +388,8 @@ tq.wait.removed` (not `not_found` — that is only for keys never in the DB).
 `hint` repeats its text (`still running; call wait again (~1h15m00s left (rate))`).
 `log_tail` (last ~2 KB) is inlined for settled non-completed tasks. With a single
 task the legacy flat fields `status` / `exit_code` / `last_lines` are also set.
+When no daemon has run the queue for 60 s the wait ends early with `ok: false` and `daemon_down: "<text>"`;
+`why_not_running` carries the same field.
 The wait runs on its own thread, so other tools stay responsive, and clients that
 send a `progressToken` get `notifications/progress` every ~10 s. Call
 `task_result` afterwards for metrics and artifacts.
@@ -673,7 +675,7 @@ your tasks — use `attention_list` with a `project` filter as fallback.
 `wait_for_task(project, task_id, timeout_sec=60)`; if `timed_out`, call it
 again; when settled call `task_result`. CLI equivalent:
 `tq wait project/task_id [more keys | --suite S | --group G | --tag T | --mine] [--any] [--timeout N] [--json]`
-(blocks; exit 0 all completed, 1 failed/stopped/…, 2 timeout, 3 not found; the
+(blocks; exit 0 all completed, 1 failed/stopped/…, 2 timeout, 3 not found, 4 daemon down; the
 task's own exit code is in `--json` or `tq result`; `--raw-exit` restores the
 old single-task behaviour). In Claude Code, run `tq wait …` with
 `run_in_background` and the session is re-invoked when the task ends — this is

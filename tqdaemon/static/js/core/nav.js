@@ -8,12 +8,13 @@ import { tqCloseShortcuts, tqSyncHeaderMark } from '../components/shortcuts.js';
 import { tqLoadTabBusy } from './refresh.js';
 import { _syncUrl, setProject } from './url.js';
 import { _updateGroupChips } from '../views/groups.js';
-import { _resetQueueSearchForFilter, setQueueFilter } from '../views/queue.js';
+import { _resetQueueSearchForFilter, foldedTotal, setQueueFilter } from '../views/queue.js';
 
 const _QUEUE_PAGE_SIZE = 50;
 const _QUEUE_PAGE_SIZE_MOB = 10;
 
-export function _pageSize() { return window.innerWidth <= 768 ? _QUEUE_PAGE_SIZE_MOB : _QUEUE_PAGE_SIZE; }
+/** Tasks per queue page; tasks of folded sections come on top, so they do not use up the page. */
+export function _pageSize() { return (window.innerWidth <= 768 ? _QUEUE_PAGE_SIZE_MOB : _QUEUE_PAGE_SIZE) + foldedTotal(); }
 /** "active" chip: every project except frozen/paused ones (queued waits stay visible). */
 export function setQueueActive() {
   S.queueActiveOnly = true;
@@ -48,12 +49,51 @@ export function _restoreLogScrollStates(states) {
   }
 }
 
+/** Phone layout: the "More" button of the bottom bar opens every page and the settings row. @param {boolean} [on] */
+export function tqToggleNavMore(on) {
+  const bar = document.getElementById('sidebar');
+  const btn = document.getElementById('nav-more');
+  if (!bar) return;
+  const open = bar.classList.toggle('more-open', on);
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+/**
+ * Mark the page in the menu: its sidebar entry, its tab, and the tabs of its section (hidden when it is alone there).
+ * @param {string} name @param {Element | null} [btn] the button of the page, when it is not in the menu
+ */
+export function tqSyncNav(name, btn) {
+  document.querySelectorAll('nav button').forEach(b => {
+    b.classList.remove('active');
+    b.classList.remove('on');
+    b.removeAttribute('aria-current');
+  });
+  const own = document.querySelector('nav button[data-tab="' + name + '"]') || btn;
+  if (!own) return;
+  own.classList.add('active');
+  own.setAttribute('aria-current', 'page');  // a11y: the active page is announced, not only coloured
+  const group = own.getAttribute('data-group') || own.getAttribute('data-nav') || '';
+  const entry = document.querySelector('#side-nav button[data-nav="' + group + '"]');
+  if (entry) entry.classList.add('on');
+  const sub = document.querySelector('#side-nav button[data-nav-page="' + name + '"]');
+  if (sub) sub.classList.add('on');
+  const strip = document.getElementById('page-tabs');
+  if (!strip) return;
+  let shown = 0;
+  document.querySelectorAll('#page-tabs button').forEach(b => {
+    const on = b.getAttribute('data-group') === group;
+    /** @type {HTMLElement} */ (b).hidden = !on;
+    if (on) shown++;
+  });
+  strip.hidden = shown < 2;
+}
+
+/** @param {string} name @param {Element | null} [btn] */
 export function tab(name, btn) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-  document.querySelectorAll('nav button').forEach(b => { b.classList.remove('active'); b.removeAttribute('aria-current'); });
   document.getElementById(name).classList.add('active');
-  btn.classList.add('active');
-  btn.setAttribute('aria-current', 'page');  // a11y: the active tab is announced, not only coloured
+  tqToggleNavMore(false);
+  tqSyncNav(name, btn);
   // W3.8: persist last-visited tab for restore on next load.
   try { localStorage.setItem('tq_last_tab', name); } catch(_) {}
   if (name !== 'queue') tqCloseShortcuts();
@@ -79,10 +119,8 @@ export function jumpToStatus(status, opts) {
   const queuePage = document.getElementById('queue');
   if (queuePage && !queuePage.classList.contains('active')) {
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
     queuePage.classList.add('active');
-    const nav = document.querySelector('nav button[data-tab="queue"]');
-    if (nav) nav.classList.add('active');
+    tqSyncNav('queue');
     try { localStorage.setItem('tq_last_tab', 'queue'); } catch (_) {}
     tqSyncHeaderMark();
   }

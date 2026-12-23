@@ -37,6 +37,7 @@ _yaml_mtime_cache: dict[str, tuple[int, int, tuple[str, ...] | None, int, tuple[
 # O1: cap to prevent unbounded memory growth on large repos.
 _YAML_CACHE_MAX = 5000
 _YAML_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_empty_dir_warned: dict[str, int] = {}  # project -> task count when '0 YAML files' was last reported
 _yaml_cache_hits = 0
 _yaml_cache_misses = 0
 _yaml_cache_bytes = 0
@@ -351,7 +352,7 @@ def _is_spec_blocked(s: _Sync, task: Any, yaml_path: Path) -> bool:
     reason, first_time = found
     if first_time:
         text = (
-            f"{task.task_id}: not queued. The file is more than 24 h old and the task is non_idempotent. "
+            f"{task.task_id}: not queued. The file is more than 24 h old and the task is not marked safe to repeat. "
             f"Run `tq add {yaml_path.name} --project {s.project.name}` (or edit the file) to queue it."
         )
         print(f"[queue] {_ts()} warn: {s.project.name}: {text}", file=sys.stderr)
@@ -564,7 +565,42 @@ def _sync_one_file(s: _Sync, yaml_path: Path, st: os.stat_result | None = None) 
             # Deleted between listing and reading: treat it as removed (not in s.found, so its rows go with the
             # deleted-file cleanup), not as an invalid spec.
             return
+        if _still_being_written(yaml_path):
+            # A writer is mid-save (empty or truncated YAML): no spec.invalid message and no failure pin.
+            # Its final write fires the watcher again, and the next full sync re-reads it regardless.
+            print(
+                f"[queue] {_ts()} info: {s.project.name}: {yaml_path.name} is being written; will re-read",
+                file=sys.stderr,
+            )
+            s.found.add(yaml_path.stem)
+            _keep_registered(s, yaml_path)
+            return
         _note_invalid_file(s, yaml_path, exc)
+
+
+WRITE_SETTLE_SEC = 2.0
+
+
+def _warn_empty_dir(project: str, n_tasks: int) -> None:
+    """Say once per change, not on every sync, that a queue folder came back empty."""
+    if _empty_dir_warned.get(project) == n_tasks:
+        return
+    _empty_dir_warned[project] = n_tasks
+    print(
+        f"[queue] {_ts()} warn: {project}: 0 YAML files found but "
+        f"{n_tasks} task(s) in DB — skipping cleanup (transient empty dir?)",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _still_being_written(yaml_path: Path) -> bool:
+    """True when the file changed within WRITE_SETTLE_SEC: a parse failure then is likely a half-written save."""
+    try:
+        # abs(): a file time a few ms ahead of the clock is a write happening now, not an old file.
+        return abs(time.time() - yaml_path.stat().st_mtime) < WRITE_SETTLE_SEC
+    except OSError:
+        return False
 
 
 def _log_cap_summary(s: _Sync) -> None:
@@ -837,14 +873,10 @@ def _sync_project_unlocked(
     # before and now zero YAMLs were found, the queue dir may be temporarily empty (network mount, transient FS
     # hiccup). Skip cleanup in that case rather than wiping every task.
     if not s.found and s.existing:
-        print(
-            f"[queue] {_ts()} warn: {project.name}: 0 YAML files found but "
-            f"{len(s.existing)} task(s) in DB — skipping cleanup (transient empty dir?)",
-            file=sys.stderr,
-            flush=True,
-        )
+        _warn_empty_dir(project.name, len(s.existing))
         _forget_gone_cache_entries(s, yaml_paths, purge_failed=False)  # still evict paths that are gone (F-070 partial)
         return {"upserted": s.upserted, "deleted": 0}
+    _empty_dir_warned.pop(project.name, None)
     if delete_missing and project.queue_dir.is_dir():
         _unregister_missing(s)
     if project.queue_dir.is_dir():

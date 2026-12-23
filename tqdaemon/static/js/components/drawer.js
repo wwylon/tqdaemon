@@ -2,17 +2,17 @@
 // Task drawer (info / YAML / history / checkpoints / audit tabs, retry/force/stop/log actions). State lives in S.drawerTask, S.drawerTab,
 // S.drawerYamlMtime. Uses globals at call time: i18n, badge, res, _fetchJson, _isRestartStatus,
 // _progressPct, _lastRunProgressHtml, tqSetPriority, tqSetEnabled, retryTaskNew, forceTask, startNowTask, stopTask, killTask, tqQueueActive,
-// toggleCardLog, toggleQueueLog, toggleDashLog, toggleHistoryCardLog, toggleHistoryLog, tqOpenLogPanel.
+// toggleCardLog, toggleQueueLog, toggleHistoryCardLog, toggleHistoryLog, tqOpenLogPanel.
 // tqAct is imported from core/actions.js.
 import { S } from '../core/state.js';
 import { latest, fetchJson as _fetchJson } from '../core/api.js';
 import { _isRestartStatus, _requeueLabel } from '../core/nav.js';
-import { escHtml, dur, fmt, taskKey, etaText } from '../util/format.js';
-import { showToast, openModal, openCloneTaskModal } from './modals.js';
-import { _depMeta, _depTagsHtml, _progressPct, _lastRunProgressHtml } from '../views/queue.js';
+import { escHtml, dur, fmt, qrowId, taskKey, etaText } from '../util/format.js';
+import { showToast, openModal, openCloneTaskModal, showResourceModal } from './modals.js';
+import { _depMeta, _depTagsHtml, _progressPct, _lastRunProgressHtml, syncQueueColspans } from '../views/queue.js';
 import { act as tqAct } from '../core/actions.js';
 import { tqOpenLogPanel } from './logdock.js';
-import { toggleDashLog, toggleHistoryCardLog, toggleHistoryLog, toggleQueueLog } from './logpanel.js';
+import { toggleHistoryCardLog, toggleHistoryLog, toggleQueueLog } from './logpanel.js';
 import { toggleCardLog } from './runlogs.js';
 import { tqQueueActive } from './shortcuts.js';
 import { approveTask, forceTask, holdTask, killTask, retryTaskNew, startNowTask, stopTask, tqSetEnabled, tqSetPriority, unholdTask } from './taskactions.js';
@@ -99,6 +99,28 @@ export async function tqDrawerLoadSeries(force) {
 
 let _drawerReturnFocus = null;
 
+/** Wide screens: the panel stands beside the page instead of covering it (app.css, body.tq-docked). */
+export function drawerDocks() {
+  try { return !!(typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(min-width: 1200px)').matches); }
+  catch (_) { return false; }
+}
+if (typeof window !== 'undefined' && window.matchMedia) {
+  // Window resized across the limit with the panel open.
+  try { window.matchMedia('(min-width: 1200px)').addEventListener('change', () => _syncDock()); } catch (_) {}
+}
+function _syncDock() {
+  const docked = !!S.drawerTask && drawerDocks();
+  document.body.classList.toggle('tq-docked', docked);
+  const panel = document.getElementById('tq-drawer');
+  if (panel) {
+    panel.setAttribute('role', docked ? 'complementary' : 'dialog');
+    if (docked) panel.removeAttribute('aria-modal'); else panel.setAttribute('aria-modal', 'true');
+  }
+  const key = S.drawerTask ? qrowId(S.drawerTask.project, S.drawerTask.task_id) : '';
+  document.querySelectorAll('#queue-tbody tr[data-project]').forEach(r => r.classList.toggle('qrow-open', r.id === key));
+  syncQueueColspans();
+}
+
 export function tqOpenDrawer(project, taskId) {
   S.drawerTask = tqFindTask(project, taskId);
   S.drawerTab = 'info';
@@ -112,10 +134,11 @@ export function tqOpenDrawer(project, taskId) {
   if (!_drawerReturnFocus) _drawerReturnFocus = document.activeElement;
   const back = document.getElementById('tq-drawer-back');
   if (back) back.hidden = false;
+  _syncDock();
   tqPaintDrawerHead();
   tqPaintDrawerBody();
   const panel = document.getElementById('tq-drawer');
-  if (panel) {
+  if (panel && !drawerDocks()) {
     try { /** @type {HTMLElement} */ (panel.querySelector('button, [href], input') || panel).focus(); } catch (_) {}
   }
   tqDrawerLoadSeries(true);
@@ -142,6 +165,7 @@ export function tqCloseDrawer() {
   const back = document.getElementById('tq-drawer-back');
   if (back) back.hidden = true;
   S.drawerTask = null;
+  _syncDock();
   // F-284: restore focus to the opener.
   const backFocus = _drawerReturnFocus;
   _drawerReturnFocus = null;
@@ -195,6 +219,12 @@ export function tqPaintDrawerHead() {
   if (stop) stop.disabled = !(t.status === 'running' || t.status === 'queued');
   const kill = /** @type {HTMLInputElement | null} */ (document.getElementById('tq-drawer-kill'));
   if (kill) kill.disabled = t.status !== 'running';
+  const metrics = /** @type {HTMLInputElement | null} */ (document.getElementById('tq-drawer-metrics'));
+  if (metrics) metrics.disabled = !t.run_id;
+  const why = /** @type {HTMLInputElement | null} */ (document.getElementById('tq-drawer-why'));
+  if (why) why.disabled = t.status !== 'queued';
+  const log = /** @type {HTMLInputElement | null} */ (document.getElementById('tq-drawer-log'));
+  if (log) log.disabled = !t.run_id;
   const hold = /** @type {HTMLInputElement | null} */ (document.getElementById('tq-drawer-hold'));
   const unhold = /** @type {HTMLInputElement | null} */ (document.getElementById('tq-drawer-unhold'));
   if (hold) hold.disabled = t.status !== 'running';
@@ -287,7 +317,11 @@ export function tqPaintDrawerBody() {
     const etaCard = etaLine
       ? `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.eta'))}</div><div class="v" title="${escHtml(t.eta.basis ? i18n.t('eta.basis.' + t.eta.basis) : '')}">${escHtml(etaLine)}</div></div>`
       : '';
+    const lastLine = t.status === 'running' ? (((S.status && S.status.running) || []).find(r => r.project === t.project && r.task_id === t.task_id) || t).last_log_line : '';
+    const outCard = lastLine ? `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.lastOutput'))}</div><div class="v tq-last-line">${escHtml(lastLine)}</div></div>` : '';
     body.innerHTML = `<div class="tq-info-grid">
+      ${prog}
+      ${etaCard}
       ${tqInfoCard(i18n.t('drawer.status'), t.status ? badge(t.status, t.last_error_code) : '—')}
       ${tqInfoCard(i18n.t('drawer.priority'), `<span data-style="display:inline-flex;gap:4px;align-items:center">
         <button type="button" class="cfg-btn" data-click="${tqAct([['tqDrawerPrio', -10]])}">−10</button>
@@ -304,8 +338,7 @@ export function tqPaintDrawerBody() {
       <div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('queue.thDescription'))}</div><div class="v">${escHtml(t.description || '—')}</div></div>
       ${tqDrawerMetaCardHtml(t)}
       ${depCard}
-      ${prog}
-      ${etaCard}
+      ${outCard}
       ${S.drawerPeakRam ? `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.peakRamRuns'))}${
         S.drawerPeakRam.flags && S.drawerPeakRam.flags.length
           ? ` <span class="anomaly-badge" title="${escHtml(i18n.t('drawer.peakRamAnomaly'))}" data-style="font-size:10px;color:#f59e0b">⚠</span>`
@@ -662,8 +695,9 @@ export async function tqDrawerWhy() {
 export function tqDrawerAction(kind) {
   const t = S.drawerTask;
   if (!t) return;
+  if (kind === 'metrics') { if (t.run_id) showResourceModal(t.run_id); return; }
   if (kind === 'log') {
-    tqCloseDrawer();
+    if (!drawerDocks()) tqCloseDrawer();
     if (!t.run_id) { showToast(i18n.t('drawer.noLog'), 'err'); return; }
     if (tqQueueActive()) {
       const cards = document.getElementById('queue-mobile-cards');
@@ -678,12 +712,6 @@ export function tqDrawerAction(kind) {
         else document.getElementById(rowId).scrollIntoView({ block: 'nearest' });
         return;
       }
-    }
-    const dash = document.getElementById('dashboard');
-    if (dash && dash.classList.contains('active') && document.getElementById(`d-log-wrap-${t.run_id}`)) {
-      if (!S.expandedLogs[`d:${t.run_id}`]) toggleDashLog(t.run_id, t.project, t.task_id);
-      else document.getElementById(`d-log-wrap-${t.run_id}`).scrollIntoView({ block: 'nearest' });
-      return;
     }
     const hist = document.getElementById('history');
     if (hist && hist.classList.contains('active')) {
@@ -717,7 +745,7 @@ export function tqDrawerAction(kind) {
 
 /** F-410: Tab / Shift+Tab stay inside the open drawer (it is a modal dialog). */
 export function _drawerTrapTab(ev) {
-  if (ev.key !== 'Tab' || !S.drawerTask) return;
+  if (ev.key !== 'Tab' || !S.drawerTask || drawerDocks()) return;
   const panel = document.getElementById('tq-drawer');
   if (!panel || typeof panel.querySelectorAll !== 'function') return;
   const items = Array.from(panel.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))

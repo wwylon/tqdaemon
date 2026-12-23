@@ -17,7 +17,7 @@ from typing import Any
 
 from tqdaemon.jsonutil import json_list
 
-SCHEMA_VERSION = 47
+SCHEMA_VERSION = 48
 
 # Queue status ordering (running first ... disabled last); shared by the web queue sort and the
 # matching expression index so SQLite can use the index (the expression must match exactly).
@@ -826,6 +826,9 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         _ensure_col(conn, task_columns, "tasks", "progress_timeout_sec", "INTEGER NOT NULL DEFAULT 0")
         _ensure_col(conn, task_columns, "tasks", "requires_approval", "INTEGER NOT NULL DEFAULT 0")
         _ensure_col(conn, task_columns, "tasks", "preempt", "TEXT NOT NULL DEFAULT '{}'")  # schema 44
+        # schema 48: content cache is opt-in (YAML cache: content); an explicit retry bypasses it once.
+        _ensure_col(conn, task_columns, "tasks", "content_cache", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_col(conn, task_columns, "tasks", "cache_bypass", "INTEGER NOT NULL DEFAULT 0")
         _ensure_col(conn, task_columns, "tasks", "approved", "INTEGER NOT NULL DEFAULT 0")
         _ensure_col(conn, task_columns, "tasks", "finished_at", "TEXT")
         _ensure_col(conn, task_columns, "tasks", "schedule", "TEXT")

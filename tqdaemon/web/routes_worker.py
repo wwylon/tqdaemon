@@ -918,6 +918,7 @@ class WorkerRoutes:
         from tqdaemon.auth import finalize_token_matches
         from tqdaemon.db import finalize_run_and_task, get_config, get_run_owned
         from tqdaemon.notify import emit_task_notify
+        from tqdaemon.run_outcome import emit_retrying, followup_for
 
         data = self._read_json()
         if data is None:
@@ -977,6 +978,14 @@ class WorkerRoutes:
             proj, tid = run["project"], run["task_id"]
             err_code = None
             stored_sr = row_get(run, "stop_reason")
+            if stop_reason == "wall_clock_cap" and stored_sr != "wall_clock_cap":
+                # Workers up to 0.18.1 report every hard stop as a cap. The master never requests a stop for a remote
+                # cap, so a pending request means someone stopped the task: do not auto-retry it.
+                stop_row = wdb.execute(
+                    "SELECT stop_requested FROM tasks WHERE project = ? AND task_id = ?", (proj, tid)
+                ).fetchone()
+                if stop_row and int(stop_row["stop_requested"] or 0):
+                    stop_reason = None
             if stored_sr == "deps_invalidated" or stop_reason == "deps_invalidated":
                 status = "stopped"
                 err_code = tqerr.STOP_DEPS
@@ -985,6 +994,8 @@ class WorkerRoutes:
                 status = "interrupted"
                 err_code = tqerr.RUN_CAP
                 stop_reason = "wall_clock_cap"
+            elif status == "failed" and data.get("error_code") == tqerr.RUN_ARTIFACTS_MISSING:
+                err_code = tqerr.RUN_ARTIFACTS_MISSING
             elif status == "failed" and exit_code is not None and exit_code != 0:
                 from tqdaemon.daemon import is_negative_exit
                 from tqdaemon.db import get_task as _get_task
@@ -997,6 +1008,17 @@ class WorkerRoutes:
             from tqdaemon.stop_reasons import TQ_STOP_REASONS
 
             _sys_stopped_by = "tq" if stop_reason in TQ_STOP_REASONS else None
+            followup = None
+            if err_code in (tqerr.RUN_CAP, tqerr.RUN_NONZERO):
+                followup = followup_for(
+                    proj,
+                    tid,
+                    status=status,
+                    error_code=err_code,
+                    stop_reason=stop_reason,
+                    exit_code=exit_code,
+                    log_path=run["log_path"],
+                )
             updated = finalize_run_and_task(
                 wdb,
                 int(run_id),
@@ -1011,6 +1033,7 @@ class WorkerRoutes:
                 stopped_by=_sys_stopped_by,
                 only_if_running=True,
                 clear_task_error=(err_code is None and status == "completed"),
+                followup=followup,
             )
             if not updated:
                 self._json({"ok": False, "error": "run not running (already finalized or reclaimed)"})
@@ -1024,13 +1047,7 @@ class WorkerRoutes:
                 ).fetchone()
                 br = prev["block_reason"] if prev else None
                 set_task_error(wdb, proj, tid, err_code, block_reason=br)
-            elif err_code == tqerr.RUN_CAP:
-                from tqdaemon.db import apply_cap_auto_retry, set_task_error
-
-                set_task_error(wdb, proj, tid, err_code, block_reason=None)
-                outcome = apply_cap_auto_retry(wdb, proj, tid)
-                if outcome == "queued":
-                    status = "queued"
+            requeued = followup is not None and followup.requeued
             task = wdb.execute(
                 "SELECT notify_url, started_by FROM tasks WHERE project = ? AND task_id = ?",
                 (proj, tid),
@@ -1056,41 +1073,45 @@ class WorkerRoutes:
             try:
                 from tqdaemon.finalize_hooks import apply_finalize_wake_hooks
 
-                apply_finalize_wake_hooks(wdb, proj, tid, status, run_teardown=True)
+                apply_finalize_wake_hooks(wdb, proj, tid, status, run_teardown=True, requeued=requeued)
             except Exception:  # noqa: BLE001 - hooks must not block finalize
                 _log.debug("finalize wake hooks failed", exc_info=True)
-            try:
-                from tqdaemon.system_alerts import on_run_terminal
+            if not (requeued and status == "failed"):  # tq retries it: not a failure yet
+                try:
+                    from tqdaemon.system_alerts import on_run_terminal
 
-                on_run_terminal(
-                    wdb,
-                    Path(self._db_path).parent,
-                    project=proj,
-                    task_id=tid,
-                    status=status,
-                    run_id=int(run_id),
-                    last_error_code=err_code,
-                    stopped_by=_sys_stopped_by,
-                    stop_reason=stop_reason,
-                )
-            except Exception:  # noqa: BLE001 - alert hook must not block finalize
-                _log.debug("run-terminal alert failed", exc_info=True)
+                    on_run_terminal(
+                        wdb,
+                        Path(self._db_path).parent,
+                        project=proj,
+                        task_id=tid,
+                        status=status,
+                        run_id=int(run_id),
+                        last_error_code=err_code,
+                        stopped_by=_sys_stopped_by,
+                        stop_reason=stop_reason,
+                    )
+                except Exception:  # noqa: BLE001 - alert hook must not block finalize
+                    _log.debug("run-terminal alert failed", exc_info=True)
         finally:
             wdb.close()
         if notify_payload:
             home, proj, tid, st, rid, ec, err, nurl, sby, allow, _sb, _sr = notify_payload
-            emit_task_notify(
-                home,
-                project=proj,
-                task_id=tid,
-                status=st,
-                run_id=rid,
-                exit_code=ec,
-                last_error_code=err,
-                notify_url=nurl,
-                started_by=sby,
-                allow_remote=allow,
-            )
+            if requeued:
+                emit_retrying(home, proj, tid, status=st, run_id=rid, error_code=err)
+            else:
+                emit_task_notify(
+                    home,
+                    project=proj,
+                    task_id=tid,
+                    status=st,
+                    run_id=rid,
+                    exit_code=ec,
+                    last_error_code=err,
+                    notify_url=nurl,
+                    started_by=sby,
+                    allow_remote=allow,
+                )
         self._json({"ok": True})
 
     def _worker_rotate_credential(self) -> None:

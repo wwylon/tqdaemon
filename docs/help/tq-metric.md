@@ -2,7 +2,7 @@
 id: tq-metric
 title: Metrics (TQ_METRIC)
 summary: Task-emitted key/value metrics shown as sparklines in the task drawer.
-ui_pages: [queue, dashboard, history]
+ui_pages: [queue, history]
 audience: [human, agent]
 guide_anchors:
   web-ui: tq-metric
@@ -41,7 +41,7 @@ is parsed by the runner (and by the master for remote log chunks). Keys are **me
 
 ## Not the same as “📊 metrics”
 
-The queue/dashboard **📊 metrics** button opens **resource usage** (CPU %, RAM GiB, VRAM GiB samples from the daemon). That is host sampling, not `TQ_METRIC` lines.
+The **📊 metrics** button opens **resource usage** (CPU %, RAM GiB, VRAM GiB samples from the daemon). That is host sampling, not `TQ_METRIC` lines.
 
 ## Tips
 

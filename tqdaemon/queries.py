@@ -220,6 +220,38 @@ def find_broken_deps_cached(conn: sqlite3.Connection, *, project: str | None = N
 # ``stopped``/``interrupted`` are auto-restartable and must not destroy a chain.
 
 
+def dead_dependencies(conn: sqlite3.Connection, project: str | None = None) -> list[dict[str, str]]:
+    """``depends_on`` entries of queued tasks that nothing will ever complete by itself.
+
+    ``state`` is ``removed`` (no such task), ``disabled``, or the status that only a retry ends.
+    """
+    rows = conn.execute(
+        "SELECT project, task_id, depends_on FROM tasks WHERE status = 'queued' AND enabled = 1 "
+        "AND COALESCE(depends_on, '[]') != '[]' AND (? IS NULL OR project = ?) ORDER BY project, task_id",
+        (project, project),
+    ).fetchall()
+    refs = [(r, ref) for r in rows for ref in row_dep_refs(r, "depends_on", str(r["project"]))]
+    known: dict[tuple[str, str], tuple[str, int]] = {}
+    for proj in {ref[0] for _r, ref in refs}:
+        for t in conn.execute("SELECT task_id, status, enabled FROM tasks WHERE project = ?", (proj,)):
+            known[(proj, str(t["task_id"]))] = (str(t["status"]), int(t["enabled"] or 0))
+    out = []
+    for r, (dep_proj, dep_id, label) in refs:
+        found = known.get((dep_proj, dep_id))
+        if found is None:
+            state = "removed"
+        elif found[0] == "completed":
+            continue
+        elif not found[1]:
+            state = "disabled"
+        elif found[0] in ("failed", "cancelled", "interrupted", "unknown"):  # each waits for `tq retry`
+            state = found[0]
+        else:
+            continue
+        out.append({"project": str(r["project"]), "task_id": str(r["task_id"]), "dependency": label, "state": state})
+    return out
+
+
 def cancel_dead_dependents(
     conn: sqlite3.Connection,
     home: Any = None,

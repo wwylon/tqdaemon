@@ -422,3 +422,18 @@ features:
     since: "0.18.0"
     pitch: "tq init --template scaffolds pytest, cmake, ml-train, llm-batch, ffmpeg or whisper queues."
     doc: docs/operators/cli.md
+
+  - id: queue-by-status
+    group: Operations
+    title: A queue page sorted by what needs you
+    since: "0.19.0"
+    headline: true
+    pitch: "Running, waiting, interrupted, failed and finished tasks in their own foldable sections, with the reason for waiting and a button that fixes it."
+    doc: docs/operators/web-ui.md
+
+  - id: outage-warning
+    group: Operations
+    title: Tells you when the daemon is down
+    since: "0.19.0"
+    pitch: "tq list, why, metrics and wait warn that the daemon stopped instead of showing old states as live."
+    doc: docs/operators/cli.md

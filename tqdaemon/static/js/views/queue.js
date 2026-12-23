@@ -5,16 +5,128 @@ import { S } from '../core/state.js';
 import { debounceSearch } from '../util/search.js';
 import { _isRestartStatus, _requeueLabel, _pageSize, tab } from '../core/nav.js';
 import { projStyle } from '../util/projcolor.js';
-import { etaText, escHtml, taskKey, qrowId, domIdPart, fmt, dur, isMobileLayout, onLayoutChange, progressHealthHtml } from '../util/format.js';
-import { _taskCopyIconBtn, badge, needsApproval, waitReasonHtml, res, _updateSortTh } from '../util/labels.js';
+import { etaText, escHtml, taskKey, qrowId, domIdPart, fmt, fmtShort, dur, isMobileLayout, onLayoutChange, progressHealthHtml } from '../util/format.js';
+import { _taskCopyIconBtn, badge, friendlyErrorText, needsApproval, waitReasonHtml, res, _updateSortTh } from '../util/labels.js';
 import { showToast } from '../components/modals.js';
-import { _gpuBadgeHtml, _preemptBadgeHtml, _logChipsHtml, _etaRemainingSec, _usageHtml } from '../components/runmetrics.js';
+import { _isFirstRun, _onboardHtml } from '../components/onboard.js';
+import { idleText, silentAfterSec } from '../components/needsyou.js';
+import { _gpuBadgeHtml, _preemptBadgeHtml, _logChipsHtml, _etaRemainingSec } from '../components/runmetrics.js';
 import { _ansiToHtml } from '../components/runlogs.js';
 import { tqSyncDrawerLive } from '../components/drawer.js';
-import { tqSyncQueueChrome, tqSyncSelectAll, tqSyncStatusChips } from '../components/queuefilters.js';
+import { tqRenderBulkBar, tqSyncQueueChrome, tqSyncSelectAll, tqSyncStatusChips } from '../components/queuefilters.js';
 import { act as tqAct, THIS as TQ_THIS, EVENT as TQ_EVENT } from '../core/actions.js';
 import { refresh } from '../core/refresh.js';
 import { _syncUrl, setProject } from '../core/url.js';
+
+const GROUP_OF = {
+  running: 'running', queued: 'waiting', suspended: 'waiting', failed: 'failed', unknown: 'failed', interrupted: 'interrupted', stopped: 'interrupted',
+};
+/** Heading a task belongs under when the list is sorted by status. */
+export function queueGroupOf(status) { return GROUP_OF[status] || 'finished'; }
+
+function _groupTotal(group) {
+  const counts = S.queueStatusCounts;
+  if (!counts || S.queueSearch) return null;  // the counts ignore the search text
+  const only = S.queueStatusFilter;
+  if (only !== 'open' && only !== 'all') return Number(counts[only]) || 0;  // one status picked: its own count
+  return Object.entries(counts).reduce((n, [st, v]) => n + (queueGroupOf(st) === group ? Number(v) || 0 : 0), 0);
+}
+
+const _FOLD_KEY = 'tq_queue_folded';
+const _FOLD_EXTRA_MAX = 400;  // tasks of folded sections loaded on top of a page
+
+/** Sections fold only in a list with several of them; a picked status or a search always shows its tasks. */
+function _canFold() {
+  return S.queueSort.field === 'status' && !S.queueSearch && ['open', 'all'].includes(S.queueStatusFilter);
+}
+
+function _isFolded(group) { return _canFold() && S.queueFolded.includes(group); }
+
+/** Tasks in folded sections (the finished one is last in the list, so it never pushes others off the page). */
+export function foldedTotal() {
+  const n = S.queueFolded.reduce((sum, g) => sum + (_isFolded(g) && g !== 'finished' ? _groupTotal(g) || 0 : 0), 0);
+  return Math.min(n, _FOLD_EXTRA_MAX);
+}
+
+export function tqLoadQueueFolds() {
+  try {
+    const v = JSON.parse(localStorage.getItem(_FOLD_KEY) || '[]');
+    S.queueFolded = Array.isArray(v) ? v.filter(g => GROUP_ORDER.includes(g)) : [];
+  } catch (_) { S.queueFolded = []; }
+}
+
+/** Fold or open one section; its tasks are unselected, so a bulk action never reaches tasks that do not show. */
+export function tqToggleQueueGroup(group) {
+  const fold = !S.queueFolded.includes(group);
+  S.queueFolded = fold ? [...S.queueFolded, group] : S.queueFolded.filter(g => g !== group);
+  try { localStorage.setItem(_FOLD_KEY, JSON.stringify(S.queueFolded)); } catch (_) { /* storage off */ }
+  if (fold) S.queue.filter(t => queueGroupOf(t.status) === group).forEach(t => S.queueSelection.delete(_queueSelKey(t.project, t.task_id)));
+  S.queuePage = 0;
+  S.forceQueueRender = true;
+  renderQueue();
+  tqRenderBulkBar();
+  /** @type {HTMLElement | null} */ (document.querySelector(`#queue .q-fold[data-group="${group}"]`))?.focus();
+  refresh();
+}
+
+/** The wait reason most queued rows share: said once in the heading, left out of those rows. */
+export function sharedWait(rows) {
+  /** @type {Record<string, { n: number, task: any }>} */
+  const seen = {};
+  rows.forEach(t => {
+    const text = t.status === 'queued' && !needsApproval(t) ? friendlyErrorText(t.last_error_code || '', t.block_reason || '') : '';
+    if (text) seen[text] = { n: ((seen[text] || {}).n || 0) + 1, task: t };
+  });
+  const top = Object.entries(seen).sort((a, b) => b[1].n - a[1].n)[0];
+  return top && top[1].n > 1 ? { text: top[0], task: top[1].task } : null;
+}
+
+const GROUP_ORDER = ['running', 'waiting', 'interrupted', 'failed', 'finished'];
+/** Rows with each group together, interrupted and failed ones by project, whatever order the daemon sent (one older than this page sorts by status). */
+export function inGroupOrder(rows, dir) {
+  const at = t => GROUP_ORDER.indexOf(queueGroupOf(t.status)) * (dir < 0 ? -1 : 1);
+  const project = t => (['interrupted', 'failed'].includes(queueGroupOf(t.status)) ? String(t.project) : '');
+  const cmp = (a, b) => (a < b ? -1 : Number(a > b));
+  return rows.map((t, i) => ({ t, i })).sort((a, b) => at(a.t) - at(b.t) || cmp(project(a.t), project(b.t)) || a.i - b.i).map(x => x.t);
+}
+
+/** The common "every slot is taken" wait in plain words; other reasons as the daemon wrote them. */
+function _sharedText(text) {
+  const m = /^max_running_tasks=(\d+) reached/.exec(text);
+  return m ? i18n.t('queue.slotsFull', { n: m[1] }) : text;
+}
+
+/** Heading of one group: name, total and (for waiting tasks) the shared reason with its button. */
+function _groupHeadHtml(group, shared, statusMap) {
+  const total = _groupTotal(group);
+  const why = group === 'waiting' && shared
+    ? `<span class="q-group-why">${escHtml(_sharedText(shared.text))}${blockerActionHtml(shared.task, statusMap)}</span>` : '';
+  const name = escHtml(i18n.t('queue.group.' + group));
+  const open = !_isFolded(group);
+  const title = _canFold()
+    ? `<button type="button" class="q-fold" data-group="${group}" aria-expanded="${open}" data-click="${tqAct([['tqToggleQueueGroup', group]])}">${name}</button>` : name;
+  return `<h2>${title}</h2>${total == null ? '' : `<span class="q-group-n">${total}</span>`}${why}`;
+}
+
+/** Full-width rows (headings, open logs) span the columns that show: a larger colspan adds empty columns. */
+export function syncQueueColspans() {
+  const ths = Array.from(document.querySelectorAll('#queue .table-responsive th'));
+  let n = 0;
+  try { n = ths.filter(th => getComputedStyle(th).display !== 'none').length; } catch (_) {}
+  document.querySelectorAll('#queue-tbody :is(.q-group > td, .inline-log-wrap)').forEach(td => td.setAttribute('colspan', String(n || QUEUE_COLS)));
+}
+
+/** Rows (or cards) with a heading before each group; no headings when the list is sorted another way. */
+function _withGroups(rows, shared, statusMap, build, wrap) {
+  if (S.queueSort.field !== 'status') return rows.map(build).join('');
+  let last = '';
+  return inGroupOrder(rows, S.queueSort.dir).map(t => {
+    const g = queueGroupOf(t.status);
+    const head = g === last ? '' : wrap(_groupHeadHtml(g, shared, statusMap));
+    last = g;
+    return head + (_isFolded(g) ? '' : build(t));
+  }).join('');
+}
 
 /** Must match queue table <th> count in index.html (incl. Started / Finished). */
 export const QUEUE_COLS = 9;
@@ -77,7 +189,7 @@ export function setQueueFilter(status, btn, opts) {
   S.forceQueueRender = true;
   S.queuePage = 0;
   _resetQueueSearchForFilter();
-  try { localStorage.setItem('tq_status', status); } catch(e) {}
+  try { localStorage.setItem('tq_queue_status', status); } catch(e) {}
   tqSyncStatusChips();
   if (btn) btn.classList.add('active');
   refresh();
@@ -124,7 +236,7 @@ export function renderQueue() {
       return !isNaN(ms) && ms >= start.getTime() && ms < end;
     });
   }
-  S.queueExportRows = rows;
+  S.queueExportRows = rows.filter(t => !_isFolded(queueGroupOf(t.status)));  // the tasks that show: select all, export
 
   const heading = document.getElementById('queue-all-tasks-heading');
   if (heading) {
@@ -145,13 +257,16 @@ export function renderQueue() {
 
   const tableWrap = /** @type {HTMLElement | null} */ (document.querySelector('#queue .table-responsive'));
   const emptyEl = document.getElementById('queue-empty');
+  const onboardEl = document.getElementById('queue-onboard');
   const mobileCards = document.getElementById('queue-mobile-cards');
   if (!rows.length) {
     const headingEmpty = document.getElementById('queue-all-tasks-heading');
     if (headingEmpty) headingEmpty.textContent = i18n.t('queue.allTasksEmpty', {total: S.queueTotal});
     if (tableWrap) tableWrap.style.display = 'none';
     if (mobileCards) { mobileCards.innerHTML = ''; mobileCards.style.display = 'none'; }
-    if (emptyEl) emptyEl.hidden = false;
+    const first = _isFirstRun();
+    if (emptyEl) emptyEl.hidden = first;
+    if (onboardEl) { onboardEl.hidden = !first; onboardEl.innerHTML = first ? _onboardHtml() : ''; }
     const tbodyEmpty = /** @type {HTMLElement | null} */ (document.getElementById('queue-tbody'));
     if (tbodyEmpty) { tbodyEmpty.innerHTML = ''; /** @type {any} */ (tbodyEmpty)._rowsSig = null; }
     _renderQueuePagination();
@@ -161,6 +276,7 @@ export function renderQueue() {
   if (tableWrap) tableWrap.style.display = '';
   if (mobileCards) mobileCards.style.display = '';
   if (emptyEl) emptyEl.hidden = true;
+  if (onboardEl) onboardEl.hidden = true;
 
   const tbody = /** @type {HTMLElement | null} */ (document.getElementById('queue-tbody'));
   const statusMap = {};
@@ -170,23 +286,31 @@ export function renderQueue() {
   // Build only the layout CSS shows (table on desktop, cards on mobile).
   const mobile = isMobileLayout();
   // Identical markup => keep the existing rows (no teardown, keeps selection/scroll/focus).
-  const rowsHtml = mobile ? '' : rows.map(t => _buildQueueRow(t, statusMap)).join('');
+  const grouped = S.queueSort.field === 'status';
+  const shared = grouped ? sharedWait(rows) : null;
+  const page = document.getElementById('queue');
+  if (page) page.classList.toggle('grouped', grouped);
+  const rowsHtml = mobile ? '' : _withGroups(rows, shared, statusMap, t => _buildQueueRow(t, statusMap, shared),
+    head => `<tr class="q-group"><td colspan="${QUEUE_COLS}"><div>${head}</div></td></tr>`);
   if (/** @type {any} */ (tbody)._rowsSig !== rowsHtml || !tbody.firstChild) {
     tbody.innerHTML = '';
     if (rowsHtml) tbody.insertAdjacentHTML('beforeend', rowsHtml);
     /** @type {any} */ (tbody)._rowsSig = rowsHtml;
   }
 
+  syncQueueColspans();
+
   // Mobile card view (liveMap carries running progress fields)
   if (mobileCards) {
-    mobileCards.innerHTML = mobile ? rows.map(t => _buildQueueCard(t, liveMap, statusMap)).join('') : '';
+    mobileCards.innerHTML = mobile
+      ? _withGroups(rows, shared, statusMap, t => _buildQueueCard(t, liveMap, statusMap, shared), head => `<div class="q-group">${head}</div>`) : '';
   }
 
   // Do not overwrite S.prevQueueStr here — refresh() owns the identity key
   // (live fields stripped). Overwriting with raw S.queue forced perpetual rebuilds.
   _renderQueuePagination();
   _reapplyQueueFlash();
-  tqSyncSelectAll(rows);
+  tqSyncSelectAll(S.queueExportRows);
   tqSyncDrawerLive();
 }
 
@@ -300,6 +424,33 @@ export function _depTagsHtml(t, statusMap) {
   }).join('');
 }
 
+/** A button next to a wait reason when there is something to do about it: drop a dead dependency,
+ * open the limit that blocks, or show what holds the GPU memory. */
+export function blockerActionHtml(t, statusMap) {
+  if (t.status !== 'queued') return '';
+  const reason = String(t.block_reason || '');
+  const btn = (calls, key) => ` <button type="button" class="cfg-btn blocker-action" data-click="${tqAct(calls)}" data-click-stop>${escHtml(i18n.t(key))}</button>`;
+  const { deps, missingSet, stOf } = _depMeta(t, statusMap);
+  const dead = deps.filter(d => missingSet.has(d) || ['disabled', 'cancelled'].includes(stOf(d)));
+  const all = new Set((t.depends_on || []).map(String));
+  const drop = dead.filter(d => all.has(d));
+  if (drop.length) return btn([['tqDropDeps', String(t.project), String(t.task_id), drop]], 'blocker.dropDep');
+  if (/ reached \(/.test(reason)) {
+    const set = reason.match(/^set (\S+) /);
+    return btn([['openCfg', /^project /.test(reason) ? 'project:' + t.project : (set ? set[1] : 'all')]], 'blocker.openLimit');
+  }
+  if (/VRAM|GPU: no device/.test(reason)) return btn([['tqShowVramHolders']], 'blocker.vramHolders');
+  return '';
+}
+
+/** Resources tab, at the list of programs that hold GPU memory. */
+export function tqShowVramHolders() {
+  const nav = document.querySelector('nav button[data-tab="resources"]');
+  if (nav) tab('resources', nav);
+  const hw = document.getElementById('hw-card');
+  if (hw) hw.scrollIntoView({ block: 'start' });
+}
+
 /** Queue row/card: count + up to 3 unmet dep names (F-182); full chips in Details. */
 export function _queueDepHtml(t, statusMap) {
   const { deps, countLabel, unmet, missingSet, stOf } = _depMeta(t, statusMap);
@@ -327,40 +478,50 @@ export function _queueCheckHtml(t) {
   return `<input type="checkbox" class="q-row-check" data-project="${escHtml(t.project)}" data-task="${escHtml(t.task_id)}"${on} data-click="${tqAct([])}" data-click-stop>`;
 }
 
-export function _buildQueueRow(t, statusMap) {
-    const actions = [];
-    if (t.status === 'running' || t.status === 'queued') {
-      actions.push(`<button class="action-btn" data-click="${tqAct([['stopTask', TQ_THIS, String(t.project), String(t.task_id)]])}">${i18n.t('btn.stop')}</button>`);
-    }
-    // F2: single retry path → POST /api/tasks/…/retry
-    if (_isRestartStatus(t.status) || ['failed','completed'].includes(t.status)) {
-      const label = _requeueLabel(t.status);
-      actions.push(`<button class="action-btn" title="${label}" id="retry-btn-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-click="${tqAct([['retryTaskNew', String(t.project), String(t.task_id), TQ_THIS]])}">${label}</button>`);
-    }
-    if (t.status === 'queued') {
-      actions.push(needsApproval(t) ? _approveBtnHtml(t) : _forceBtnHtml(t));
-    }
-    if (t.status === 'completed') {
-      if (t.processed_at) {
-        actions.push(`<span title="${escHtml(i18n.t('queue.processedAt', { when: fmt(t.processed_at) }))}" data-style="font-size:10px;color:var(--muted);padding:2px 4px">${i18n.t('status.processed')}</span>`);
-      } else {
-        actions.push(`<button class="action-btn" title="${i18n.t('queue.markProcessedTitle')}" data-click="${tqAct([['markProcessed', TQ_THIS, String(t.project), String(t.task_id)]])}">${i18n.t('btn.markDone')}</button>`);
-      }
-    }
-    if (t.status === 'disabled') {
-      actions.push(`<button class="action-btn green" data-click="${tqAct([['enableTask', String(t.project), String(t.task_id), TQ_THIS]])}">${i18n.t('btn.enable')}</button>`);
-    }
-    actions.push(`<button class="action-btn" data-click="${tqAct([['tqOpenDrawer', String(t.project), String(t.task_id)]])}">${i18n.t('btn.detail')}</button>`);
-    // W3.5: YAML modal button (click = modal; was clipboard-only)
-    actions.push(`<button class="action-btn" title="${i18n.t('task.yamlTitle')}" data-click="${tqAct([['openYamlModal', String(t.project), String(t.task_id)]])}">⎘</button>`);
-    const histKey = `${t.project}/${t.task_id}`;
-    const histExpanded = !!S.expandedHistory[histKey];
-    const histRowId = `q-hist-row-${domIdPart(t.project)}-${domIdPart(t.task_id)}`;
-    actions.push(`<button class="action-btn" id="q-histbtn-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-click="${tqAct([['toggleTaskHistory', String(t.project), String(t.task_id), String(histRowId)]])}" title="${i18n.t('task.historyTitle')}">${histExpanded ? i18n.t('btn.hideHistory') : i18n.t('btn.history')}</button>`);
+/** Buttons of a row or card: what one does with a task in this state. The rest is in the details panel. */
+export function _queueActions(t) {
+  const acts = [];
+  const p = String(t.project), id = String(t.task_id);
+  if (t.status === 'queued') acts.push(needsApproval(t) ? _approveBtnHtml(t) : _forceBtnHtml(t));
+  if (t.status === 'running' || t.status === 'queued') {
+    acts.push(`<button class="action-btn q-stop" data-click="${tqAct([['stopTask', TQ_THIS, p, id]])}">${i18n.t('btn.stop')}</button>`);
+  }
+  if (_isRestartStatus(t.status) || ['failed', 'completed'].includes(t.status)) {
+    const label = _requeueLabel(t.status);
+    acts.push(`<button class="action-btn" title="${label}" id="retry-btn-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-click="${tqAct([['retryTaskNew', p, id, TQ_THIS]])}">${label}</button>`);
+  }
+  if (t.status === 'completed') {
+    acts.push(t.processed_at
+      ? `<span class="tq-xs-muted" title="${escHtml(i18n.t('queue.processedAt', { when: fmt(t.processed_at) }))}">${i18n.t('status.processed')}</span>`
+      : `<button class="action-btn" title="${i18n.t('queue.markProcessedTitle')}" data-click="${tqAct([['markProcessed', TQ_THIS, p, id]])}">${i18n.t('btn.markDone')}</button>`);
+  }
+  if (t.status === 'disabled') {
+    acts.push(`<button class="action-btn green" data-click="${tqAct([['enableTask', p, id, TQ_THIS]])}">${i18n.t('btn.enable')}</button>`);
+  }
+  return acts;
+}
+
+/** Task name as the button that opens the details panel. */
+function _openBtnHtml(t) {
+  return `<button type="button" class="task-id-mono task-open" data-click="${tqAct([['tqOpenDrawer', String(t.project), String(t.task_id)]])}" data-click-stop>${escHtml(t.task_id)}</button>`;
+}
+
+function _isOpenInDrawer(t) {
+  return !!S.drawerTask && S.drawerTask.project === t.project && S.drawerTask.task_id === t.task_id;
+}
+
+/** Wait reason and its button, unless the group heading already says it. */
+function _whyHtml(t, statusMap, shared) {
+  if (shared && t.status === 'queued' && friendlyErrorText(t.last_error_code || '', t.block_reason || '') === shared.text) return '';
+  return waitReasonHtml(t) + blockerActionHtml(t, statusMap);
+}
+
+export function _buildQueueRow(t, statusMap, shared) {
+    const actions = _queueActions(t);
     const rowId = `q-log-row-${t.run_id || escHtml(t.task_id)}`;
     const logOpen = t.run_id && !!S.expandedLogs[`q:${t.run_id}`];
-    if (t.run_id) {
-      actions.push(`<button class="action-btn blue" id="q-logbtn-${t.run_id}" data-click="${tqAct([['toggleQueueLog', t.run_id, String(rowId), t.status==='running']])}">${logOpen ? i18n.t('btn.hideLog') : i18n.t('btn.log')}</button>`);
+    if (t.run_id && t.status !== 'queued') {
+      actions.unshift(`<button class="action-btn" id="q-logbtn-${t.run_id}" data-click="${tqAct([['toggleQueueLog', t.run_id, String(rowId), t.status==='running']])}">${logOpen ? i18n.t('btn.hideLog') : i18n.t('btn.log')}</button>`);
     }
     const depHtml = _queueDepHtml(t, statusMap);
 
@@ -385,18 +546,6 @@ export function _buildQueueRow(t, statusMap) {
         <pre class="inline-pre" id="q-log-pre-${t.run_id}">${S.expandedLogs[`q:${t.run_id}`] ? _ansiToHtml(S.expandedLogs[`q:${t.run_id}`].content || i18n.t('log.loading')) : i18n.t('log.loading')}</pre>
       </td>
     </tr>` : '';
-
-    const histRowHtml = `<tr class="inline-log-row${histExpanded ? ' open' : ''}" id="${histRowId}">
-      <td colspan="${QUEUE_COLS}" class="inline-log-wrap">
-        <div class="inline-log-toolbar">
-          <span class="tq-fw600">${i18n.t('history.runHistory')} · ${escHtml(t.project)}/${escHtml(t.task_id)}</span>
-          <button class="action-btn tq-ml-auto" data-click="${tqAct([['toggleTaskHistory', String(t.project), String(t.task_id), String(histRowId)]])}">×</button>
-        </div>
-        <div id="q-hist-content-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-style="padding:6px;font-size:11px">
-          ${histExpanded ? (S.expandedHistory[histKey] || '<em>' + i18n.t('log.loading') + '</em>') : '<em>' + i18n.t('log.loading') + '</em>'}
-        </div>
-      </td>
-    </tr>`;
 
     const activeRun = (S.status.running || []).find(r => r.project === t.project && r.task_id === t.task_id);
     // Show worker badge: purple for workers, grey for master; use last_worker_id for completed/failed tasks
@@ -423,11 +572,11 @@ export function _buildQueueRow(t, statusMap) {
     // N2: priority cell — click to edit
     const prioCell = `<td class="mob-hide"><span class="prio-span" data-style="cursor:pointer;padding:2px 6px;border-radius:5px;background:var(--bg3);border:1px solid var(--border);font-size:12px" title="${i18n.t('task.editPriority')}" data-click="${tqAct([['startPrioEdit', TQ_THIS, String(t.project), String(t.task_id), t.priority]])}">${t.priority}</span></td>`;
 
-    return `<tr id="${qrowIdAttr}" data-project="${escHtml(t.project)}" data-task="${escHtml(t.task_id)}"${S.kbdTaskKey === _queueSelKey(t.project, t.task_id) ? ' class="qrow-kbd"' : ''}>
+    return `<tr id="${qrowIdAttr}" data-project="${escHtml(t.project)}" data-task="${escHtml(t.task_id)}" data-status="${escHtml(t.status)}" class="${S.kbdTaskKey === _queueSelKey(t.project, t.task_id) ? 'qrow-kbd' : ''}${_isOpenInDrawer(t) ? ' qrow-open' : ''}">
       <td class="q-check">${_queueCheckHtml(t)}</td>
       ${prioCell}
-      <td class="task-cell" data-style="max-width:320px;cursor:pointer" title="${escHtml(t.project)}/${escHtml(t.task_id)}" data-click="${tqAct([['tqOnTaskCellClick', TQ_EVENT, String(t.project), String(t.task_id)]])}"><span class="proj-tag" data-style="${projStyle(t.project)}">${escHtml(t.project)}</span>${_taskCopyIconBtn(t.project, t.task_id)}<span class="task-id-mono">${escHtml(t.task_id)}</span>${gpuBadge}${workerTag}${workerHealthChip}${logChips ? ' ' + logChips : ''}${depHtml}</td>
-      <td>${badge(t.status, t.last_error_code, t.block_reason)}${waitReasonHtml(t)}${
+      <td class="task-cell" title="${escHtml(t.project)}/${escHtml(t.task_id)}" data-click="${tqAct([['tqOnTaskCellClick', TQ_EVENT, String(t.project), String(t.task_id)]])}"><div class="task-line">${_openBtnHtml(t)}${_taskCopyIconBtn(t.project, t.task_id)}</div><span class="proj-tag" data-style="${projStyle(t.project)}">${escHtml(t.project)}</span>${gpuBadge}${workerTag}${workerHealthChip}${logChips ? ' ' + logChips : ''}${depHtml}</td>
+      <td class="q-status">${badge(t.status, t.last_error_code, t.block_reason)}${_whyHtml(t, statusMap, shared)}${
         // W3.7: progress bar + ETA in queue table
         t.status === 'running' && t.progress_pct != null
           ? `<div class="pbar-wrap pbar-3"><div class="pbar" data-q-pbar data-style="width:${t.progress_pct.toFixed(1)}%"></div></div>`
@@ -438,13 +587,18 @@ export function _buildQueueRow(t, statusMap) {
               }</span>`
             + progressHealthHtml(t.progress_health)
           : (_progressPct(t) != null ? _lastRunProgressHtml(t, _progressPct(t)) : '') + _stopEtaHtml(t)
+            + (t.status === 'running' ? _idleHtml(activeRun || t) : '')
       }</td>
-      <td class="mob-hide">${fmt(t.started_at)}</td>
-      <td class="mob-hide">${t.finished_at ? fmt(t.finished_at) : (t.status==='running' ? '<span class="tq-muted">—</span>' : '')}</td>
-      <td class="mob-hide">${res(t.resources, t.peak_ram_gib, t.peak_vram_gib)}${t.run_id ? `<button class="action-btn" data-click="${tqAct([['showResourceModal', t.run_id]])}" data-style="margin-top:4px;display:block;font-size:10px">${i18n.t('task.metricsBtn')}</button>` : ''}</td>
-      <td class="mob-hide desc-cell" data-style="color:var(--text2)">${escHtml(t.description||'')}</td>
-      <td data-click="${tqAct([])}" data-click-stop>${actions.join('')}</td>
-    </tr>${logRowHtml}${histRowHtml}`;
+      <td class="mob-hide q-time" title="${fmt(t.started_at)}">${fmtShort(t.started_at)}</td>
+      <td class="mob-hide q-time" title="${t.finished_at ? fmt(t.finished_at) : ''}">${t.finished_at ? fmtShort(t.finished_at) : ''}</td>
+      <td class="mob-hide">${res(t.resources, t.peak_ram_gib, t.peak_vram_gib)}</td>
+      <td class="mob-hide desc-cell" title="${escHtml(t.description || '')}"><div class="desc-line">${escHtml(t.description || '')}</div></td>
+      <td class="q-actions" data-click="${tqAct([])}" data-click-stop><div>${actions.join('')}</div></td>
+    </tr>${logRowHtml}`;
+}
+
+function _idleHtml(r) {
+  return `<span data-q-idle class="q-idle${Number(r.idle_sec) > silentAfterSec() ? ' q-silent' : ''}">${escHtml(idleText(r))}</span>`;
 }
 
 export function _progressPct(t) {
@@ -470,57 +624,19 @@ export function _lastRunProgressHtml(t, pct) {
     + `<span class="tq-xs-muted">${pct.toFixed(0)}% · ${escHtml(i18n.t('progress.lastRun'))}</span>`;
 }
 
-export function _buildQueueCard(t, liveMap, statusMap) {
+/** Phone: one compact card; tapping the name opens the details panel. */
+export function _buildQueueCard(t, liveMap, statusMap, shared) {
   const live = (liveMap || {})[taskKey(t.project, t.task_id)] || {};
   const isRunning = t.status === 'running';
   const merged = isRunning && live.run_id ? Object.assign({}, t, live) : t;
-  const shownPct = _progressPct(merged);
-  const pct = shownPct != null ? shownPct : 0;
-  const pctKnown = shownPct != null;
-  const frozenThresh = parseFloat(S.cfg.frozen_threshold_sec || 600);
-  const idleSec = live.idle_sec || 0;
-  const isFrozen = isRunning && idleSec > frozenThresh;
-  const lastLine = live.last_log_line || t.last_log_line || '';
-  const workerLabel = isRunning ? (live.worker_id || 'master') : (t.last_worker_id || null);
-  let eta = '';
-  const etaRem = pctKnown
-    ? _etaRemainingSec(Object.assign({}, merged, live), live.elapsed_sec || merged.elapsed_sec, pct) : null;
-  if (etaRem != null) eta = ` · ${i18n.t('task.etaApprox', {dur: dur(etaRem)})}`;
-  const elapsed = (live.elapsed_sec || merged.elapsed_sec) ? dur(live.elapsed_sec || merged.elapsed_sec) : '';
-  const lastTs = isRunning && idleSec > 5 ? ` · ${i18n.t('task.lastOutputAgo', {dur: dur(idleSec)})}` : '';
-  const taskTags = Array.isArray(t.tags) && t.tags.length
-    ? `<div data-style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px">${t.tags.map(tag =>
-        `<button data-click="${tqAct([['toggleTagFilter', String(tag)]])}" data-style="font-size:10px;padding:1px 6px;border-radius:8px;border:1px solid var(--accent);color:var(--accent);background:transparent;cursor:pointer">${escHtml(tag)}</button>`
-      ).join('')}</div>` : '';
-  const cardDepHtml = _queueDepHtml(t, statusMap || {});
-
-  const cardHistKey = `${t.project}/${t.task_id}`;
-  const cardHistOpen = !!S.expandedHistory[cardHistKey];
+  const pct = _progressPct(merged);
+  const rem = isRunning && pct != null ? _etaRemainingSec(merged, merged.elapsed_sec, pct) : null;
+  const silent = isRunning && Number(merged.idle_sec) > silentAfterSec();
   const cardLogKey = `qc:${t.run_id}`;
   const cardLogOpen = t.run_id && !!S.expandedLogs[cardLogKey];
-
-  // Action buttons — same logic as _buildQueueRow
-  const acts = [];
-  if (t.status === 'running' || t.status === 'queued')
-    acts.push(`<button class="stop-btn" data-click="${tqAct([['stopTask', TQ_THIS, String(t.project), String(t.task_id)]])}">${i18n.t('btn.stop')}</button>`);
-  if (_isRestartStatus(t.status) || ['failed','completed'].includes(t.status))
-    acts.push(`<button class="action-btn" data-click="${tqAct([['retryTaskNew', String(t.project), String(t.task_id), TQ_THIS]])}">${_requeueLabel(t.status)}</button>`);
-  if (t.status === 'queued')
-    acts.push(needsApproval(t) ? _approveBtnHtml(t) : _forceBtnHtml(t));
-  if (t.status === 'completed') {
-    if (t.processed_at)
-      acts.push(`<span class="tq-xs-muted">${i18n.t('status.processed')}</span>`);
-    else
-      acts.push(`<button class="action-btn" data-click="${tqAct([['markProcessed', TQ_THIS, String(t.project), String(t.task_id)]])}">${i18n.t('btn.markDone')}</button>`);
-  }
-  if (t.status === 'disabled')
-    acts.push(`<button class="action-btn green" data-click="${tqAct([['enableTask', String(t.project), String(t.task_id), TQ_THIS]])}">${i18n.t('btn.enable')}</button>`);
-  acts.push(`<button class="action-btn" data-click="${tqAct([['tqOpenDrawer', String(t.project), String(t.task_id)]])}">${i18n.t('btn.detail')}</button>`);
-  acts.push(`<button class="action-btn" data-click="${tqAct([['openYamlModal', String(t.project), String(t.task_id)]])}">⎘</button>`);
-  acts.push(`<button class="action-btn" id="qc-histbtn-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-click="${tqAct([['toggleCardHistory', String(t.project), String(t.task_id)]])}">${cardHistOpen ? i18n.t('btn.hideHistory') : i18n.t('btn.history')}</button>`);
-  if (t.run_id) {
-    acts.push(`<button class="log-btn" id="qc-logbtn-${t.run_id}" data-click="${tqAct([['toggleCardLog', t.run_id, String(t.project), String(t.task_id), t.status==='running']])}">${cardLogOpen ? i18n.t('btn.hideLog') : i18n.t('btn.log')}</button>`);
-    acts.push(`<button class="log-btn" data-click="${tqAct([['showResourceModal', t.run_id]])}" title="${i18n.t('task.metricsTitle')}">📊</button>`);
+  const acts = _queueActions(t);
+  if (t.run_id && t.status !== 'queued') {
+    acts.unshift(`<button class="action-btn" id="qc-logbtn-${t.run_id}" data-click="${tqAct([['toggleCardLog', t.run_id, String(t.project), String(t.task_id), isRunning]])}">${cardLogOpen ? i18n.t('btn.hideLog') : i18n.t('btn.log')}</button>`);
   }
 
   // Embedded log panel (card-scoped IDs: qc- prefix)
@@ -540,63 +656,24 @@ export function _buildQueueCard(t, liveMap, statusMap) {
     <pre class="inline-pre" id="qc-log-pre-${t.run_id}">${cardLogOpen ? _ansiToHtml(S.expandedLogs[cardLogKey].content || i18n.t('log.loading')) : ''}</pre>
   </div>` : '';
 
-  // Embedded history panel
-  const cardHistHtml = `<div id="qc-hist-wrap-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-style="display:${cardHistOpen?'block':'none'};margin-top:8px">
-    <div class="inline-log-toolbar">
-      <span class="tq-fw600">${i18n.t('history.runHistory')}</span>
-      <button class="action-btn tq-ml-auto" data-click="${tqAct([['toggleCardHistory', String(t.project), String(t.task_id)]])}">×</button>
-    </div>
-    <div id="qc-hist-content-${domIdPart(t.project)}-${domIdPart(t.task_id)}" data-style="font-size:11px;padding:4px 0">
-      ${cardHistOpen ? (S.expandedHistory[cardHistKey] || '<em>' + i18n.t('log.loading') + '</em>') : ''}
-    </div>
-  </div>`;
-
-  if (isRunning) {
-    // data-q-card / data-q-pbar / data-q-eta: live-patched by _patchQueueLiveFromRunning (F-165).
-    return `<div class="run-card${isFrozen ? ' frozen' : ''}" data-q-card="${escHtml(t.project)}/${escHtml(t.task_id)}" data-run-id="${merged.run_id || ''}">
-      <div class="run-top">
-        ${_queueCheckHtml(t)}
-        ${merged.run_id ? `<span class="run-num" title="run_id">#${merged.run_id}</span>` : ''}
-        ${_taskCopyIconBtn(t.project, t.task_id)}
-        <span class="run-proj">${escHtml(t.project)}</span>
-        <span class="run-id">${escHtml(t.task_id)}</span>
-        ${_gpuBadgeHtml(t)}
-        <span class="run-worker" data-style="background:${live.worker_id ? '#4F46E5' : '#6B7280'};color:#fff;font-size:11px;padding:2px 6px;border-radius:4px;font-weight:bold;margin-left:4px">${escHtml(workerLabel)}</span>
-        ${elapsed ? `<span class="run-elapsed" data-q-elapsed>${elapsed}</span>` : ''}
-        ${pctKnown ? `<span class="run-eta" data-q-eta>${pct.toFixed(0)}%${isRunning ? eta : ' · ' + escHtml(i18n.t('progress.lastRun'))}</span>` : ''}
-        ${isFrozen ? `<span class="frozen-badge">${i18n.t('task.frozenBadge', {dur: dur(idleSec)})}</span>` : ''}
-        <div class="run-actions">${acts.join('')}</div>
-      </div>
-      <div class="pbar-wrap${isRunning ? '' : ' pbar-last'}"><div class="pbar${isRunning ? '' : ' pbar-' + escHtml(t.status)}" data-q-pbar data-style="width:${Math.min(pct, 100)}%"></div></div>
-      <div class="run-log" data-q-log>${lastLine ? escHtml(lastLine) : i18n.t('log.noOutput')}</div>
-      ${lastTs ? `<div class="run-last-ts">${lastTs}</div>` : ''}
-      ${merged.run_id ? `<div data-style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${_usageHtml(merged, { panel: 'qc', project: t.project, taskId: t.task_id, isRunning })}</div>` : ''}
-      ${taskTags}
-      ${cardDepHtml}
-      ${cardLogHtml}${cardHistHtml}
-    </div>`;
-  }
-
-  return `<div class="run-card">
-    <div class="run-top">
+  // data-q-*: live-patched by _patchQueueLiveFromRunning (F-165).
+  const state = isRunning
+    ? (pct != null
+      ? `<div class="pbar-wrap pbar-3"><div class="pbar" data-q-pbar data-style="width:${Math.min(pct, 100)}%"></div></div>`
+        + `<span data-q-eta>${rem != null ? i18n.t('task.pctEta', { pct: pct.toFixed(0), dur: dur(rem) }) : pct.toFixed(0) + '%'}</span>`
+      : '') + (pct == null || silent ? _idleHtml(merged) : '')
+    : badge(t.status, t.last_error_code, t.block_reason) + (pct != null ? _lastRunProgressHtml(t, pct) : '') + _stopEtaHtml(t);
+  return `<div class="run-card q-card${silent ? ' frozen' : ''}" data-status="${escHtml(t.status)}"${isRunning ? ` data-q-card="${escHtml(t.project)}/${escHtml(t.task_id)}" data-run-id="${merged.run_id || ''}"` : ''}>
+    <div class="q-card-top">
       ${_queueCheckHtml(t)}
-      ${_taskCopyIconBtn(t.project, t.task_id)}
-      <span class="run-proj">${escHtml(t.project)}</span>
-      <span class="run-id">${escHtml(t.task_id)}</span>
-      ${_gpuBadgeHtml(t)}
-      ${workerLabel ? `<span class="run-worker" data-style="background:#6B7280;color:#fff;font-size:11px;padding:2px 6px;border-radius:4px;font-weight:bold">${escHtml(workerLabel)}</span>` : ''}
-      <span class="tq-ml-auto">${badge(t.status, t.last_error_code, t.block_reason)}${waitReasonHtml(t)}</span>
+      ${_openBtnHtml(t)}
+      ${isRunning && merged.elapsed_sec ? `<span class="q-card-time" data-q-elapsed>${dur(merged.elapsed_sec)}</span>` : ''}
     </div>
-    <div class="pbar-wrap"><div class="pbar" data-style="width:${Math.min(pct,100)}%"></div></div>
-    ${_stopEtaHtml(t)}
-    ${lastLine ? `<div class="run-log">${escHtml(lastLine)}</div>` : ''}
-    ${t.description ? `<div class="desc-cell" data-style="font-size:11px;color:var(--text2);margin-top:3px">${escHtml(t.description)}</div>` : ''}
-    ${res(t.resources, t.peak_ram_gib, t.peak_vram_gib) ? `<div class="tq-sm-muted tq-mt2">${res(t.resources, t.peak_ram_gib, t.peak_vram_gib)}</div>` : ''}
-    ${t.started_at ? `<div class="tq-xs-muted tq-mt2">${t.enqueued_at ? 'q ' + fmt(t.enqueued_at) + ' · ' : ''}started ${fmt(t.started_at)}</div>` : (t.enqueued_at ? `<div class="tq-xs-muted tq-mt2">queued ${fmt(t.enqueued_at)}</div>` : '')}
-    ${taskTags}
-    ${cardDepHtml}
-    <div class="run-actions" data-style="margin-top:8px;margin-left:0;flex-wrap:wrap;gap:4px">${acts.join('')}</div>
-    ${cardLogHtml}${cardHistHtml}
+    <div class="q-card-sub"><span class="run-proj">${escHtml(t.project)}</span>${_gpuBadgeHtml(t)}<div class="q-card-state">${state}</div></div>
+    ${_whyHtml(t, statusMap, shared)}
+    ${_queueDepHtml(t, statusMap || {})}
+    <div class="q-card-acts">${acts.join('')}</div>
+    ${cardLogHtml}
   </div>`;
 }
 
@@ -654,10 +731,7 @@ export function gotoQueueDep(project, depTaskId) {
 export function gotoQueueProject(project) {
   if (!project) return;
   setProject(project);
-  const qbtn = Array.from(document.querySelectorAll('nav button')).find(b =>
-    b.getAttribute('data-i18n') === 'nav.queue' || b.textContent.trim().toLowerCase() === 'queue'
-  );
-  if (qbtn) tab('queue', qbtn);
+  tab('queue');
 }
 
 onLayoutChange(() => { try { renderQueue(); } catch (_) {} });

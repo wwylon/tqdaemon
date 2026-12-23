@@ -9,6 +9,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from tqdaemon import tick_profile
 from tqdaemon.operator_features import percentile
 
 USAGE_DIMS = {
@@ -169,6 +170,7 @@ def agent_usage(
         "usage": usage_by(conn, days=days, by=by, project=project, channel=channel, operator=operator, limit=limit),
         "tasks": tasks_by(conn, days=days, by=task_by, project=project, limit=limit),
         "tracking_enabled": _tracking_enabled(conn),
+        "latency": tick_profile.api_latency(),  # since the daemon started; empty outside the daemon
     }
 
 

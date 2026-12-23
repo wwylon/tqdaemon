@@ -6,6 +6,7 @@ import { escHtml } from '../util/format.js';
 import { dismissOnOutsideClick } from '../util/popover.js';
 import { act as tqAct, THIS as TQ_THIS } from '../core/actions.js';
 import { S } from '../core/state.js';
+import { syncQueueColspans } from '../views/queue.js';
 import { _syncUrl } from '../core/url.js';
 
 // nth-child positions in the Queue table (1 = select box, 3 = Project/Task, 9 = Actions stay visible).
@@ -36,6 +37,7 @@ export function tqApplyQueueColumns() {
   if (!q) return;
   const on = new Set(tqQueueColumnClasses(tqHiddenQueueCols()));
   for (const c of QUEUE_OPTIONAL_COLS) q.classList.toggle(`qhide-${c.key}`, on.has(`qhide-${c.key}`));
+  syncQueueColspans();
 }
 
 /** Replace the hidden-column set (unknown keys dropped), persist it and apply it. */

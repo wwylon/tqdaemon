@@ -45,7 +45,7 @@ S.savedFilters = [{ id: 'f1', name: 'A', status: 'running', search: 'ml', projec
 S.selectedProject = 'all'; S.applyingUrl = true; S.queuePage = 3;
 let refreshed = 0; g.refresh = () => { refreshed++; };
 g.tqApplySavedFilter('f1');
-r.applied = [S.queueStatusFilter, S.savedToday, S.queuePage, doc.getElementById('queue-search').value, refreshed, g.localStorage.getItem('tq_status')];
+r.applied = [S.queueStatusFilter, S.savedToday, S.queuePage, doc.getElementById('queue-search').value, refreshed, g.localStorage.getItem('tq_queue_status')];
 g.tqApplySavedFilter('nope');
 r.unknown = refreshed;
 // F-285: the name is asked in a modal. Type into its input, then press the primary (Save) button.

@@ -6,7 +6,10 @@ import json
 
 from tests.test_js_app import run_js
 
-CAP = {"cpu_cores_total": 16, "cpu_cores_limit": 8, "ram_gib_limit": 32, "gpu_vram_gib_limit": 0}
+# The shape of GET /api/capacity: this computer is under "master".
+CAP = {
+    "master": {"cpu_cores_total": 16, "ram_gib_total": 64, "gpus": [], "limits_pct": {"cpu": 50, "ram": 50, "gpu": 100}}
+}
 HW = {
     "os": "Windows 11",
     "arch": "AMD64",

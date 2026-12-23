@@ -28,9 +28,6 @@
     "page-queue": {
       "path": "help/page-queue.md"
     },
-    "page-dashboard": {
-      "path": "help/page-dashboard.md"
-    },
     "page-history": {
       "path": "help/page-history.md"
     },
@@ -84,7 +81,6 @@
       "capability": "observe",
       "ui_pages": [
         "queue",
-        "dashboard",
         "history",
         "workers",
         "groups",

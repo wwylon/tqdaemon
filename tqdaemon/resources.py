@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC
 from typing import Any
@@ -96,13 +97,18 @@ class GpuProbeResult:
 
 
 def probe_gpus(*, timeout: float = 5.0) -> GpuProbeResult:
-    """Run nvidia-smi and return a structured result (never raises).
+    """GPU inventory from NVML, else from nvidia-smi (never raises).
 
-    ``ok`` means the binary ran and we parsed stdout — including zero devices.
+    ``ok`` means the probe worked — including zero devices.
     ``ok=False`` is a probe failure (not found, timeout, nonzero exit), not
     "this machine has no GPU."
     """
     path = resolve_nvidia_smi()
+    nv = _nvml()
+    if nv is not None:
+        gpus_nv = _nvml_inventory(nv)
+        if gpus_nv is not None:
+            return GpuProbeResult(gpus=gpus_nv, ok=True, nvidia_smi_path=path)
     if not path:
         return GpuProbeResult(
             ok=False,
@@ -320,10 +326,10 @@ class GpuDeviceSample:
 
 
 # --- NVML (in-process GPU queries) ---
-# The two probes that run on every sampling pass (device memory/util, per-process VRAM) ask NVML directly
-# instead of spawning nvidia-smi: a spawn costs 100 ms+ normally and seconds when the host is short of RAM
-# (8 of the 77 watchdog dumps of 2026-12-10 were stuck in nvidia-smi). nvidia-smi stays the fallback when NVML
-# cannot load (no driver DLL, old driver) and for the cached inventory in probe_gpus. TQ_NO_NVML=1 turns it off.
+# All GPU probes (inventory, device memory/util, per-process VRAM) ask NVML directly instead of spawning
+# nvidia-smi: a spawn costs 100 ms+ normally and seconds when the host is short of RAM (8 of the 77 watchdog dumps
+# of 2026-12-10 were stuck in nvidia-smi). nvidia-smi stays the fallback when NVML cannot load (no driver DLL, old
+# driver). TQ_NO_NVML=1 turns NVML off.
 _NVML_RETRY_SEC = 300.0
 _nvml_lock = threading.Lock()
 _nvml_state: dict[str, Any] = {"mod": None, "failed_at": None}
@@ -358,6 +364,58 @@ def _nvml_broken() -> None:
         _nvml_state["failed_at"] = time.monotonic()
 
 
+def _nvml_memory(nv: Any, handle: Any) -> Any:
+    """Memory info whose ``used`` leaves out what the driver reserves, as nvidia-smi does.
+
+    The v1 query counts the reserve (0.2 GiB on a 6 GiB laptop card) as used, which would keep a task that needs the
+    whole card from ever fitting.
+    """
+    try:
+        return nv.nvmlDeviceGetMemoryInfo(handle, version=nv.nvmlMemory_v2)
+    except Exception:  # noqa: BLE001 - old driver or binding: v1 is better than nothing
+        return nv.nvmlDeviceGetMemoryInfo(handle)
+
+
+def _nvml_inventory(nv: Any) -> list[dict[str, Any]] | None:
+    """The same fields as the nvidia-smi inventory; None when a required query fails."""
+
+    def text(value: Any) -> str:
+        return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+
+    gpus: list[dict[str, Any]] = []
+    try:
+        count = nv.nvmlDeviceGetCount()
+        driver = text(nv.nvmlSystemGetDriverVersion())
+        for i in range(count):
+            handle = nv.nvmlDeviceGetHandleByIndex(i)
+            mem = _nvml_memory(nv, handle)
+            entry: dict[str, Any] = {
+                "index": i,
+                "name": text(nv.nvmlDeviceGetName(handle)),
+                "vram_gib": round(int(mem.total) / 1024.0**3, 1),
+                "vram_used_gib": round(int(mem.used) / 1024.0**3, 1),
+                "driver_version": driver,
+                "power_draw_w": None,
+                "power_limit_w": None,
+            }
+            optional: dict[str, Callable[[Any], float]] = {
+                "temperature_c": lambda h: float(nv.nvmlDeviceGetTemperature(h, nv.NVML_TEMPERATURE_GPU)),
+                "utilization_pct": lambda h: float(nv.nvmlDeviceGetUtilizationRates(h).gpu),
+                "power_draw_w": lambda h: round(nv.nvmlDeviceGetPowerUsage(h) / 1000.0, 2),
+                "power_limit_w": lambda h: round(nv.nvmlDeviceGetEnforcedPowerLimit(h) / 1000.0, 2),
+            }
+            for key, query in optional.items():
+                try:
+                    entry[key] = query(handle)
+                except Exception:  # noqa: BLE001 - laptops and old boards do not support every query
+                    continue
+            gpus.append(entry)
+    except Exception:  # noqa: BLE001 - fall back to nvidia-smi
+        _nvml_broken()
+        return None
+    return gpus
+
+
 def _nvml_device_sample(nv: Any) -> GpuDeviceSample | None:
     try:
         total = 0
@@ -365,7 +423,7 @@ def _nvml_device_sample(nv: Any) -> GpuDeviceSample | None:
         count = nv.nvmlDeviceGetCount()
         for i in range(count):
             handle = nv.nvmlDeviceGetHandleByIndex(i)
-            total += int(nv.nvmlDeviceGetMemoryInfo(handle).used)
+            total += int(_nvml_memory(nv, handle).used)
             try:
                 u = float(nv.nvmlDeviceGetUtilizationRates(handle).gpu)
             except Exception:  # noqa: BLE001 - utilization is optional on some boards
@@ -465,24 +523,31 @@ def probe_gpu_memory_used(*, timeout: float = 2.0) -> float | None:
 
 _SHARED_PROBE_TTL_SEC = 1.0
 _shared_probe: dict[str, tuple[float, Any]] = {}
+_shared_probe_flight: dict[str, threading.Lock] = {}  # one probe of a kind at a time
 
 
 def shared_gpu_probe(kind: str, fn, ttl: float = _SHARED_PROBE_TTL_SEC):
     """Run ``fn()`` at most once per ``ttl`` seconds per ``kind``.
 
-    Concurrent GPU runs each sample on every heartbeat; one nvidia-smi result serves them all.
+    Concurrent GPU runs each sample on every heartbeat; one result serves them all, and callers that arrive while
+    a probe runs wait for it instead of starting their own.
     """
+
+    def cached() -> tuple[float, Any] | None:
+        with _shared_probe_lock:
+            hit = _shared_probe.get(kind)
+        return hit if hit is not None and time.monotonic() - hit[0] < ttl else None
+
+    if (hit := cached()) is not None:
+        return hit[1]
     with _shared_probe_lock:
-        now = time.monotonic()
-        hit = _shared_probe.get(kind)
-        if hit is not None and (now - hit[0]) < ttl:
+        flight = _shared_probe_flight.setdefault(kind, threading.Lock())
+    with flight:
+        if (hit := cached()) is not None:
             return hit[1]
-    value = fn()  # outside the lock: nvidia-smi can take 100ms+
-    with _shared_probe_lock:
-        hit = _shared_probe.get(kind)
-        if hit is not None and (time.monotonic() - hit[0]) < ttl:
-            return hit[1]
-        _shared_probe[kind] = (time.monotonic(), value)
+        value = fn()  # _shared_probe_lock is not held: nvidia-smi can take 100ms+
+        with _shared_probe_lock:
+            _shared_probe[kind] = (time.monotonic(), value)
         return value
 
 
@@ -816,6 +881,18 @@ def reset_ram_ws_cache() -> None:
     """Drop the working-set sample (tests / cache registry)."""
     with _ws_lock:
         _ws_cache[0] = None
+
+
+_outside_ram_note = [""]  # set while the host is over its hard RAM limit and stopping tasks cannot help
+
+
+def set_outside_ram_note(text: str) -> None:
+    """Text appended to RAM wait reasons ("" = none); see ``pressure._report_no_relief``."""
+    _outside_ram_note[0] = text
+
+
+def _outside_suffix() -> str:
+    return f"; {_outside_ram_note[0]}" if _outside_ram_note[0] else ""
 
 
 def last_ram_holders(n: int = 3) -> list[dict[str, Any]]:
@@ -1410,7 +1487,7 @@ class ResourceBudget:
                 f"RAM: need {eff_reserved + ram_gib:.1f} GiB "
                 f"({breakdown}) "
                 f"but soft limit is {self.ram_limit:.1f} "
-                f"(total {self.ram_total:.1f}, hard {self.ram_hard_limit:.1f})"
+                f"(total {self.ram_total:.1f}, hard {self.ram_hard_limit:.1f})" + _outside_suffix()
             )
         return True, ""
 
@@ -1436,7 +1513,7 @@ class ResourceBudget:
             return True, (
                 f"RAM: prior peak/hint {est:.1f} GiB would exceed hard limit again "
                 f"(live {self.ram_live:.1f} + est > hard {self.ram_hard_limit:.1f}; "
-                f"total {self.ram_total:.1f})"
+                f"total {self.ram_total:.1f})" + _outside_suffix()
             )
         return False, ""
 

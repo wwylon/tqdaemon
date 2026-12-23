@@ -8,10 +8,8 @@ from tqdaemon import scheduler
 
 
 def test_f371_caps_enforced_with_empty_queue(monkeypatch, tmp_path) -> None:
-    import tqdaemon.admit_context as ac
-
     snap = [{"project": "a", "task_id": str(i)} for i in range(3)]
-    monkeypatch.setattr(ac, "load_fairshare_candidates", lambda *a, **k: ([], {}, {}, {}, snap))
+    monkeypatch.setattr(scheduler, "load_fairshare_candidates", lambda *a, **k: ([], {}, {}, {}, snap))
     monkeypatch.setattr(
         scheduler._OccupancyState,
         "from_snapshot",

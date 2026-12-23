@@ -26,7 +26,9 @@ Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`h
 | `task` | `task.hung` | warn | A remote run made no progress for `hung_task_k` ticks and is not idempotent (once per run) |
 | `task` | `task.started` | info | A run started; the summary gives the expected end (median of earlier runs, else the wall-clock cap). Stored; not in the default mask |
 | `task` | `task.preempted` | warn | A `preemptible` run was asked to save and exit for a task 10+ priority points higher; it resumes with `resume_args` (once per run; only with `preempt_enabled=1`) |
+| `task` | `task.retrying` | info | A run failed or hit its cap and tq already re-queued the task (`max_attempts`, `auto_retry_on_cap`, frozen restart). No `task.failed` is sent for that run |
 | `task` | `task.overdue` | warn | A run has taken 1.5x its usual (median) time; tasks that usually take under 5 minutes are never reported (once per run) |
+| `advice` | `hint.ram_stops` | warn | The RAM limit stopped this task 3 times in 14 days: lower its memory or raise `resources.ram_gib` |
 | `advice` | `hint.ram_outlier` | warn | The scheduler ignored one wild RAM peak when hinting the next run |
 | `advice` | `hint.ram_declared_off` | warn | Declared `ram_gib` is far from the typical peak (3+ runs) |
 | `advice` | `advice.no_progress` | warn | A run of 30+ minutes never reported progress (once per task per ISO week) |
@@ -51,8 +53,8 @@ Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`h
 | `platform` | `platform.test` | info | Sent by `tq messages test` |
 | `run` | `run.anomaly` | warn | A finished run was far above the task's own history |
 | `run` | `run.progress_stalled` | warn | A running task's % has not moved for 3x its usual interval |
-| `run` | `run.gpu_unused` | warn | A task that asked for GPU memory still uses none after the settle window (`settle_window_sec`): it is likely running on the CPU (once per run) |
-| `run` | `run.gpu_low_util` | warn | A GPU task's utilisation (EMA) stays below `gpu_util_warn_pct` after the settle window: the CPU side is the bottleneck (once per run) |
+| `run` | `run.gpu_unused` | warn | A task that asked for GPU memory still uses none after 10 minutes (or `settle_window_sec` when longer; not for work inside WSL, which tq cannot measure): it is likely running on the CPU (once per run) |
+| `run` | `run.gpu_low_util` | warn | A GPU task's utilisation (EMA) stays below `gpu_util_warn_pct` after the settle window (at least 3 minutes; not when its peak VRAM is under 0.5 GiB): the CPU side is the bottleneck (once per run) |
 
 **Defaults.** Without configuration the `ui` and `mcp` channels receive `task.failed`, `task.stopped`, `task.frozen`, `task.overdue`, `task.preempted`, and the
 `advice`, `project`, `platform` and `run` groups. Successful tasks are stored but not pushed anywhere. Nothing is written
@@ -139,7 +141,8 @@ Every message is stored in the `messages` table (hourly cleanup keeps each proje
 - **Dedupe:** the same `dedupe_key` inside `limits.dedupe_window` (default 24 h; 7 days for advice kinds) increments `count` instead of sending again. Task events use the run id, so each run reports once; YAML warnings use the file and text.
 - **Rate limit:** more than `limits.per_kind_per_day` (default 20) messages of one kind per project per day are stored but not pushed (`rate-limited` in the delivery record).
 - **Failures:** a failing channel never affects the scheduler or the other channels; webhook failures retry and then land in the dead-letter list (`notify_dead`).
-- **Acknowledge:** `tq messages ack <id>` (or `ack --all [--project P]`), MCP `ack_message`, `POST /api/messages/<id>/ack`, `POST /api/messages/ack-all[?project=P]`. Acknowledged messages are not returned by `drain_messages`.
+- **Acknowledge:** `tq messages ack <id>` (or `ack --all [--project P]`), MCP `ack_message`, `POST /api/messages/<id>/ack`, `POST /api/messages/ack-all[?project=P]`, `POST /api/messages/ack-kind?project=P&kind=K`. Acknowledged messages are not returned by `drain_messages`.
+- **Closed by themselves (hourly):** `info` messages after 3 days, a task's problem once a newer run of that task started, and a YAML problem once the file was changed or removed. The Messages badge counts open `action` messages only; the tab hides `info` until you tick "Show news" and folds open messages of one project and kind.
 
 **Closing a mailbox message acknowledges it.** Every 10 minutes the daemon checks open messages it wrote to a `dir` channel: when every file it wrote is gone from the mailbox (the project moved it to `inbox/_done/<project>/` or deleted it), the message is acknowledged. A file still in the mailbox keeps the message open.
 

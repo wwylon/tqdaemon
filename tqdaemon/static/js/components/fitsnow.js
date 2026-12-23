@@ -42,11 +42,11 @@ export function _fitsNowHtml(plan) {
 
 let _inflight = null;
 
-/** Refresh the strip when the dashboard is visible; at most every FITS_NOW_MIN_INTERVAL_MS unless forced. */
+/** Refresh the strip when the Machine page (Resources) is visible; at most every FITS_NOW_MIN_INTERVAL_MS unless forced. */
 export async function tqRefreshFitsNow(force = false) {
   const el = document.getElementById('fits-now');
   if (!el || document.hidden) return;
-  const page = document.getElementById('dashboard');
+  const page = document.getElementById('resources');
   if (page && !page.classList.contains('active')) return;
   const now = Date.now();
   if (_inflight || (!force && S.fitsNowAt && now - S.fitsNowAt < FITS_NOW_MIN_INTERVAL_MS)) return;

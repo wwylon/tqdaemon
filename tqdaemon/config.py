@@ -26,6 +26,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 DEFAULT_QUEUE_DIR = "experiments/operator_queue"
 ENV_HOME = "TQDAEMON_HOME"
@@ -223,6 +224,46 @@ def exposure_error(before: dict, changes: dict) -> str | None:
             "(set an auth_token first, or bind_host=127.0.0.1)"
         )
     return None
+
+
+def limit_notes(cfg: dict) -> list[dict[str, Any]]:
+    """Memory limits that contradict each other or have no effect.
+
+    ``{"key", "level", "text", "soft", "hard"}``: level warn or info, soft and hard in percent.
+    """
+
+    def pct(key: str, default: float) -> float:
+        try:
+            return float(cfg.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    notes: list[dict[str, Any]] = []
+    soft, hard = pct("ram_limit_pct", 80), pct("ram_hard_limit_pct", 95)
+    if soft >= hard:
+        notes.append(
+            {
+                "key": "ram_limit_pct",
+                "level": "warn",
+                "text": f"ram_limit_pct {soft:g} is not below ram_hard_limit_pct {hard:g}: tasks are admitted right up "
+                f"to the point where running tasks are stopped. Leave a margin, for example ram_limit_pct={hard - 7:g}",
+                "soft": soft,
+                "hard": hard,
+            }
+        )
+    gpu_soft, gpu_hard = pct("gpu_limit_pct", 100), pct("vram_hard_limit_pct", 95)
+    if gpu_hard > 0 and gpu_soft >= 100:
+        notes.append(
+            {
+                "key": "vram_hard_limit_pct",
+                "level": "info",
+                "text": f"the hard VRAM stop is off: it stops tasks until usage is below gpu_limit_pct, which is "
+                f"{gpu_soft:g}. It works only with gpu_limit_pct below 100",
+                "soft": gpu_soft,
+                "hard": gpu_hard,
+            }
+        )
+    return notes
 
 
 def validate_config(key: str, val: any) -> str | None:

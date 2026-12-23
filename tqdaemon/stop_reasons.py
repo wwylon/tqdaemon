@@ -22,9 +22,11 @@ PRESSURE_STOP_REASONS = frozenset({"ram_hard", "vram_hard"})
 
 
 def stopped_by_for(stop_reason: str | None) -> str | None:
-    """``"tq"`` for a tq-initiated stop, ``"host-sleep"`` for a sleep drain, else None."""
+    """``"tq"`` for a tq-initiated stop, ``"host-sleep"`` / ``"host-shutdown"`` for the host, else None."""
     if stop_reason in TQ_STOP_REASONS:
         return "tq"
     if stop_reason == "host-sleep":
         return "host-sleep"
+    if stop_reason == "host_shutdown":
+        return "host-shutdown"
     return None

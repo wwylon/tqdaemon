@@ -13,7 +13,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from tqdaemon.db import open_ro
+from tqdaemon.config import limit_notes
+from tqdaemon.db import get_config, open_ro
 from tqdaemon.lock_diag import describe_locked, locked_projects
 
 WAL_WARN_BYTES = 512 * 1024 * 1024
@@ -50,6 +51,20 @@ def _check_legacy_limits(db: Path, checks: list[dict[str, str]]) -> None:
         )
 
 
+def _check_limit_notes(db: Path, checks: list[dict[str, str]]) -> None:
+    """Memory limits that contradict each other or have no effect (``config.limit_notes``)."""
+    try:
+        conn = open_ro(db, timeout=5.0)
+        try:
+            notes = limit_notes(get_config(conn))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return
+    for note in notes:
+        checks.append(_check("limit_settings", "warn" if note["level"] == "warn" else "ok", note["text"]))
+
+
 def run_checks(home: Path) -> dict[str, Any]:
     from tqdaemon._cli_helpers import _daemon_running, _pid_path
     from tqdaemon.config import db_path, load_projects
@@ -84,6 +99,7 @@ def run_checks(home: Path) -> dict[str, Any]:
                 conn.close()
             checks.append(_check("database", "ok" if res == "ok" else "fail", f"quick_check: {res}"))
             _check_legacy_limits(db, checks)
+            _check_limit_notes(db, checks)
         except sqlite3.Error as exc:
             checks.append(_check("database", "fail", f"cannot read: {exc}"))
         try:
@@ -136,15 +152,16 @@ def run_checks(home: Path) -> dict[str, Any]:
         checks.append(_check("home", "warn", "TQDAEMON_HOME differs from the home in use"))
 
     try:
-        from tqdaemon.yaml_sync import yaml_cache_stats
-
-        stats = yaml_cache_stats()
+        # The cache lives in the daemon; this process has an empty one of its own.
+        stats = ((api_request(home, "GET", "/api/health", timeout=3.0) or {}).get("daemon") or {}).get("yaml_cache")
         checks.append(
             _check(
                 "yaml_cache",
                 "ok",
                 f"{stats['entries']} entries, {stats['bytes']} bytes "
-                f"(budget {stats['max_bytes']} bytes), hits={stats['hits']}, misses={stats['misses']}",
+                f"(budget {stats['max_bytes']} bytes), hits={stats['hits']}, misses={stats['misses']}"
+                if stats
+                else "not known: the daemon did not answer",
             )
         )
     except Exception as exc:  # noqa: BLE001 - one doctor check failing must not hide the rest

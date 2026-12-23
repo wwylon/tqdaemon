@@ -129,12 +129,18 @@ def predict_task_resources(
     predict_runs: int = DEFAULT_PREDICT_RUNS,
     exact_peaks: dict[tuple[str, str], dict[str, Any]] | None = None,
     exact_checked: set[tuple[str, str]] | None = None,
+    proxy_cache: dict | None = None,
 ) -> dict[str, Any]:
     """Predict peak RAM/VRAM from run history, widening the lookup as needed.
 
     Returns {"ram_gib", "vram_gib", "source"}. Zeros with source=default when
     nothing is known. Optional ``exact_peaks`` / ``exact_checked`` skip the
     per-task history query when Timeline already bulk-loaded those peaks.
+
+    ``proxy_cache`` memoises the sibling and group lookups. They are reached only when the
+    task has no peaks of its own, so excluding the task changes nothing and one answer
+    serves every task of that YAML file or group (code health 2026-12-21: the group join
+    ran once per history-less task, 120 s for a 10k-task forecast).
     """
     limit = max(1, int(predict_runs))
     key = (project, task_id)
@@ -161,8 +167,10 @@ def predict_task_resources(
     if row is not None:
         yaml_source = row["yaml_source"]
         if yaml_source:
-            ram, vram = _peaks_for(
+            ram, vram = _proxy_peaks(
                 conn,
+                proxy_cache,
+                ("~sib", yaml_source, limit),
                 "t.yaml_source = ? AND NOT (r.project = ? AND r.task_id = ?)",
                 (yaml_source, project, task_id),
                 limit,
@@ -177,8 +185,10 @@ def predict_task_resources(
         # 3. Same group — a weaker signal than siblings but better than nothing.
         grp = row_get(row, "grp")
         if grp:
-            ram, vram = _peaks_for(
+            ram, vram = _proxy_peaks(
                 conn,
+                proxy_cache,
+                ("~grp", project, grp, limit),
                 "t.project = ? AND t.grp = ? AND NOT (r.project = ? AND r.task_id = ?)",
                 (project, grp, project, task_id),
                 limit,
@@ -191,6 +201,18 @@ def predict_task_resources(
                 }
 
     return {"ram_gib": 0.0, "vram_gib": 0.0, "source": SOURCE_DEFAULT}
+
+
+def _proxy_peaks(
+    conn: sqlite3.Connection, cache: dict | None, key: tuple, where: str, params: tuple, limit: int
+) -> tuple[list[float], list[float]]:
+    """_peaks_for through ``cache`` (keys start with "~" so they never meet estimate keys)."""
+    if cache is not None and key in cache:
+        return cache[key]
+    found = _peaks_for(conn, where, params, limit)
+    if cache is not None:
+        cache[key] = found
+    return found
 
 
 def explain_ram_hint(
@@ -259,6 +281,7 @@ def estimate_task_resources(
         predict_runs=predict_runs,
         exact_peaks=exact_peaks,
         exact_checked=exact_checked,
+        proxy_cache=cache,
     )
 
     # A declared value beats a *proxy* (sibling/group history of other tasks): the

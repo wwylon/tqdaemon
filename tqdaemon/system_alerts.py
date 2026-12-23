@@ -45,6 +45,7 @@ _STOP_REASON_LABELS = {
     "evicted": "stopped — evicted for capacity (another task needed resources)",
     "deps_invalidated": "stopped — dependency was invalidated mid-run",
     "host-sleep": "interrupted — host went to sleep",
+    "host_shutdown": "interrupted — Windows shut down or signed out; start it again with tq retry",
     "scavenger_preempt": "paused — yielded capacity to a higher-priority task (will resume)",
     "priority_preempt": "paused for a higher-priority task (resumes from its checkpoint)",
     "user": "stopped by operator",

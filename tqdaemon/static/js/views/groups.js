@@ -224,7 +224,6 @@ export function viewGroupInQueue(name, project) {
   if (project && project !== S.selectedProject) setProject(project, { keepGroup: true });
   const groupBar = document.getElementById('queue-group-bar');
   if (groupBar) groupBar.dataset.expanded = '1';
-  const navBtn = document.querySelector('nav button[data-tab="queue"]') || document.querySelector('nav button');
-  tab('queue', navBtn);
+  tab('queue');
   _populateGroupChips().then(() => refresh());
 }

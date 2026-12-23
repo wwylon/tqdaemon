@@ -173,9 +173,14 @@ print('ok', spec.task_id)
             # Wave G: audit the project's locked dependencies (bare `uvx pip-audit` audited uvx's own throwaway env).
             $reqFile = Join-Path ([IO.Path]::GetTempPath()) "tqdaemon-ci-requirements.txt"
             & uv export --frozen --no-hashes --no-emit-project --all-groups -o $reqFile 2>&1 | Out-Null
-            $pipAudit = (& uvx pip-audit -r $reqFile --disable-pip 2>&1 | ForEach-Object { "$_" }) -join "`n"
+            # The export pins every package, so --no-deps loses nothing; --disable-pip refuses to run without it.
+            $pipAudit = (& uvx pip-audit -r $reqFile --no-deps --disable-pip 2>&1 | ForEach-Object { "$_" }) -join "`n"
             Write-Host $pipAudit
             if ($Mode -eq "nightly" -and $pipAudit -match "Found \d+ known vulnerabilit") { throw "pip-audit found known vulnerabilities" }
+            if ($pipAudit -notmatch "known vulnerabilit") {
+                if ($Mode -eq "nightly") { throw "pip-audit did not run" }
+                Write-Warning "pip-audit did not run: Python dependencies were not checked"
+            }
             if ($node) {
                 & npm audit --audit-level=high 2>&1 | ForEach-Object { Write-Host "$_" }
                 if ($Mode -eq "nightly" -and $LASTEXITCODE -ne 0) { throw "npm audit found high-severity issues" }

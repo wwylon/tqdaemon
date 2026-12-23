@@ -1,7 +1,9 @@
 """Hard RAM/VRAM eviction: caps, dying runs, VRAM path, no-victim case."""
 
+import pytest
+
 from tests.test_daemon_tick_helpers import PressureRun
-from tqdaemon import daemon, pressure
+from tqdaemon import daemon, pressure, resources
 
 
 def _patch(monkeypatch, *, host_used=98.0):
@@ -103,3 +105,68 @@ def test_pressure_block_reason_text_is_stable(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "RAM hard limit: stopping p/r (host 98.0 > hard 95.0; task RSS 30.00 GiB; score=1.50)" in out
     assert "VRAM hard limit: stopping p/g (VRAM 9.5 > hard 9.0; task VRAM 9.50 GiB; score=1.50)" in out
+
+
+@pytest.fixture
+def _no_note():
+    yield
+    resources.set_outside_ram_note("")
+    pressure._no_relief_logged[0] = None
+
+
+CFG = {"ram_hard_limit_pct": 95, "ram_limit_pct": 80, "stop_max_per_tick": 5}
+
+
+def test_no_task_is_stopped_when_an_outside_program_holds_the_memory(monkeypatch, capsys, _no_note):
+    errs = _patch(monkeypatch, host_used=98.0)
+    runs = {("p", "a"): PressureRun(ram=0.2), ("p", "b"): PressureRun(ram=1.0)}
+    runs["p", "b"]._psutil_procs = {7: None}
+    monkeypatch.setattr(
+        pressure,
+        "last_ram_holders",
+        lambda n: [
+            {"pid": 7, "name": "python.exe", "rss_gib": 1.0, "private_gib": 1.0},
+            {"pid": 9, "name": "git.exe", "rss_gib": 2.0, "private_gib": 17.0},
+        ],
+    )
+    for _ in range(2):  # the second tick does not log again
+        assert daemon._enforce_hard_pressure(object(), CFG, {"ram_total_gib": 100.0}, runs, 0.0) is None
+    assert errs == [] and not any(r.stopped for r in runs.values())
+    out = capsys.readouterr().out
+    assert out.count("git.exe (pid 9) 17.0 GiB") == 1 and "python.exe" not in out
+    assert "git.exe" in resources._outside_suffix()
+    monkeypatch.setattr(pressure, "ram_used_gib", lambda **_k: 50.0)
+    daemon._enforce_hard_pressure(object(), CFG, {"ram_total_gib": 100.0}, runs, 0.0)
+    assert resources._outside_suffix() == ""
+
+
+def test_stops_only_to_the_hard_limit_when_soft_is_out_of_reach(monkeypatch):
+    _patch(monkeypatch, host_used=98.0)
+    big, small = PressureRun(ram=4.0), PressureRun(ram=2.0)
+    runs = {("p", "big"): big, ("p", "small"): small}
+    daemon._enforce_hard_pressure(object(), CFG, {"ram_total_gib": 100.0}, runs, 0.0)
+    assert big.stopped and not small.stopped  # 98-4=94 < hard 95; soft 80 cannot be reached
+
+
+def test_tiny_run_is_spared_when_the_others_suffice(monkeypatch):
+    _patch(monkeypatch, host_used=98.0)
+    # Cheapest to kill is the tiny one: it must not even be a candidate.
+    monkeypatch.setattr(
+        pressure,
+        "pick_victim",
+        lambda conn, items, needed_gib, resource: (
+            min(items, key=lambda kv: kv[1].current_ram_gib)[0],
+            [(k, 1.0) for k, _ in items],
+        ),
+    )
+    big, tiny = PressureRun(ram=30.0), PressureRun(ram=0.2)
+    runs = {("p", "big"): big, ("p", "tiny"): tiny}
+    daemon._enforce_hard_pressure(object(), CFG, {"ram_total_gib": 100.0}, runs, 0.0)
+    assert big.stopped and not tiny.stopped
+
+
+def test_many_small_runs_are_still_stopped_when_all_are_needed(monkeypatch):
+    _patch(monkeypatch, host_used=98.0)
+    runs = {("p", f"t{i}"): PressureRun(ram=1.0) for i in range(20)}
+    daemon._enforce_hard_pressure(object(), {**CFG, "stop_max_per_tick": 99}, {"ram_total_gib": 100.0}, runs, 0.0)
+    assert sum(r.stopped for r in runs.values()) == 18  # 98-18=80

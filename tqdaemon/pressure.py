@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 from tqdaemon import errors as tqerr
@@ -19,7 +20,7 @@ from tqdaemon.lease import (  # noqa: F401  (re-exported for callers/tests)
 from tqdaemon.models import (
     task_key,
 )
-from tqdaemon.resources import last_ram_holders, ram_used_gib
+from tqdaemon.resources import last_ram_holders, ram_used_gib, set_outside_ram_note
 from tqdaemon.victim import pick_victim
 from tqdaemon.yaml_sync import (  # noqa: F401
     _YAML_CACHE_MAX,
@@ -62,6 +63,53 @@ def _split_dying(active_runs: dict, attr: str) -> tuple[dict, float]:
     return live, pending
 
 
+_SMALL_SHARE = 0.1  # a run holding less than this share of what must be freed is spared when the others suffice
+_NO_RELIEF_LOG_SEC = 300.0
+_no_relief_logged: list[float | None] = [None]  # monotonic time of the last "no task can help" line
+
+
+def _stop_plan(live: dict, attr: str, *, projected: float, soft: float, hard: float) -> tuple[float | None, dict]:
+    """(usage to reach, runs worth stopping); target None when stopping tasks cannot help.
+
+    The target is the soft limit, or only the hard one when a program outside tq holds so much that all tasks
+    together cannot reach soft. When even hard is out of reach, a stop loses work and changes nothing.
+    """
+    held = {k: float(getattr(r, attr, 0.0) or 0.0) for k, r in live.items()}
+    total = sum(held.values())
+    target = next((t for t in (soft, hard) if projected - t <= total), None)
+    if target is None:
+        return None, {}
+    need = projected - target
+    useful = dict(live)
+    for k in sorted(held, key=lambda k: held[k]):
+        if held[k] >= _SMALL_SHARE * need or total - held[k] < need:
+            break
+        total -= held[k]
+        del useful[k]
+    return target, useful
+
+
+def _report_no_relief(active_runs: dict, *, used: float, hard: float, now: float) -> None:
+    """Say (log every 5 min, and in the RAM wait reason) which outside programs hold the memory."""
+    last = _no_relief_logged[0]
+    if last is not None and now - last < _NO_RELIEF_LOG_SEC:
+        return
+    _no_relief_logged[0] = now
+    own = {pid for r in active_runs.values() for pid in getattr(r, "_psutil_procs", ())}
+    outside = [
+        f"{h.get('name') or '?'} (pid {h['pid']}) {max(float(h.get('rss_gib') or 0), float(h.get('private_gib') or 0)):.1f} GiB"
+        for h in last_ram_holders(8)
+        if h["pid"] not in own
+    ][:2]
+    who = ", ".join(outside) or "programs outside tq"
+    set_outside_ram_note(f"memory is held outside tq: {who}")
+    print(
+        f"[queue] {_ts()} RAM hard limit: host {used:.1f} > hard {hard:.1f}, but stopping tasks cannot bring it "
+        f"under the limit; none stopped. Held outside tq: {who}",
+        flush=True,
+    )
+
+
 @dataclass(frozen=True)
 class PressureSpec:
     """One hard-pressure resource (host RAM or GPU VRAM) and how its stops are worded."""
@@ -91,25 +139,26 @@ def _stop_pressure_victims(
     *,
     used: float,
     projected: float,
+    target: float,
     soft_limit: float,
     hard_limit: float,
     total: float,
     stop_cap: int,
 ) -> int:
-    """Stop victims (cheapest to kill first) until ``projected`` drops under ``soft_limit``.
+    """Stop victims (cheapest to kill first) until ``projected`` drops to ``target``.
 
     Shared by the hard-RAM and hard-VRAM paths. ``remaining`` holds runs not already dying and
     is consumed. Reclaim is asynchronous, so usage is projected rather than re-read. Returns
     how many runs were stopped (at most ``stop_cap``).
     """
     stopped = 0
-    while projected > soft_limit and remaining and stopped < stop_cap:
+    while projected > target and remaining and stopped < stop_cap:
         # D7: pick by cost-of-killing, not just biggest RSS, so an idempotent task dies
         # before a non-idempotent one that is nearly finished.
         victim_key, scored = pick_victim(
             conn,
             list(remaining.items()),
-            needed_gib=max(0.0, projected - soft_limit),
+            needed_gib=max(0.0, projected - target),
             resource=spec.resource,
         )
         if victim_key is None:
@@ -179,12 +228,16 @@ def _enforce_hard_pressure(conn, cfg: dict, system_info: dict, active_runs: dict
     admit_frozen_until: float | None = None
     for spec in (RAM_PRESSURE, VRAM_PRESSURE):
         if not active_runs:
+            set_outside_ram_note("")
             break
         total, hard_limit, soft_limit = _pressure_limits(spec, cfg, system_info)
         if total <= 0 or hard_limit <= 0:
             continue
         used = _pressure_used(spec, system_info, active_runs, refreshed=False)
         if used <= hard_limit:
+            if spec is RAM_PRESSURE:
+                set_outside_ram_note("")
+                _no_relief_logged[0] = None
             continue
         # Refresh readings before choosing victims (VRAM: only under pressure, nvidia-smi is slow).
         for run in list(active_runs.values()):
@@ -193,14 +246,20 @@ def _enforce_hard_pressure(conn, cfg: dict, system_info: dict, active_runs: dict
             used = _pressure_used(spec, system_info, active_runs, refreshed=True)
         # D9: stop until projected usage is back under the SOFT limit, not merely under
         # hard — stopping just enough to clear hard leaves the host one allocation away
-        # from thrashing again.
+        # from thrashing again. Only when tasks cannot reach soft is hard enough (_stop_plan).
         remaining, dying = _split_dying(active_runs, spec.attr)
+        target, remaining = _stop_plan(remaining, spec.attr, projected=used - dying, soft=soft_limit, hard=hard_limit)
+        if target is None:
+            if spec is RAM_PRESSURE:
+                _report_no_relief(active_runs, used=used, hard=hard_limit, now=time.monotonic())
+            continue
         if _stop_pressure_victims(
             conn,
             remaining,
             spec,
             used=used,
             projected=used - dying,
+            target=target,
             soft_limit=soft_limit,
             hard_limit=hard_limit,
             total=total,

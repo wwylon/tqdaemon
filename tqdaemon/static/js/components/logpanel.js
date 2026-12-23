@@ -214,7 +214,7 @@ export async function toggleQueueLog(runId, rowId, isRunning) {
   if (btn) btn.textContent = i18n.t('btn.hideLog');
   row.scrollIntoView({ block: 'nearest' });
   if (isRunning && typeof EventSource !== 'undefined') {
-    openLogStream({ runId, maps: [S.logSseMap, S.cardLogSseMap, S.dashLogSseMap], map: S.logSseMap, preId: `q-log-pre-${runId}`,
+    openLogStream({ runId, maps: [S.logSseMap, S.cardLogSseMap], map: S.logSseMap, preId: `q-log-pre-${runId}`,
       followId: `q-log-follow-${runId}`, expanded: S.expandedLogs, stateKey: key });
   } else {
     await _fetchLog(runId, `q-log-pre-${runId}`);
@@ -225,51 +225,5 @@ export async function toggleQueueLog(runId, rowId, isRunning) {
 export async function tailQueueLog(runId) {
   await _fetchLog(runId, `q-log-pre-${runId}`);
   const pre = document.getElementById(`q-log-pre-${runId}`);
-  if (pre) pre.scrollTop = pre.scrollHeight;
-}
-
-
-// ---- Dashboard log toggles ----
-export async function toggleDashLog(runId, project, taskId) {
-  // W3.2: panel-scoped key prevents cross-panel log bleed
-  const key = `d:${runId}`;
-  const wrap = document.getElementById(`d-log-wrap-${runId}`);
-  const btn  = document.getElementById(`d-logbtn-${runId}`);
-  if (!wrap) return;
-  if (S.expandedLogs[key]) {
-    delete S.expandedLogs[key];
-    wrap.classList.remove('open');
-    if (btn) btn.textContent = i18n.t('btn.log');
-    // F-257: close dashboard log SSE
-    if (S.dashLogSseMap[runId]) { S.dashLogSseMap[runId].close(); delete S.dashLogSseMap[runId]; }
-    return;
-  }
-  S.expandedLogs[key] = { content: '', isRunning: true };
-  wrap.classList.add('open');
-  if (btn) btn.textContent = i18n.t('btn.hideLog');
-  wrap.scrollIntoView({ block: 'nearest' });
-  // F-257: stream like queue (no per-SSE-tick _fetchLog from refresh.js).
-  if (typeof EventSource !== 'undefined') {
-    openLogStream({
-      runId,
-      maps: [S.logSseMap, S.cardLogSseMap, S.dashLogSseMap],
-      map: S.dashLogSseMap,
-      preId: `d-log-pre-${runId}`,
-      followId: `d-log-follow-${runId}`,
-      expanded: S.expandedLogs,
-      stateKey: key,
-    });
-  } else {
-    await _fetchLog(runId, `d-log-pre-${runId}`);
-  }
-}
-
-export async function refreshDashLog(runId) {
-  await _fetchLog(runId, `d-log-pre-${runId}`);
-}
-
-export async function tailDashLog(runId) {
-  await _fetchLog(runId, `d-log-pre-${runId}`);
-  const pre = document.getElementById(`d-log-pre-${runId}`);
   if (pre) pre.scrollTop = pre.scrollHeight;
 }

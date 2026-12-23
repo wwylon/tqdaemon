@@ -9,6 +9,14 @@ import psutil
 
 ReapResult = Literal["killed", "gone", "skipped_reuse", "denied"]
 
+# Two start times this close belong to the same process. On Linux psutil derives them from the boot time, which moves
+# when the clock is adjusted; a PID cannot be reused by an unrelated process within a second in practice.
+CREATE_TIME_SLACK_SEC = 1.0
+
+
+def same_start(live: float, recorded: float) -> bool:
+    return abs(float(live) - float(recorded)) < CREATE_TIME_SLACK_SEC
+
 
 def kill_process_tree(
     pid: int,
@@ -33,8 +41,7 @@ def kill_process_tree(
             live_ct = parent.create_time()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             return "gone"
-        # psutil create_time is float seconds; allow tiny float slack.
-        if abs(live_ct - create_time) > 0.05:
+        if not same_start(live_ct, create_time):
             return "skipped_reuse"
 
     try:

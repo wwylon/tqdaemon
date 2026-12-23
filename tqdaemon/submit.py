@@ -13,6 +13,18 @@ from tqdaemon.config import cfg_bool
 from tqdaemon.yaml_sync import _SYNC_LOCK
 
 
+def _file_bytes(text: str, previous: bytes | None) -> bytes:
+    """What to write: the text as given, in the line endings the file already has (its bytes when unchanged).
+
+    Text mode turned every LF into CRLF on Windows, so a submitted, tracked YAML made its repository dirty.
+    """
+    crlf = b"\r\n" in previous if previous is not None else "\r\n" in text
+    data = text.replace("\r\n", "\n").encode("utf-8")
+    if previous is not None and previous.replace(b"\r\n", b"\n") == data:
+        return previous
+    return data.replace(b"\n", b"\r\n") if crlf else data
+
+
 class SubmitError(Exception):
     """Validation / size / project errors with optional HTTP status."""
 
@@ -93,7 +105,8 @@ def submit_yaml_to_queue(
         return exc if isinstance(exc, SubmitError) else SubmitError(str(exc))
 
     try:
-        tmp.write_text(yaml_text, encoding="utf-8")
+        previous = dest.read_bytes() if dest.is_file() else None
+        tmp.write_bytes(_file_bytes(yaml_text, previous))
         probe = parse_task_yaml_many(tmp, proj, allow_remote_notify=allow_remote)
         _check_queue_cap(conn, cfg, project_name, [t.task_id for t in probe])
     except Exception as exc:
@@ -103,7 +116,6 @@ def submit_yaml_to_queue(
     # replaced, put the previous file back (or remove the new one) and release the key: before, a matrix YAML
     # landed half-registered and a retry after the stale-key window wrote a second, auto-named file.
 
-    previous = dest.read_text(encoding="utf-8") if dest.is_file() else None
     ids: list[str] = []
     # F-393: hold the sync lock so the tick's YAML sync cannot parse and commit the new file before this
     # transaction decides; a failed submit used to leave those rows behind until the next sync deleted them.
@@ -126,7 +138,7 @@ def submit_yaml_to_queue(
             if previous is None:
                 dest.unlink(missing_ok=True)
             else:
-                dest.write_text(previous, encoding="utf-8")
+                dest.write_bytes(previous)
             raise _give_up(exc) from exc
     return {"ok": True, "task_ids": ids, "path": str(dest)}
 

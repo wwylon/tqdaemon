@@ -21,9 +21,7 @@ class LeaseRoutes:
             prio = int(data.get("priority", 0))
             pid = int(data["pid"]) if data.get("pid") is not None else None
         except (TypeError, ValueError):
-            self._json(
-                {"ok": False, "error": "vram_gib (number), ttl_sec/priority/pid (integers) required"}, status=400
-            )  # type: ignore[attr-defined]
+            self._error("vram_gib (number), ttl_sec/priority/pid (integers) required")  # type: ignore[attr-defined]
             return
         try:
             lease_id = create_lease(
@@ -35,7 +33,7 @@ class LeaseRoutes:
                 pid=pid,
             )
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)  # type: ignore[attr-defined]
+            self._error(str(exc))  # type: ignore[attr-defined]
             return
         self._audit("gpu_lease", detail=f"lease {lease_id}: {vram:g} GiB ttl {ttl}s")  # type: ignore[attr-defined]
         self._json({"ok": True, "id": lease_id, "status": "waiting"}, status=202)  # type: ignore[attr-defined]
@@ -43,10 +41,8 @@ class LeaseRoutes:
     def _post_lease_release(self, raw_id: str) -> None:
         from tqdaemon.leases import release_lease
 
-        try:
-            lease_id = int(raw_id)
-        except ValueError:
-            self._json({"ok": False, "error": "bad lease id"}, status=400)  # type: ignore[attr-defined]
+        lease_id = self._path_id(raw_id)  # type: ignore[attr-defined]
+        if lease_id is None:
             return
         ok = release_lease(self._wconn(), lease_id)  # type: ignore[attr-defined]
         if ok:
@@ -61,7 +57,7 @@ class LeaseRoutes:
         except ValueError:
             lease = None
         if lease is None:
-            self._json({"ok": False, "error": "unknown lease"}, status=404)  # type: ignore[attr-defined]
+            self._error("unknown lease", 404)  # type: ignore[attr-defined]
             return
         self._json({"ok": True, **lease})  # type: ignore[attr-defined]
 

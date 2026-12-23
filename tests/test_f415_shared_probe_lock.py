@@ -7,31 +7,29 @@ import threading
 from tqdaemon import resources
 
 
-def test_shared_gpu_probe_concurrent_fill(monkeypatch) -> None:
+def test_shared_gpu_probe_concurrent_callers_share_one_probe() -> None:
     resources.reset_gpu_probe_state()
     calls = {"n": 0}
-    barrier = threading.Barrier(8)
+    entered, release = threading.Event(), threading.Event()
 
     def slow_fn():
-        barrier.wait(timeout=2)
         calls["n"] += 1
-        return {"ok": True, "n": calls["n"]}
+        entered.set()
+        assert release.wait(30)
+        return {"ok": True}
 
     results: list = []
-
-    def worker():
-        results.append(resources.shared_gpu_probe("test-kind", slow_fn, ttl=5.0))
-
-    threads = [threading.Thread(target=worker) for _ in range(8)]
+    threads = [
+        threading.Thread(target=lambda: results.append(resources.shared_gpu_probe("test-kind", slow_fn, ttl=60.0)))
+        for _ in range(8)
+    ]
     for t in threads:
         t.start()
+    assert entered.wait(30)
+    release.set()
     for t in threads:
-        t.join(timeout=5)
-    assert len(results) == 8
-    # At most a small stampede before the cache fills; all callers get a dict.
-    assert all(isinstance(r, dict) and r.get("ok") for r in results)
-    assert calls["n"] >= 1
-    assert calls["n"] <= 8
+        t.join(timeout=30)
+    assert results == [{"ok": True}] * 8 and calls["n"] == 1
 
 
 def test_reset_clears_shared_probe() -> None:

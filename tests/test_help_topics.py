@@ -6,7 +6,7 @@ import json
 
 from tqdaemon.docs_loader import build_help_bundle, load_manifest, static_dir, validate_manifest
 
-UI_TABS = ("queue", "dashboard", "history", "workers", "groups", "deps", "resources", "usage", "config")
+UI_TABS = ("queue", "history", "workers", "groups", "deps", "resources", "usage", "config")
 
 
 def test_manifest_validation():

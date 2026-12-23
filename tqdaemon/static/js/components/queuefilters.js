@@ -14,6 +14,7 @@ import { fetchJson as _fetchJson } from '../core/api.js';
 import { refresh } from '../core/refresh.js';
 import { _syncUrl, setProject, tqViewLink } from '../core/url.js';
 import { tqHiddenQueueCols, tqSetHiddenQueueCols } from './columns.js';
+import { renderNeedsYou } from './needsyou.js';
 import { copyText } from '../util/clipboard.js';
 import { escHtml } from '../util/format.js';
 import { _updateGroupChips } from '../views/groups.js';
@@ -96,7 +97,36 @@ export function tqToggleSavedFilters() {
   pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 240)) + 'px';
   pop.style.right = 'auto';
 }
+/** Statuses the default "open" view leaves out (server: ``status=open``). */
+const NOT_OPEN = ['completed', 'disabled', 'cancelled'];
+/** ``status=…`` for the queue API, or '' for no status filter. */
+export function queueStatusParam() {
+  const st = S.queueStatusFilter;
+  if (!st || st === 'all' || (st === 'open' && S.openViewMissing)) return '';
+  return `status=${encodeURIComponent(st)}`;
+}
+/** After an update the daemon can be older than this page until it restarts; it then answers status=open with nothing
+ * although open tasks exist. True once when that is seen: load again without the filter (open tasks sort first). */
+export function noteOpenViewMissing(queue) {
+  if (S.openViewMissing || S.queueStatusFilter !== 'open' || !queue || queue.total !== 0) return false;
+  const open = Object.entries(queue.status_counts || {}).some(([k, v]) => !NOT_OPEN.includes(k) && Number(v) > 0);
+  if (open) S.openViewMissing = true;
+  return open;
+}
+/** Everything but the status tabs (other statuses, sets, projects, tags, tools) opens behind one button. */
+export function tqToggleMobFilters() {
+  const page = document.getElementById('queue');
+  const btn = document.getElementById('queue-filters-btn');
+  if (!page) return;
+  const open = page.classList.toggle('filters-open');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
 export function tqSyncStatusChips() {
+  const page = document.getElementById('queue');
+  if (page) {
+    page.classList.toggle('view-failed', S.queueStatusFilter === 'failed');
+    page.classList.toggle('view-open', S.queueStatusFilter === 'open');
+  }
   document.querySelectorAll('#queue-filter-bar .filter-chip').forEach(b => {
     b.classList.toggle('active', /** @type {HTMLElement} */ (b).dataset.status === S.queueStatusFilter);
   });
@@ -111,8 +141,8 @@ export function tqSyncStatusChipCounts() {
     const b = /** @type {HTMLElement} */ (el);
     if (!counts) { delete b.dataset.count; return; }
     const st = b.dataset.status || '';
-    const n = st === 'all'
-      ? Object.values(counts).reduce((a, v) => a + (Number(v) || 0), 0)
+    const n = st === 'all' || st === 'open'
+      ? Object.entries(counts).reduce((a, [k, v]) => a + (st === 'open' && NOT_OPEN.includes(k) ? 0 : Number(v) || 0), 0)
       : (Number(counts[st]) || 0);
     b.dataset.count = String(n);
     b.classList.toggle('chip-zero', n === 0);
@@ -127,7 +157,7 @@ export function tqApplySavedFilter(id) {
   S.queueStatusFilter = f.status || 'all';
   S.forceQueueRender = true;
   S.queuePage = 0;
-  try { localStorage.setItem('tq_status', S.queueStatusFilter); } catch (e) {}
+  try { localStorage.setItem('tq_queue_status', S.queueStatusFilter); } catch (e) {}
   const search = /** @type {HTMLInputElement | null} */ (document.getElementById('queue-search'));
   if (search) search.value = f.search || '';
   _syncQueueSearchClear();
@@ -189,7 +219,7 @@ export function tqClearQueueFilter() {
   S.groupFilter = null;
   S.setFilter = null;
   try {
-    localStorage.setItem('tq_status', 'all');
+    localStorage.setItem('tq_queue_status', 'all');
     localStorage.setItem('tq_tag', '');
     localStorage.setItem('tq_queue_active', '0');
   } catch (e) {}
@@ -226,7 +256,7 @@ export function tqRenderFilterSummary() {
   if (S.selectedProject && S.selectedProject !== 'all') {
     add((i18n.t('filter.labelProject')) + ' ' + S.selectedProject, [['setProject', 'all']]);
   }
-  if (S.queueStatusFilter && S.queueStatusFilter !== 'all') {
+  if (S.queueStatusFilter && S.queueStatusFilter !== 'all' && (S.queueStatusFilter !== 'open' || S.queueSearch)) {
     add((i18n.t('filter.labelStatus')) + ' ' + S.queueStatusFilter,
       [['setQueueFilter', 'all', null]]);
   }
@@ -254,6 +284,7 @@ export function tqSyncQueueChrome() {
   tqRenderBulkBar();
   tqRenderFilterSummary();
   tqSyncStatusChipCounts();
+  renderNeedsYou();
 }
 export function tqSyncSelectAll(rows) {
   const all = /** @type {HTMLInputElement | null} */ (document.getElementById('q-select-all'));
@@ -307,7 +338,7 @@ export function tqRenderBulkBar() {
 /** Query string for the current Queue filters (project, status, search, tag, group). */
 function _queueFilterQuery(limit) {
   const parts = [`limit=${limit}`, 'offset=0'];
-  if (S.queueStatusFilter && S.queueStatusFilter !== 'all') parts.push(`status=${encodeURIComponent(S.queueStatusFilter)}`);
+  if (queueStatusParam()) parts.push(queueStatusParam());
   if (Array.isArray(S.selectedProjects) && S.selectedProjects.length > 1) {
     parts.push(`projects=${encodeURIComponent(S.selectedProjects.join(','))}`);
   } else if (Array.isArray(S.selectedProjects) && S.selectedProjects.length === 1) {

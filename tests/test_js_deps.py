@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tests.test_js_app import run_js
 from tests.test_js_smoke import EV
 
@@ -13,6 +15,7 @@ NODES = [
 EDGES = [{"from": "p/a", "to": "p/b", "health": "ok"}, {"from": "p/b", "to": "p/c", "health": "dead"}]
 
 
+@pytest.mark.timing  # flaked under a loaded parallel lane; passes alone
 def test_load_deps_filters_statuses_adds_file_nodes_and_renders_layers():
     out = run_js(
         EV

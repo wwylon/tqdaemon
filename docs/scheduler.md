@@ -141,7 +141,8 @@ A GPU task waiting on a dependency or in a paused project does not hold CPU task
 task that does not fit yet (for example VRAM taken by a GPU lease or another process) is the top task:
 the RAM/VRAM reservation can hold capacity for it, and if it is `exclusive`, admission drains for it,
 even when CPU tasks have higher priority. The host CPU gate (`cpu_limit_pct`) and pressure cooldowns can still delay every
-admission, GPU tasks included. `tq config set gpu_first=0` turns it off.
+admission, GPU tasks included. Exception: an `exclusive` (or `exclusive_project`) task that is first by priority stays ahead of
+GPU tasks, otherwise each GPU task that ends would let the next one in before it. `tq config set gpu_first=0` turns it off.
 
 **Automatic ordering.** Within each GPU-first group the queue is ordered by an effective priority: the task's
 own `priority`, plus an age bonus (+1 per 5 minutes waiting, at most +20), plus automatic adjustments that
@@ -235,7 +236,8 @@ For each queued candidate, in queue order (GPU first, then effective priority as
   `ram_gib` below `default_task_ram_gib` still counts as known — the floor may
   raise the numeric estimate without consuming this slot.
 - **Fit** — `ResourceBudget.fits()` checks the estimate against CPU, per-device
-  VRAM, and host RAM. A failed `nvidia-smi` does **not** become “this machine
+  VRAM, and host RAM. The inventory comes from NVML, or `nvidia-smi` when NVML cannot load, on a separate thread (`sample_off_tick`), so
+  a slow probe never holds the tick. A failed probe does **not** become “this machine
   has 0 GiB VRAM”: the daemon keeps the last successful GPU inventory (and a
   short grace if the tool briefly reports zero devices). Admission then says
   `GPU: probe failed: …` instead of `limit is 0.0`.
@@ -423,6 +425,14 @@ Above `ram_hard_limit_pct` the daemon stops tasks in a loop until the projected
 host usage falls under the soft limit, capped at `stop_max_per_tick` (default 2)
 per tick so one spike does not clear the whole queue. Each stop reduces the
 projection by that task's measured RSS, so it stops as few tasks as will do.
+
+A stop has to help. When a program outside tq holds so much memory that all tasks
+together cannot reach the soft limit, tasks are stopped only down to the hard
+limit; when even that is out of reach, none is stopped. The daemon log (every
+5 min) and the RAM wait reason in `tq why` / `tq list` then name the outside
+programs. A task that holds under 10 % of the memory to free is spared while the
+other tasks can free enough.
+
 Stops reap the **full process tree** (short grace, then kill) so a `cmd /c`
 wrapper cannot leave Python holding RSS after `tq.stop.ram`.
 
@@ -512,6 +522,10 @@ Every key with its type and one-line meaning: [operators/config-reference.md](op
 | `clock_jump_requeue_window_sec` | `3600` | Rolling window for `clock_jump_max_requeue`. |
 
 The gap is measured from the start of the scheduler's idle wait, so a slow tick (slow probes, a 30 s graceful stop) is never mistaken for a host sleep and does not requeue healthy runs.
+
+A running task that must not be repeated (`at_most_once`, or a written `idempotent: false`) is left running after a wake: sleep only froze it.
+
+**Windows shutdown or sign-out:** no task starts while Windows closes the session. The daemon asks Windows on every admission, listens for the end-session message, and holds the queue for 60 s when Windows refuses to start a program (`0xC0000142` within 15 s). Tasks Windows ended meanwhile land `interrupted`, not `failed`. A run whose end the daemon did not live to record is re-queued at the next start, as after a crash.
 
 When a clock-jump flap triggers, the task gets `tq.infra.clock_jump_flap` — use `tq retry` once the host is stable.
 

@@ -9,7 +9,10 @@ class MessageRoutes:
     """Mixin for ``Handler``; relies on ``_query``, ``_wconn``, ``_rconn``, ``_json`` and ``_audit``."""
 
     def _get_messages(self) -> None:
-        """GET /api/messages?project=&channel=&since_id=&all=1&limit= -> ``{messages, count, last_id}``."""
+        """GET /api/messages?project=&channel=&since_id=&all=1&attention=1&limit= -> ``{messages, count, last_id}``.
+
+        ``attention=1`` leaves out ``info`` messages.
+        """
         from tqdaemon.messages import list_messages
 
         qs: dict[str, Any] = self._query()  # type: ignore[attr-defined]
@@ -22,7 +25,7 @@ class MessageRoutes:
             since = int(one("since_id") or 0)
             limit = int(one("limit") or 100)
         except ValueError:
-            self._json({"ok": False, "error": "since_id and limit must be integers"}, status=400)  # type: ignore[attr-defined]
+            self._error("since_id and limit must be integers")  # type: ignore[attr-defined]
             return
         project = one("project")
         if project:
@@ -34,6 +37,7 @@ class MessageRoutes:
             channel=one("channel"),
             since_id=since,
             include_acked=one("all") in ("1", "true"),
+            min_severity="warn" if one("attention") in ("1", "true") else "info",
             limit=limit,
             newest=one("newest") in ("1", "true"),
         )
@@ -42,10 +46,8 @@ class MessageRoutes:
     def _post_message_ack(self, raw_id: str) -> None:
         from tqdaemon.messages import ack_message
 
-        try:
-            mid = int(raw_id)
-        except ValueError:
-            self._json({"ok": False, "error": "bad message id"}, status=400)  # type: ignore[attr-defined]
+        mid = self._path_id(raw_id)  # type: ignore[attr-defined]
+        if mid is None:
             return
         ok = ack_message(self._wconn(), mid)  # type: ignore[attr-defined]
         if ok:
@@ -54,12 +56,24 @@ class MessageRoutes:
 
     def _post_messages_ack_all(self) -> None:
         """POST /api/messages/ack-all[?project=P] - close every open message (of one project)."""
+        self._ack_many(self._project_from_qs(), None)  # type: ignore[attr-defined]
+
+    def _post_messages_ack_kind(self) -> None:
+        """POST /api/messages/ack-kind?project=P&kind=K - close every open message of one project and kind."""
+        project = self._project_from_qs()  # type: ignore[attr-defined]
+        kind = (self._query().get("kind") or [None])[0]  # type: ignore[attr-defined]
+        if not project or not kind:
+            self._error("project and kind are required")  # type: ignore[attr-defined]
+            return
+        self._ack_many(project, kind)
+
+    def _ack_many(self, project: str | None, kind: str | None) -> None:
         from tqdaemon.messages import ack_all
 
-        project = self._project_from_qs()  # type: ignore[attr-defined]
-        n = ack_all(self._wconn(), project)  # type: ignore[attr-defined]
+        n = ack_all(self._wconn(), project, kind)  # type: ignore[attr-defined]
         if n:
-            self._audit("message_ack_all", project or "*", detail=f"{n} message(s)")  # type: ignore[attr-defined]
+            detail = f"{n} message(s)" + (f" of kind {kind}" if kind else "")
+            self._audit("message_ack_all", project or "*", detail=detail)  # type: ignore[attr-defined]
         self._json({"ok": True, "acked": n})  # type: ignore[attr-defined]
 
     def _msg_home(self) -> Any:
@@ -74,7 +88,7 @@ class MessageRoutes:
         qs: dict[str, Any] = self._query()  # type: ignore[attr-defined]
         project = (qs.get("project") or [""])[0]
         if not project:
-            self._json({"ok": False, "error": "project is required"}, status=400)  # type: ignore[attr-defined]
+            self._error("project is required")  # type: ignore[attr-defined]
             return
         canon = getattr(self, "_canonical_project", None)
         project = canon(project) if canon else project
@@ -89,7 +103,7 @@ class MessageRoutes:
             return
         mask = data.get("mask") or []
         if not isinstance(mask, list):
-            self._json({"ok": False, "error": "mask must be a list"}, status=400)  # type: ignore[attr-defined]
+            self._error("mask must be a list")  # type: ignore[attr-defined]
             return
         try:
             set_subscription(
@@ -100,7 +114,7 @@ class MessageRoutes:
                 min_severity=str(data.get("min_severity") or "info"),
             )
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, status=400)  # type: ignore[attr-defined]
+            self._error(str(exc))  # type: ignore[attr-defined]
             return
         self._audit("message_subscription", project=str(data.get("project")), detail=str(data.get("channel")))  # type: ignore[attr-defined]
         self._json({"ok": True})  # type: ignore[attr-defined]

@@ -11,6 +11,8 @@ import time
 from datetime import UTC
 from pathlib import Path
 
+import psutil
+
 from tqdaemon import stop_request
 from tqdaemon._cli_helpers import (
     _check_ownership_or_print,
@@ -26,7 +28,9 @@ from tqdaemon._db_tasks import get_task_status
 from tqdaemon._fmt import fmt_bytes as _fmt_bytes
 from tqdaemon._fmt import fmt_duration as _fmt_dur  # H1: shared helpers
 from tqdaemon._time import parse_iso as _parse_iso
+from tqdaemon.config import limit_notes
 from tqdaemon.db import open_ro
+from tqdaemon.health_baseline import last_baseline
 from tqdaemon.lock_diag import describe_locked, locked_projects
 from tqdaemon.rows import has_col, row_get
 from tqdaemon.spec_blocks import list_blocks
@@ -91,8 +95,6 @@ def _running_runs(home: Path, *, skip_adoptable: bool = False) -> list[str]:
     ``skip_adoptable``: leave out local runs whose tq wrapper is alive (``tq restart`` keeps those).
     """
     import sqlite3
-
-    from tqdaemon.db import open_ro
 
     db_path = _db(home)
     if not Path(db_path).exists():
@@ -257,6 +259,37 @@ def cmd_drain(home: Path, mode: str) -> int:
     return 0
 
 
+LEFTOVER_EXIT_SEC = 20.0
+
+
+def _process(pid: int) -> psutil.Process | None:
+    try:
+        return psutil.Process(pid)
+    except psutil.Error:
+        return None
+
+
+def _end_leftover(old: psutil.Process | None, *, wait_sec: float | None = None) -> None:
+    """The old daemon has finished its shutdown (no PID file): make sure that its process is gone too.
+
+    It could stay alive because of an open web page and hold the web port, so the new daemon could not start.
+    Its tasks are stopped or handed over by now, so ending this one process loses nothing.
+    """
+    if old is None:
+        return
+    try:
+        old.wait(LEFTOVER_EXIT_SEC if wait_sec is None else wait_sec)
+    except psutil.TimeoutExpired:
+        print(f"Old daemon (pid {old.pid}) finished its shutdown but its process did not end; ending it.")
+        try:
+            old.kill()  # psutil checks the start time, so a reused pid is never hit
+            old.wait(10)
+        except psutil.Error as exc:
+            print(f"Could not end pid {old.pid}: {exc}")
+    except psutil.Error:
+        pass
+
+
 def cmd_restart(home: Path, *, timeout_sec: float = 180.0, force: bool = False) -> int:
     """Stop the daemon (if running), wait for exit, then start again.
 
@@ -268,6 +301,7 @@ def cmd_restart(home: Path, *, timeout_sec: float = 180.0, force: bool = False) 
 
     pid = _daemon_running(home)
     if pid:
+        old = _process(pid)
         # Wave 7: runs started with adopt_on_restart=1 survive; only the others would be stopped.
         if not force and _refuse_if_running(home, "restart the daemon", skip_adoptable=True):
             return 1
@@ -293,6 +327,7 @@ def cmd_restart(home: Path, *, timeout_sec: float = 180.0, force: bool = False) 
                 "not starting a second master. Retry `tq restart` or stop it manually."
             )
             return 1
+        _end_leftover(old)
     else:
         print("Daemon was not running.")
     return cmd_start(home) or 0
@@ -575,6 +610,10 @@ def cmd_config_get(home: Path) -> None:
         conn.close()
 
 
+# limit_notes key -> the other setting of the pair
+_LIMIT_PARTNER = {"ram_limit_pct": "ram_hard_limit_pct", "vram_hard_limit_pct": "gpu_limit_pct"}
+
+
 def cmd_config_set(home: Path, pairs: list[str]) -> int:
     import re
 
@@ -641,6 +680,9 @@ def cmd_config_set(home: Path, pairs: list[str]) -> int:
                     "  warn: admit_candidate_window=0 loads all queued tasks every scheduler tick. "
                     "Use a positive value (e.g. 256) for large queues."
                 )
+        for note in limit_notes(get_config(conn)):
+            if note["key"] in _new or _LIMIT_PARTNER.get(note["key"]) in _new:
+                print(f"  {note['level']}: {note['text']}")
     finally:
         conn.close()
     return 0
@@ -700,6 +742,13 @@ def cmd_report(home: Path, project: str | None, days: int) -> None:
             print("error_codes:")
             for code, n in rep["error_codes"].items():
                 print(f"  {code}: {n}")
+        if rep["lost_time"]:
+            print("lost_time (hours of runs that did not finish; 'lost' excludes work up to the last checkpoint):")
+            for r in rep["lost_time"][:10]:
+                causes = ", ".join(f"{k} {v:g}" for k, v in r["by_cause"].items())
+                print(
+                    f"  {r['project']:24s} lost {r['lost_hours']:g} of {r['hours']:g} h in {r['runs']} runs ({causes})"
+                )
         if rep["recent_failures"]:
             print("recent_failures:")
             for r in rep["recent_failures"][:15]:
@@ -1094,6 +1143,19 @@ def _doctor_daemon_cost(home: Path) -> None:
         worst = ", ".join(f"{k} {v['p95_ms']:.0f}" for k, v in slow)
         print(f"tick_ms:           p50 {tick['p50_ms']:.0f}, p95 {tick['p95_ms']:.0f}, max {tick['max_ms']:.0f}")
         print(f"                   slowest phases (p95 ms): {worst}")
+        if base := last_baseline(home):
+            print(
+                f"                   on {str(base['at'])[:10]} ({base.get('version')}): p95 {base.get('tick_p95_ms')}, "
+                f"{base.get('ram_stops_7d')} RAM stop(s) in the week before"
+            )
+    for r in (d.get("api_latency") or [])[:3]:
+        print(f"api_ms:            p50 {r['p50_ms']:.0f}, p95 {r['p95_ms']:.0f} (last {r['n']})  {r['op']}")
+    ys = d.get("yaml_cache")
+    if isinstance(ys, dict):
+        print(
+            f"yaml_cache:        {ys['entries']} entries / {ys['bytes']} bytes "
+            f"(budget {ys['max_bytes']} bytes; hits={ys['hits']}, misses={ys['misses']})"
+        )
     events = d.get("events") or {}
     if events:
         print("watchdog:          " + ", ".join(f"{k}={v}" for k, v in sorted(events.items())))
@@ -1140,8 +1202,10 @@ def _doctor_dirty_boot_explain(home: Path, events: list[dict], *, daemon_log: Pa
         f"had_clean={had_clean}",
         f"last_kind={last_kind}",
     ]
+    if detail.get("host_restarted_at"):
+        cause = f"the computer restarted at {detail['host_restarted_at']} while the daemon was running"
     # Heuristic: missing clean_shutdown marker means kill/crash/sleep, not tq stop-daemon.
-    if had_clean is False:
+    elif had_clean is False:
         cause = (
             "unclean exit (no daemon.clean marker — crash, taskkill, host sleep/hibernate, "
             "or agent shell tearing down a child daemon)"
@@ -1353,6 +1417,7 @@ def _doctor_processes(pid: int | None) -> None:
 
 
 def _doctor_config(cfg: dict, projects: dict) -> None:
+
     shadow = int(cfg.get("admission_shadow_mode", 0) or 0) if cfg else 0
     if cfg:
         print(
@@ -1361,6 +1426,8 @@ def _doctor_config(cfg: dict, projects: dict) -> None:
             f"ram_hard={cfg.get('ram_hard_limit_pct')}% "
             f"cpu_limit={cfg.get('cpu_limit_pct')}%"
         )
+        for note in limit_notes(cfg):
+            print(f"{'WARNING' if note['level'] == 'warn' else 'note'}: {note['text']}")
         print(f"config_keys:       {len(cfg)} ({', '.join(sorted(cfg.keys()))})")
 
     # W4.11: warn if any project's queue dir has an excessive number of YAMLs.
@@ -1480,16 +1547,6 @@ def cmd_doctor(home: Path, *, check_torch: bool = False) -> None:
     _doctor_gpu(check_torch)
     _doctor_processes(pid)
     _doctor_config(cfg, projects)
-    try:
-        from tqdaemon.yaml_sync import yaml_cache_stats
-
-        ys = yaml_cache_stats()
-        print(
-            f"yaml_cache:        {ys['entries']} entries / {ys['bytes']} bytes "
-            f"(budget {ys['max_bytes']} bytes; hits={ys['hits']}, misses={ys['misses']})"
-        )
-    except (ImportError, KeyError):
-        pass
     _doctor_system_alerts(home, db)
 
 

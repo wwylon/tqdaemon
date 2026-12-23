@@ -24,6 +24,8 @@ CACHES: tuple[tuple[str, str], ...] = (
     ("tqdaemon.lock_diag", "_LAST_REPORT"),
     ("tqdaemon.yaml_sync", "_RESOLVE_CACHE"),
     ("tqdaemon.yaml_sync", "_RESUME_AT"),
+    ("tqdaemon.yaml_sync", "_empty_dir_warned"),
+    ("tqdaemon.content_cache", "_hashing"),
     ("tqdaemon.messages", "_YAML_CACHE"),
     ("tqdaemon.queries", "_BROKEN_CACHE"),
     ("tqdaemon.scheduler", "_ollama_ps_cache"),
@@ -56,6 +58,7 @@ CACHES: tuple[tuple[str, str], ...] = (
     ("tqdaemon.queries", "_FRESH_HITS"),
     ("tqdaemon.tick_profile", "_counters"),
     ("tqdaemon.tick_profile", "_phases"),
+    ("tqdaemon.tick_profile", "_api"),
 )
 
 # Caches that need more than .clear(): (module, function to call).
@@ -86,6 +89,8 @@ BOUNDS: dict[tuple[str, str], dict[str, float | int | str | None]] = {
     ("tqdaemon.lock_diag", "_LAST_REPORT"): {"maxsize": 1, "ttl_sec": 60},
     ("tqdaemon.yaml_sync", "_RESOLVE_CACHE"): {"maxsize": 4096, "ttl_sec": None},
     ("tqdaemon.yaml_sync", "_RESUME_AT"): {"maxsize": 256, "ttl_sec": None},
+    ("tqdaemon.yaml_sync", "_empty_dir_warned"): {"maxsize": 256, "ttl_sec": None},
+    ("tqdaemon.content_cache", "_hashing"): {"maxsize": 256, "ttl_sec": 60},
     ("tqdaemon.messages", "_YAML_CACHE"): {"maxsize": 64, "ttl_sec": 30},
     ("tqdaemon.queries", "_BROKEN_CACHE"): {"maxsize": 256, "ttl_sec": None},
     ("tqdaemon.scheduler", "_ollama_ps_cache"): {"maxsize": 32, "ttl_sec": 5},
@@ -116,6 +121,7 @@ BOUNDS: dict[tuple[str, str], dict[str, float | int | str | None]] = {
     ("tqdaemon.queries", "_FRESH_HITS"): {"maxsize": 256, "ttl_sec": None},
     ("tqdaemon.tick_profile", "_counters"): {"maxsize": 64, "ttl_sec": None},
     ("tqdaemon.tick_profile", "_phases"): {"maxsize": 64, "ttl_sec": None},
+    ("tqdaemon.tick_profile", "_api"): {"maxsize": 300, "ttl_sec": None},
 }
 
 
@@ -133,6 +139,7 @@ NOT_RESET: frozenset[tuple[str, str]] = frozenset(
         ("tqdaemon.web.routes_read", "_SW_VERSION_CACHE"),
         # in-flight coordination (leader/waiter events, per-db locks): reset mid-flight would strand waiters
         ("tqdaemon.resources", "_SYS_INFLIGHT"),
+        ("tqdaemon.resources", "_shared_probe_flight"),
         ("tqdaemon.scheduler", "_ollama_ps_inflight"),
         ("tqdaemon.scheduler", "_svc_inflight"),
         ("tqdaemon.web.routes_read", "_dash_inflight"),

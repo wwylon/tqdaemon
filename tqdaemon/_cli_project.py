@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
-from tqdaemon._cli_helpers import EXIT_UNREACHABLE, _daemon_running, _db, offline_sqlite_write_blocked
+from tqdaemon._cli_helpers import (
+    EXIT_UNREACHABLE,
+    _daemon_running,
+    _db,
+    master_mutation,
+    offline_sqlite_write_blocked,
+)
 from tqdaemon.config import cfg_bool, load_projects
+from tqdaemon.db import open_db, set_project_frozen, set_project_paused
 from tqdaemon.waiting import print_wait_hint
 
 
@@ -45,8 +54,8 @@ def cmd_sync(
             return 1
         per = resp.get("projects") or {}
         for name, count in per.items():
-            print(f"  {name}: synced {count} task(s)")
-        print(f"Total: {resp.get('total', 0)} task(s)")
+            print(f"  {name}: {count} task(s) added or changed")
+        print(f"Total: {resp.get('total', 0)} task(s) added or changed (0 = the daemon already had every file)")
         db = open_db(_db(home), migrate=False)
         try:
             warn_enabled_terminal_summary(db)
@@ -62,7 +71,6 @@ def cmd_sync(
             file=sys.stderr,
         )
         return EXIT_UNREACHABLE
-    from tqdaemon._cli_helpers import offline_sqlite_write_blocked
 
     block = offline_sqlite_write_blocked(home)
     if block:
@@ -150,7 +158,6 @@ def cmd_add(home: Path, yaml_path: str, project_name: str) -> None:
     if _daemon_silent(home):
         raise SystemExit(EXIT_UNREACHABLE)
     print("[tq] daemon unreachable; writing SQLite directly (offline repair)", file=sys.stderr)
-    from tqdaemon._cli_helpers import offline_sqlite_write_blocked
     from tqdaemon.config import load_projects
     from tqdaemon.db import open_db
     from tqdaemon.submit import SubmitError, submit_yaml_to_queue
@@ -183,7 +190,6 @@ def cmd_add(home: Path, yaml_path: str, project_name: str) -> None:
 
 
 def _project_exists(home: Path, project: str) -> bool:
-    from tqdaemon.config import load_projects
 
     if project in load_projects(home):
         return True
@@ -191,116 +197,60 @@ def _project_exists(home: Path, project: str) -> bool:
     return False
 
 
-def cmd_pause(home: Path, project: str) -> int:
-    """Pause a project: the scheduler skips its queued tasks (via the master when a daemon runs)."""
+def _switch_project(
+    home: Path, project: str, action: str, done: str, offline: Callable[[sqlite3.Connection], object] | None
+) -> int:
+    """POST /api/project/<action>/<project>; without a daemon, ``offline`` writes the database (None: nothing to do)."""
     if not _project_exists(home, project):
         return 1
-    from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
-
-    resp, mode = master_mutation(home, f"/api/project/pause/{project}")
-    if mode == "unreachable":
-        return EXIT_UNREACHABLE
-    if mode == "master":
-        if not resp.get("ok"):
-            print(f"Error: {resp.get('error', 'failed')}", file=sys.stderr)
-            return 1
-    else:
-        from tqdaemon.db import open_db, set_project_paused
-
-        db = open_db(_db(home))
-        set_project_paused(db, project, True)
-        db.close()
-    print(f"Project {project} paused (scheduler will skip its queued tasks).")
-    return 0
-
-
-def cmd_resume_project(home: Path, project: str) -> int:
-    """Resume a paused project."""
-    if not _project_exists(home, project):
-        return 1
-    from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
-
-    resp, mode = master_mutation(home, f"/api/project/resume/{project}")
-    if mode == "unreachable":
-        return EXIT_UNREACHABLE
-    if mode == "master":
-        if not resp.get("ok"):
-            print(f"Error: {resp.get('error', 'failed')}", file=sys.stderr)
-            return 1
-    else:
-        from tqdaemon.db import open_db, set_project_paused
-
-        db = open_db(_db(home))
-        set_project_paused(db, project, False)
-        db.close()
-    print(f"Project {project} resumed.")
-    return 0
-
-
-def cmd_freeze(home: Path, project: str) -> int:
-    """W6.1: Freeze a project — scheduler completely skips it (stronger than pause)."""
-    if not _project_exists(home, project):
-        return 1
-    from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
-
-    resp, mode = master_mutation(home, f"/api/project/freeze/{project}")
-    if mode == "unreachable":
-        return EXIT_UNREACHABLE
-    if mode == "master":
-        if not resp.get("ok"):
-            print(f"Error: {resp.get('error', 'failed')}", file=sys.stderr)
-            return 1
-    else:
-        from tqdaemon.db import open_db, set_project_frozen
-
-        db = open_db(_db(home))
-        set_project_frozen(db, project, True)
-        db.close()
-    print(f"Project {project} frozen. Use 'tq unfreeze {project}' to resume scheduling.")
-    return 0
-
-
-def cmd_unfreeze(home: Path, project: str) -> int:
-    """W6.1: Unfreeze a project."""
-    if not _project_exists(home, project):
-        return 1
-    from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
-
-    resp, mode = master_mutation(home, f"/api/project/unfreeze/{project}")
-    if mode == "unreachable":
-        return EXIT_UNREACHABLE
-    if mode == "master":
-        if not resp.get("ok"):
-            print(f"Error: {resp.get('error', 'failed')}", file=sys.stderr)
-            return 1
-    else:
-        from tqdaemon.db import open_db, set_project_frozen
-
-        db = open_db(_db(home))
-        set_project_frozen(db, project, False)
-        db.close()
-    print(f"Project {project} unfrozen.")
-    return 0
-
-
-def cmd_release(home: Path, project: str) -> int:
-    """F-240: drop the daemon's queue-dir watch so the project folder can be renamed."""
-    if not _project_exists(home, project):
-        return 1
-    from tqdaemon._cli_helpers import EXIT_UNREACHABLE, master_mutation
-
-    resp, mode = master_mutation(home, f"/api/project/release/{project}")
+    resp, mode = master_mutation(home, f"/api/project/{action}/{project}")
     if mode == "unreachable":
         return EXIT_UNREACHABLE
     if mode == "master":
         if not resp or not resp.get("ok"):
             print(f"Error: {(resp or {}).get('error', 'failed')}", file=sys.stderr)
             return 1
-        print(f"Project {project} released (queue-dir watch dropped; safe to rename the folder).")
+    elif offline is None:
+        print(f"Project {project}: no daemon running — nothing to {action} (rename is already free).")
         return 0
-    # Offline: nothing holds a watch.
-    print(f"Project {project}: no daemon running — nothing to release (rename is already free).")
+    else:
+        db = open_db(_db(home))
+        try:
+            offline(db)
+        finally:
+            db.close()
+    print(done)
     return 0
+
+
+def cmd_pause(home: Path, project: str) -> int:
+    """Pause a project: the scheduler skips its queued tasks."""
+    done = f"Project {project} paused (scheduler will skip its queued tasks)."
+    return _switch_project(home, project, "pause", done, lambda db: set_project_paused(db, project, True))
+
+
+def cmd_resume_project(home: Path, project: str) -> int:
+    """Resume a paused project."""
+    done = f"Project {project} resumed."
+    return _switch_project(home, project, "resume", done, lambda db: set_project_paused(db, project, False))
+
+
+def cmd_freeze(home: Path, project: str) -> int:
+    """Freeze a project: the scheduler completely skips it (stronger than pause)."""
+    done = f"Project {project} frozen. Use 'tq unfreeze {project}' to resume scheduling."
+    return _switch_project(home, project, "freeze", done, lambda db: set_project_frozen(db, project, True))
+
+
+def cmd_unfreeze(home: Path, project: str) -> int:
+    """Unfreeze a project."""
+    done = f"Project {project} unfrozen."
+    return _switch_project(home, project, "unfreeze", done, lambda db: set_project_frozen(db, project, False))
+
+
+def cmd_release(home: Path, project: str) -> int:
+    """F-240: drop the daemon's queue-dir watch so the project folder can be renamed."""
+    done = f"Project {project} released (queue-dir watch dropped; safe to rename the folder)."
+    return _switch_project(home, project, "release", done, None)
 
 
 def _print_rename(resp: dict, *, dry_run: bool) -> None:

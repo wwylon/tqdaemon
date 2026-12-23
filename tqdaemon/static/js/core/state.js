@@ -24,11 +24,15 @@ export const S = {
   selectedProject: 'all',
   selectedProjects: [],   // multi-check project chips (empty = all in set scope)
   cpuTotalCores: 0,
-  queueStatusFilter: 'all',
+  health: null,           // last health answer (core/refresh.js), read by the Needs you line
+  openViewMissing: false,  // the daemon is older than this page and does not know status=open
+  queueFolded: [],         // queue sections shown as a heading only (queueGroupOf names)
+  queueStatusFilter: 'open',  // 'open' = everything except completed, disabled, cancelled
   historyStatusFilter: 'all',
   queueProjectFilter: 'all',
   queueActiveOnly: false,
   queueNewFailedOnly: false,
+  projBarExpanded: false,   // project chips: all of them, with a search box
   tagFilter: null,
   groupFilter: null,
   setFilter: null,          // project-set path or __unset__; null = all sets
@@ -64,7 +68,6 @@ export const S = {
   expandedLogs: {},      // run log panels, key = panel prefix + run_id (d:/q:/qc:/h:)
   logSseMap: {},         // live log EventSources by runId (queue panel)
   cardLogSseMap: {},     // live log EventSources by runId (run cards)
-  dashLogSseMap: {},     // live log EventSources by runId (dashboard) — F-257
   expandedHistory: {},   // per-task run history panels, key = project/task_id
   _histGen: {},          // F-133: generation tokens for async history panels
   _groupChipScope: '',   // F-174: last project scope used for /api/groups chip fetch
@@ -85,7 +88,7 @@ export const S = {
   dashboardEtagUrl: '',
   lastRefreshTime: null,
   lastDataVersion: null,
-  dashStatsByKey: {},
+  fleetRunning: null,       // running tasks of every project (live stream), for the sidebar load
   // Per-view state (every S field is declared here; views only assign).
   systemAlerts: [],       // alerts tab: /api/alerts/system rows
   auditRows: [],          // audit tab rows (for export)

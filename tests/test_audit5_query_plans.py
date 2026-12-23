@@ -9,7 +9,7 @@ import pytest
 from tqdaemon.db import open_db
 
 HOT_QUERIES = {
-    "count_open": "SELECT COUNT(*) FROM messages WHERE acked_at IS NULL AND severity != 'info'",
+    "count_open": "SELECT COUNT(*) FROM messages WHERE acked_at IS NULL AND severity = 'action'",
     "cron_scan": "SELECT project, task_id FROM tasks WHERE schedule IS NOT NULL AND schedule != '' AND schedule != 'null'",
     "my_projects": "SELECT DISTINCT project FROM tasks WHERE started_by = 'x' OR submitted_by = 'x' ORDER BY project",
 }

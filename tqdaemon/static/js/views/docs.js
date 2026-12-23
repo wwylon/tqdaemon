@@ -146,7 +146,7 @@ export function tqOpenGuide(id, section) {
   tqCloseShortcuts();
   S.docsCurrentId = id || 'web-ui';
   S.docsSectionId = section || null;
-  const btn = document.querySelector('#side-nav button[data-tab="docs"]');
+  const btn = document.querySelector('nav button[data-tab="docs"]');
   if (btn) tab('docs', btn);
   else loadDoc(S.docsCurrentId, { section: S.docsSectionId });
 }

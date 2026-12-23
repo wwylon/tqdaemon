@@ -13,12 +13,12 @@ def test_merged_state_prefers_url_then_local_storage_then_defaults():
 const { g } = await setup({ app: true });
 await g.flush();
 const r = {};
-['tq_last_tab','tq_project','tq_status','tq_queue_active','tq_tag','tq_last_doc'].forEach(k => g.localStorage.removeItem(k));
+['tq_last_tab','tq_project','tq_queue_status','tq_queue_active','tq_tag','tq_last_doc'].forEach(k => g.localStorage.removeItem(k));
 g.location.search = '';
 r.defaults = g._mergedUiState();
 g.localStorage.setItem('tq_last_tab', 'audit');
 g.localStorage.setItem('tq_project', 'pp');
-g.localStorage.setItem('tq_status', 'failed');
+g.localStorage.setItem('tq_queue_status', 'failed');
 g.localStorage.setItem('tq_queue_active', '1');
 g.localStorage.setItem('tq_tag', 'gpu');
 g.localStorage.setItem('tq_last_doc', 'cli');
@@ -34,7 +34,7 @@ console.log('RESULT:' + JSON.stringify(r));
     assert out["defaults"] == {
         "tab": "queue",
         "project": "all",
-        "status": "all",
+        "status": "open",
         "active": False,
         "q": "",
         "group": None,
@@ -124,7 +124,7 @@ g.fetches.length = 0;
 g._applyUiVars({ project: 'px', status: 'failed', q: 'zz', group: 'g1', tag: 't1', doc: 'd', section: 's', active: true });
 r.state = [S.selectedProject, S.queueProjectFilter, S.queueStatusFilter, S.groupFilter, S.tagFilter, S.docsCurrentId, S.docsSectionId, S.queueActiveOnly];
 r.search = doc.getElementById('queue-search').value;
-r.stored = ['tq_project', 'tq_status', 'tq_tag', 'tq_last_doc'].map(k => g.localStorage.getItem(k));
+r.stored = ['tq_project', 'tq_queue_status', 'tq_tag', 'tq_last_doc'].map(k => g.localStorage.getItem(k));
 r.fetched = g.fetches.map(f => f.url);
 g._applyUiVars({ project: 'all', active: true });
 r.all = [S.selectedProject, S.queueActiveOnly, S.groupFilter, S.queueStatusFilter];
@@ -137,7 +137,7 @@ console.log('RESULT:' + JSON.stringify(r));
         and out["stored"] == ["px", "failed", "t1", "d"]
         and not any(u.startswith("/api/status") for u in out["fetched"])
     )
-    assert out["all"] == ["all", True, None, "all"]
+    assert out["all"] == ["all", True, None, "open"]
 
 
 def test_set_project_resets_filters_refreshes_and_syncs_url_chips_and_waiters():

@@ -6,11 +6,12 @@ import json
 import os
 import sqlite3
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from tqdaemon._time import _now as _now_iso
+from tqdaemon.jsonutil import parse_json_obj
 
 UTC = UTC
 
@@ -143,6 +144,39 @@ def prune_runs(
         total_rows += len(run_ids)
 
     return {"runs_deleted": total_rows}
+
+
+OLD_CURVE_DAYS = 30
+OLD_CURVE_POINTS = 12
+
+
+def thin_old_metric_curves(conn: sqlite3.Connection, *, days: int = OLD_CURVE_DAYS) -> int:
+    """Keep at most OLD_CURVE_POINTS samples of each metric curve of runs finished ``days`` ago; returns runs changed.
+
+    Only the small curve in the task drawer loses detail: final metric values are separate and stay as they are.
+    """
+    rows = conn.execute(
+        "SELECT run_id, metrics_json FROM runs WHERE length(metrics_json) > 1000 "
+        "AND finished_at IS NOT NULL AND finished_at < ?",
+        ((datetime.now(UTC) - timedelta(days=days)).isoformat(),),
+    ).fetchall()
+    changed: list[tuple[str, int]] = []
+    for run_id, raw in rows:
+        payload = parse_json_obj(raw)
+        series = payload.get("_series")
+        if not isinstance(series, dict):
+            continue
+        long = {k: v for k, v in series.items() if isinstance(v, list) and len(v) > OLD_CURVE_POINTS}
+        if not long:
+            continue
+        for key, points in long.items():
+            step = (len(points) - 1) / (OLD_CURVE_POINTS - 1)
+            series[key] = [points[round(i * step)] for i in range(OLD_CURVE_POINTS)]
+        changed.append((json.dumps(payload), run_id))
+    for start in range(0, len(changed), 100):  # short write transactions: the scheduler shares this database
+        conn.executemany("UPDATE runs SET metrics_json = ? WHERE run_id = ?", changed[start : start + 100])
+        conn.commit()
+    return len(changed)
 
 
 def prune_audit(conn, config: dict[str, Any], *, dry_run: bool = True) -> dict[str, Any]:

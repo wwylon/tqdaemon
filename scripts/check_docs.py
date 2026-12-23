@@ -87,13 +87,13 @@ def _flat_keys(d: dict, pre: str = "") -> set[str]:
     return out
 
 
-# Wave G: catalogues that may lag behind en.json (pseudo-locale used for layout testing only).
-LOCALES_ALLOWED_MISSING = {"en-XX.json"}
+# Wave G: catalogues that may lag behind en.json: the pseudo-locale is a local, git-ignored file generated for layout tests.
+LOCALES_ALLOWED_STALE = {"en-XX.json"}
 
 
 def check_locales() -> list[str]:
-    """Every catalogue parses, has no key en.json lacks (a typo or a removed string), and - except the pseudo-locale -
-    is complete. `llm-localizator ... --only-missing` fills gaps."""
+    """Every catalogue parses and - except the pseudo-locale - is complete and has no key en.json lacks (a typo or a
+    removed string). `llm-localizator ... --only-missing` fills gaps."""
     errors: list[str] = []
     en = _flat_keys(json.loads((LOCALES / "en.json").read_text(encoding="utf-8")))
     for loc in sorted(LOCALES.glob("*.json")):
@@ -102,11 +102,13 @@ def check_locales() -> list[str]:
         except (OSError, ValueError) as exc:
             errors.append(f"{loc.name}: {exc}")
             continue
+        if loc.name in LOCALES_ALLOWED_STALE:
+            continue
         extra = sorted(keys - en)
         if extra:
             errors.append(f"{loc.name}: {len(extra)} key(s) not in en.json, e.g. {extra[:3]}")
         missing = en - keys
-        if missing and loc.name not in LOCALES_ALLOWED_MISSING:
+        if missing:
             errors.append(f"{loc.name}: {len(missing)} key(s) missing, e.g. {sorted(missing)[:3]}")
     return errors
 
@@ -136,7 +138,7 @@ def untranslated_counts() -> dict[str, int]:
     en = _flat_values(json.loads((LOCALES / "en.json").read_text(encoding="utf-8")))
     counts: dict[str, int] = {}
     for loc in sorted(LOCALES.glob("*.json")):
-        if loc.name == "en.json" or loc.name in LOCALES_ALLOWED_MISSING:
+        if loc.name == "en.json" or loc.name in LOCALES_ALLOWED_STALE:
             continue
         vals = _flat_values(json.loads(loc.read_text(encoding="utf-8")))
         counts[loc.stem] = sum(

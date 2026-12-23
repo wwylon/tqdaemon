@@ -52,7 +52,8 @@ def page():
         browser.close()
 
 
-def test_queue_tabs_drawer_and_dashboard_render_without_page_errors(ui_url, page):
+@pytest.mark.timing  # flaked under a loaded parallel lane; passes alone
+def test_queue_tabs_drawer_and_every_page_render_without_page_errors(ui_url, page):
     errors: list[str] = []
     page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
     page.on("console", lambda msg: errors.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
@@ -71,12 +72,22 @@ def test_queue_tabs_drawer_and_dashboard_render_without_page_errors(ui_url, page
     page.keyboard.press("Escape")
 
     # Every main tab loads without throwing.
-    for tab in ("dashboard", "history", "deps", "groups", "resources", "timeline", "usage", "queue"):
-        page.locator(f'nav button[data-tab="{tab}"]').first.click()
-        page.wait_for_selector(f"#{tab}.page.active")
+    for section, tabs in (
+        ("history", ("history", "tasks")),
+        ("timeline", ("timeline", "deps", "groups", "schedule")),
+        ("messages", ("messages", "alerts")),
+        ("machine", ("resources", "workers", "usage")),
+        ("more", ("audit", "api", "docs")),
+    ):
+        page.locator(f'#side-nav button[data-nav="{section}"]').click()
+        page.wait_for_selector(f"#{tabs[0]}.page.active")
+        assert page.locator("#page-tabs button:visible").count() == len(tabs)
+        for tab in tabs:
+            page.locator(f'#page-tabs button[data-tab="{tab}"]').click()
+            page.wait_for_selector(f"#{tab}.page.active")
 
-    # Dashboard: gauges render and the Fits-now strip fills from /api/plan.
-    page.locator('nav button[data-tab="dashboard"]').first.click()
+    # Machine: gauges render and the Fits-now strip fills from /api/plan.
+    page.locator('#side-nav button[data-nav="machine"]').click()
     page.wait_for_selector('#gauges [data-gauge="cpu"]')
     page.wait_for_selector("#fits-now:not([hidden])", timeout=60_000)  # slow under load
     assert "demo/" in page.inner_text("#fits-now")

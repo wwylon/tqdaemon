@@ -1,4 +1,4 @@
-"""C-033: content-addressed skip for idempotent tasks."""
+"""C-033: content-addressed skip for tasks with cache: content."""
 
 from __future__ import annotations
 
@@ -46,8 +46,8 @@ def test_cache_skip_marks_completed(tmp_path: Path) -> None:
     inp.write_text("same", encoding="utf-8")
     db = open_db(tmp_path / "q.db")
     seed_queued_task(db, project="demo", task_id="t1")
-    db.execute(
-        "UPDATE tasks SET requires_paths = ?, idempotent = 1, command = 'true', args = '[]' "
+    db.execute(  # cache: content opts in; idempotent alone no longer skips
+        "UPDATE tasks SET requires_paths = ?, idempotent = 1, content_cache = 1, command = 'true', args = '[]' "
         "WHERE project = 'demo' AND task_id = 't1'",
         ('["in.txt"]',),
     )

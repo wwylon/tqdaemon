@@ -15,6 +15,7 @@ from typing import Any
 from tqdaemon import tick_profile as _tick_profile
 from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon.sse_ticket import is_stream_path, redeem_ticket
+from tqdaemon.yaml_sync import yaml_cache_stats
 
 from .context import HandlerContext
 from .deps import (
@@ -310,8 +311,8 @@ class Handler(
         if not getattr(tls, "conn", None):
             conn = _open_db(type(self)._db_path, migrate=False)
             # Read-side caches: keep hot pages in RAM so refreshes do not go to disk when the
-            # machine is busy (64 MiB page cache, 256 MiB mmap, in-memory sort temp tables).
-            for pragma in ("cache_size=-65536", "mmap_size=268435456", "temp_store=MEMORY"):
+            # machine is busy (16 MiB page cache per thread, 256 MiB mmap, in-memory sort temp tables).
+            for pragma in ("cache_size=-16384", "mmap_size=268435456", "temp_store=MEMORY"):
                 try:
                     conn.execute(f"PRAGMA {pragma}")
                 except (sqlite3.Error, AttributeError):  # AttributeError: test doubles
@@ -528,7 +529,7 @@ class Handler(
         try:
             self._retry_dead_notify(int(mid))
         except ValueError:
-            self._json({"ok": False, "error": "bad id"}, status=400)
+            self._error("bad id")
 
     def _post_legacy_retry(self, mid: str) -> None:
         # Wave E: thin-wrap legacy path onto the full /api/tasks/.../retry handler.
@@ -540,7 +541,7 @@ class Handler(
         """F-383: the cross-operator ownership check stop/hold/priority use; sends the 403 itself."""
         own_err = self._ownership_gate(proj, task_id, qs if qs is not None else self._query())
         if own_err:
-            self._json({"ok": False, "error": own_err}, status=403)
+            self._error(own_err, 403)
             return True
         return False
 
@@ -855,6 +856,18 @@ class Handler(
             return
         self._json(result)
 
+    def _error(self, message: str, status: int = 400) -> None:
+        """The error body every route uses: ``{"ok": false, "error": message}``."""
+        self._json({"ok": False, "error": message}, status=status)
+
+    def _path_id(self, raw: str) -> int | None:
+        """The numeric id in a path like ``/api/alerts/<id>``; None after answering 400."""
+        try:
+            return int(raw)
+        except ValueError:
+            self._error(f"bad id: {raw!r} is not a number")
+            return None
+
     def _json(self, data: Any, status: int = 200) -> None:
         if isinstance(data, dict) and "_http_status" in data:  # Wave E: a getter can mark a validation error
             data = dict(data)
@@ -909,13 +922,15 @@ def _record_request(h: Handler, t0: float) -> None:
         client = (h.headers.get("X-TQ-Client") or "").strip()
         if not client:
             client = "browser" if channel == "ui" else (h.headers.get("User-Agent") or "").split(" ")[0]
+        elapsed_ms = (_time.monotonic() - t0) * 1000.0
+        _tick_profile.record_api(f"{h.command} {tmpl}", elapsed_ms)
         ut.RECORDER.record(
             channel,
             f"{h.command} {tmpl}",
             client=client,
             operator=h.headers.get("X-TQ-Operator") or "",
             project=project,
-            ms=(_time.monotonic() - t0) * 1000.0,
+            ms=elapsed_ms,
             error_code=ut.error_for_status(getattr(h, "_tq_status", None)),
         )
         ut.RECORDER.maybe_flush(h._wconn)
@@ -938,7 +953,13 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
     "/static/help-bundle.en.json": lambda h: h._serve_file(_STATIC / "help-bundle.en.json", "application/json"),
     "/api/help": lambda h: h._serve_help_api(),
     "/api/status": lambda h: h._json(h._get_status()),
-    "/api/health": lambda h: h._json({**h._get_health(), "sse": _sse_stats_now(), "daemon": _tick_profile.snapshot()}),
+    "/api/health": lambda h: h._json(
+        {
+            **h._get_health(),
+            "sse": _sse_stats_now(),
+            "daemon": {**_tick_profile.snapshot(), "yaml_cache": yaml_cache_stats()},
+        }
+    ),
     "/api/dashboard": lambda h: h._get_dashboard_route(),
     "/api/queue": lambda h: h._json(h._get_queue()),
     "/api/tags": lambda h: h._get_tags_route(),
@@ -1160,6 +1181,7 @@ _POST_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/leases": lambda h: h._post_lease(),
     "/api/message-subscriptions": lambda h: h._post_message_subscription(),
     "/api/messages/ack-all": lambda h: h._post_messages_ack_all(),
+    "/api/messages/ack-kind": lambda h: h._post_messages_ack_kind(),
 }
 
 

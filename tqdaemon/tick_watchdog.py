@@ -185,6 +185,11 @@ def _foreign_listeners(port: int) -> list[tuple[int, str]]:
 
 def _probe_status(url: str, timeout: float) -> None:
     req = urllib.request.Request(url, method="GET")  # noqa: S310 - loopback self-probe only
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - loopback self-probe
-        if int(getattr(resp, "status", 200) or 200) >= 400:
-            raise urllib.error.HTTPError(url, int(resp.status), "bad status", resp.headers, None)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout):  # noqa: S310 - loopback self-probe
+            pass
+    except urllib.error.HTTPError as exc:
+        with exc:
+            # Token required or host not allowed: our server answered, so it is not stuck. A 404 is some other program.
+            if exc.code not in (401, 403, 421):
+                raise

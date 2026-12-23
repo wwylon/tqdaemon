@@ -415,32 +415,14 @@ def test_queue_view_render_empty_state_filters_and_flash():
     assert out["flashed"] == {"key": True, "cls": True, "timer": True} and out["reapplied"] and out["cols"] == 9
 
 
-def test_dashboard_view_stats_cache_history_toggle_and_workers_table():
+def test_workers_table():
     out = _run(rf"""
     globalThis.i18n = {{ t: k => k }};
-    globalThis.calls = [];
-    globalThis._fetchJson = async u => {{
-      calls.push(u);
-      if (u.includes('bad')) throw new Error('boom');
-      return {{ tasks: [{{ project: 'a', task_id: 't1', mean_sec: 120 }}, {{ project: 'a', task_id: 't2', p50_sec: 30 }}] }};
-    }};
-    globalThis._loadTaskRunHistoryHtml = async (p, t) => '<b>' + p + '/' + t + '</b>';
     globalThis.workerSync = () => {{}};
     const mkEl = () => ({{ innerHTML: '', textContent: '', style: {{}} }});
-    for (const id of ['d-hist-wrap-a-t1', 'd-histbtn-a-t1', 'd-hist-content-a-t1', 'workers-tbody']) els[id] = mkEl();
-    const m = await import({_imp("views/dashboard.js")});
+    els['workers-tbody'] = mkEl();
+    const m = await import({_imp("views/machine.js")});
     const {{ S }} = await import({_imp("core/state.js")});
-    const running = [{{ project: 'a', task_id: 't1' }}, {{ project: 'a', task_id: 't2' }}, {{ project: 'a', task_id: 't3' }},
-                     {{ project: 'bad', task_id: 'x' }}];
-    await m._ensureDashStats(running);
-    await m._ensureDashStats(running);   // cached: no new fetches
-    const stats = {{ n: calls.length, e1: m._dashExpectedSec('a', 't1'), e2: m._dashExpectedSec('a', 't2'),
-      e3: m._dashExpectedSec('a', 't3'), ex: m._dashExpectedSec('bad', 'x'), nullCached: S.dashStatsByKey['bad/x'] === null }};
-    await m.toggleDashHist('a', 't1');
-    const open = {{ html: els['d-hist-content-a-t1'].innerHTML, disp: els['d-hist-wrap-a-t1'].style.display,
-      btn: els['d-histbtn-a-t1'].textContent, key: Object.keys(S.expandedHistory) }};
-    await m.toggleDashHist('a', 't1');
-    const closed = {{ disp: els['d-hist-wrap-a-t1'].style.display, left: Object.keys(S.expandedHistory).length }};
     S.workers = []; S.status = {{ running: [{{ worker_id: 'w<1>', resources: {{ cpu_cores: 2, ram_gib: 1.5 }} }}] }}; S.queue = [];
     m.renderWorkers();
     const none = els['workers-tbody'].innerHTML;
@@ -448,11 +430,7 @@ def test_dashboard_view_stats_cache_history_toggle_and_workers_table():
       projects: '["a"]', tags: '[]', version: '1.0', version_ok: true }}];
     S.queue = [{{ project: 'a', status: 'queued' }}, {{ project: 'z', status: 'queued' }}];
     m.renderWorkers();
-    console.log(JSON.stringify({{ stats, open, closed, none, table: els['workers-tbody'].innerHTML }}));""")
-    s = out["stats"]
-    assert s["n"] == 2 and s["e1"] == 120 and s["e2"] == 30 and s["e3"] is None and s["ex"] is None and s["nullCached"]
-    assert out["open"] == {"html": "<b>a/t1</b>", "disp": "block", "btn": "btn.hideHistory", "key": ["a/t1"]}
-    assert out["closed"] == {"disp": "none", "left": 0}
+    console.log(JSON.stringify({{ none, table: els['workers-tbody'].innerHTML }}));""")
     assert "workers.noWorkers" in out["none"]
     t = out["table"]
     assert "w&lt;1&gt;" in t and "2/8" in t and "1.5/16.0 GB" in t and "dash.runQueued" in t and "workerSync" in t

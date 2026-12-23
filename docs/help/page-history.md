@@ -14,7 +14,7 @@ The list pages **20** runs at a time (Prev / Next move a fixed offset — the DO
 
 ## Comparing two runs
 
-Click **⇄ Compare** on one run row (or the **⇄** button on a dashboard history card), then on a second run. A dialog lists only the fields
+Click **⇄ Compare** on one run row (or the **⇄** button on a history card), then on a second run. A dialog lists only the fields
 that differ: status, exit code, wall time, peak CPU/RAM/VRAM, worker, package hash, command,
 effective arguments, environment variable **names** (values are never stored) and the numeric
 metrics. The same data is available from `GET /api/runs/<id>` and `GET /api/runs/diff?a=&b=`.

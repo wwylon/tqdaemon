@@ -30,11 +30,9 @@ from tqdaemon import config as tqconfig
 from tqdaemon._db_runs import update_run_metrics, update_run_progress
 from tqdaemon._db_tasks import (
     clear_control_file,
-    set_started_by,
     write_control_action,
 )
-from tqdaemon.content_cache import compute_content_fingerprint, task_wants_content_cache
-from tqdaemon.db import get_config
+from tqdaemon.db import get_config, open_db
 from tqdaemon.git_state import capture_git_state
 from tqdaemon.log_issues import (
     classify_log_line,
@@ -51,7 +49,9 @@ from tqdaemon.resources import (
     sidecar_name_hints,
     task_requires_gpu,
 )
-from tqdaemon.rows import row_resources
+from tqdaemon.rows import row_get, row_resources
+from tqdaemon.run_outcome import Followup, RunOutcome, emit_retrying
+from tqdaemon.taskspec import RESERVED_TASK_ENV
 
 _PCT_RE = re.compile(r"\((\d+(?:\.\d+)?)%\)")
 _TQ_METRIC_RE = re.compile(r"^TQ_METRIC\s+(\{.+\})\s*$")
@@ -128,6 +128,24 @@ _TAIL_POLL_MIN_SEC = 0.05
 _TAIL_POLL_MAX_SEC = 0.5
 
 
+_LINE_MAX = 64 * 1024  # characters: a task that never ends its line must not fill the daemon's memory
+
+
+def _store_git_state(db_path: Path, run_id: int, cwd: Path) -> None:
+    state = capture_git_state(cwd)
+    if state is None:
+        return
+    try:
+        conn = open_db(db_path, migrate=False)
+        try:
+            conn.execute("UPDATE runs SET git_state = ? WHERE run_id = ?", (state, run_id))
+            conn.commit()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as exc:
+        _log.warning("git state not recorded for run %s: %s", run_id, exc)
+
+
 class ActiveRun:
     """Manages a single running task subprocess."""
 
@@ -137,7 +155,7 @@ class ActiveRun:
         task_row,  # sqlite3.Row
         log_dir: Path,
         cwd: Path,
-        graceful_stop_sec: int = 30,
+        graceful_stop_sec: float = 30,
         db_path: Path | None = None,
     ) -> None:
         self.conn = conn
@@ -147,6 +165,7 @@ class ActiveRun:
         self.project: str = task_row["project"]
         self.task_id: str = task_row["task_id"]
         self.task_row = task_row
+        self.content_fingerprint: str | None = None  # set by the scheduler for cache: content
         self.log_dir = log_dir
         self.cwd = cwd
         self.graceful_stop_sec = graceful_stop_sec
@@ -227,7 +246,7 @@ class ActiveRun:
         run_row,
         log_dir: Path,
         cwd: Path,
-        graceful_stop_sec: int = 30,
+        graceful_stop_sec: float = 30,
         db_path: Path | None = None,
     ) -> ActiveRun:
         """Supervise a wrapper-started run left by a previous daemon (see tqdaemon.adopt).
@@ -387,6 +406,7 @@ class ActiveRun:
             self._thread = threading.Thread(target=self._stream_output, daemon=True)
             self._thread.start()
             self._record_pid()
+            self._record_fingerprint()
             self._record_git_state()
             self._notify_started()
             return None
@@ -447,23 +467,21 @@ class ActiveRun:
         self._metrics_file.unlink(missing_ok=True)
         self._metrics_offset = 0
         env["TQ_METRICS_PATH"] = str(self._metrics_file)
-        if os.environ.get("TQ_OPERATOR"):
-            env["TQ_OPERATOR"] = os.environ["TQ_OPERATOR"]
-            set_started_by(self.conn, self.project, self.task_id, os.environ["TQ_OPERATOR"])
+        # The daemon may have been started from an operator's shell: its own TQ_OPERATOR says nothing about this task.
+        env.pop("TQ_OPERATOR", None)
+        if self.task_row is not None and (owner := row_get(self.task_row, "started_by")):
+            env["TQ_OPERATOR"] = str(owner)
 
         # Merge task-level env overrides (from YAML env: block).
         # F-128 slim admit rows omit ``env`` — sqlite3.Row raises IndexError (not KeyError).
         task_env = getattr(self, "task_row", None)
         if task_env is not None:
             try:
-                from tqdaemon.rows import row_get
-
                 _task_env_raw = row_get(task_env, "env")
                 if _task_env_raw:
                     _task_env = json.loads(_task_env_raw)
                     if isinstance(_task_env, dict):
-                        _reserved = {"TQ_HOME", "TQ_PROJECT", "TQ_TASK_ID", "TQ_CONTROL_FILE"}
-                        env.update({str(k): str(v) for k, v in _task_env.items() if str(k) not in _reserved})
+                        env.update({str(k): str(v) for k, v in _task_env.items() if str(k) not in RESERVED_TASK_ENV})
             except (KeyError, IndexError, TypeError, ValueError):
                 pass
         return env
@@ -661,15 +679,23 @@ class ActiveRun:
             except (OSError, ValueError):
                 pass
 
-    def _record_git_state(self) -> None:
-        state = capture_git_state(self.cwd)
-        if state is None:
+    def _record_fingerprint(self) -> None:
+        """Digest of the inputs this run started from; the cache reads it once the run is completed."""
+        if not self.content_fingerprint:
             return
         try:
-            self.conn.execute("UPDATE runs SET git_state = ? WHERE run_id = ?", (state, self.run_id))
+            self.conn.execute(
+                "UPDATE runs SET content_fingerprint = ? WHERE run_id = ?", (self.content_fingerprint, self.run_id)
+            )
             self.conn.commit()
         except sqlite3.Error as exc:
-            _log.warning("git state not recorded for run %s: %s", self.run_id, exc)
+            _log.warning("content fingerprint not recorded for run %s: %s", self.run_id, exc)
+
+    def _record_git_state(self) -> None:
+        """Store commit / branch / dirty for this run from a thread: git can take seconds on a busy disk."""
+        if self.db_path and self.run_id:
+            args = (Path(self.db_path), int(self.run_id), Path(self.cwd))
+            threading.Thread(target=_store_git_state, args=args, daemon=True, name=f"tq-git-{self.run_id}").start()
 
     def idle_sec(self) -> float:
         """Seconds since the last line of output was received."""
@@ -780,7 +806,7 @@ class ActiveRun:
                     rf.seek(0, os.SEEK_END)
                 idle_sleep = _TAIL_POLL_MIN_SEC
                 while True:
-                    line = rf.readline()
+                    line = rf.readline(_LINE_MAX)
                     if line:
                         idle_sleep = _TAIL_POLL_MIN_SEC
                         if not line.endswith("\n"):
@@ -792,6 +818,10 @@ class ActiveRun:
                                     if chunk.strip():
                                         self._handle_output_line(chunk + "\n", stamped=False)
                                 pending = parts[-1]
+                            if len(pending) >= _LINE_MAX:  # no line end at all: do not collect the whole output
+                                self._handle_output_line(pending + "\n", stamped=False)
+                                pending = ""
+                                continue
                             time.sleep(0.05)
                             continue
                         line, pending = pending + line, ""
@@ -799,7 +829,7 @@ class ActiveRun:
                         continue
                     if self.proc.poll() is not None:
                         while True:
-                            line = rf.readline()
+                            line = rf.readline(_LINE_MAX)
                             if not line:
                                 break
                             line, pending = pending + line, ""
@@ -824,7 +854,7 @@ class ActiveRun:
         assert self.proc and self.proc.stdout
         crashed = False
         try:
-            for line in self.proc.stdout:
+            while line := self.proc.stdout.readline(_LINE_MAX):
                 self._handle_output_line(line, stamped=True)
         except Exception as exc:  # noqa: BLE001 - reader thread guard: a crash must still finalize the run
             # A crash here (e.g. a stdout decode error -- see the explicit
@@ -916,8 +946,14 @@ class ActiveRun:
         last_error_code: str | None = None,
         stopped_by: str | None = None,
         only_if_running: bool = False,
-    ) -> None:
-        """Called when the run is done. Writes final DB state."""
+        followup: Followup | None = None,
+    ) -> RunOutcome | None:
+        """Called when the run is done: write the final DB state, then notify and run hooks.
+
+        Returns how the run was recorded (a missing required artifact turns ``completed`` into ``failed``), or None
+        when it was not running any more. A run that ``followup`` re-queued is reported as retrying, not as ended:
+        no terminal notification and no on_fail.
+        """
         from tqdaemon.notify import emit_task_notify
 
         code = self._exit_code if self._exit_code is not None else -1
@@ -972,20 +1008,10 @@ class ActiveRun:
             # A rich block_reason already set by the daemon (e.g. RAM/VRAM stop) is kept.
             clear_task_error=(not last_error_code and status in ("completed", "suspended")),
             clear_stop=True,
+            followup=followup,
         ):
-            return
-        # C-033: stamp content fingerprint on green idempotent runs for later cache skip.
-        if status == "completed" and self.run_id:
-            try:
-                if task_wants_content_cache(self.task_row):
-                    fp = compute_content_fingerprint(self.cwd, self.task_row)
-                    self.conn.execute(
-                        "UPDATE runs SET content_fingerprint = ? WHERE run_id = ?",
-                        (fp, self.run_id),
-                    )
-                    self.conn.commit()
-            except Exception:  # noqa: BLE001 - fingerprint is advisory
-                _log.debug("content fingerprint stamp failed", exc_info=True)
+            return None
+        outcome = RunOutcome(status, last_error_code, requeued=followup is not None and followup.requeued)
         if self.db_path:
             clear_control_file(Path(self.db_path).parent, self.project, self.task_id)
         if self._exit_file is not None:
@@ -994,7 +1020,12 @@ class ActiveRun:
             self._metrics_file.unlink(missing_ok=True)  # its content is on the run row now
 
         home, note, stop_reason = self._finalize_notify_context(code, last_error_code)
-        emit_task_notify(home, status=status, stop_reason=stop_reason, **note)
+        if outcome.requeued:
+            emit_retrying(
+                home, self.project, self.task_id, status=status, run_id=self.run_id, error_code=last_error_code
+            )
+        else:
+            emit_task_notify(home, status=status, stop_reason=stop_reason, **note)
 
         # on_complete / on_fail / rearm_on / teardown (shared with remote finalize)
         from tqdaemon.finalize_hooks import apply_finalize_wake_hooks
@@ -1006,12 +1037,14 @@ class ActiveRun:
             status,
             task_row=self.task_row,
             run_teardown=True,
+            requeued=outcome.requeued,
         )
 
         # F-335: the `notify_on_attention` hook that lived here passed a pseudo-status ("attention:failed") that is
         # not terminal, so emit_task_notify returned at once - it never fired. failed/interrupted already notify
         # through notify_url and the project messages (task.failed / task.stopped), and "blocked" is not a final
         # run status. The setting stays accepted (existing configs) but does nothing.
+        return outcome
 
     def _finalize_notify_context(self, code: int | None, last_error_code: str | None) -> tuple[Path, dict, str | None]:
         """(home, emit_task_notify kwargs, stop_reason) for the terminal notifications."""

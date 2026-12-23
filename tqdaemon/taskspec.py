@@ -46,6 +46,7 @@ _KNOWN_YAML_KEYS = frozenset(
         "suite",
         "env",
         "idempotent",
+        "cache",
         "execution_semantics",
         "metadata",
         "dry_run",
@@ -86,6 +87,19 @@ _KNOWN_YAML_KEYS = frozenset(
 )
 
 # Device names Windows refuses as file names (task ids become log/control file names).
+# Variables tq sets for every task; a YAML ``env:`` block cannot replace them.
+RESERVED_TASK_ENV = frozenset(
+    {
+        "TQ_HOME",
+        "TQ_PROJECT",
+        "TQ_TASK_ID",
+        "TQ_CONTROL_FILE",
+        "TQ_METRICS_PATH",
+        "TQ_WORKSPACE",
+        "TQ_PACKAGE_HASH",
+    }
+)
+
 WIN_RESERVED_NAMES = frozenset(
     {
         "CON",
@@ -353,12 +367,20 @@ def _parse_command(raw: dict, path: Path, project: Project) -> Path:
 
 def _parse_semantics(raw: dict, path: Path) -> tuple[str, bool]:
     """(execution_semantics, idempotent) with the idempotent column kept in sync."""
-    from tqdaemon.fencing import resolve_execution_semantics, semantics_implies_idempotent
+    from tqdaemon.fencing import SEM_AT_MOST_ONCE, resolve_execution_semantics, semantics_implies_idempotent
 
     idempotent_flag = bool(raw.get("idempotent", False))
+    declared = raw.get("execution_semantics")
+    # A written ``idempotent: false`` (a release, say) means "not safe to repeat", so tq must not restart it by
+    # itself. A file that says nothing keeps the restartable default, and so does one that can resume.
+    resumes = (
+        raw.get("resume_args") or raw.get("preemptible") or str(raw.get("class") or "").strip().lower() == "scavenger"
+    )
+    if not declared and raw.get("idempotent") is False and not resumes:
+        declared = SEM_AT_MOST_ONCE
     try:
         execution_semantics = resolve_execution_semantics(
-            raw.get("execution_semantics"),
+            declared,
             idempotent=idempotent_flag,
         )
     except ValueError as e:
@@ -456,6 +478,22 @@ PREEMPT_DEFAULTS: dict[str, Any] = {
     "min_runtime_sec": 600,
 }
 _PREEMPT_MODES = ("suspend", "at_checkpoint")
+
+
+def _parse_cache(raw: dict, path: Path, execution_semantics: str) -> bool:
+    """``cache: content`` opts an idempotent task into the content cache (skip when inputs match the last green run).
+
+    Off by default: the fingerprint covers command, args and ``requires_paths`` files only, not env, databases
+    or network data, so a task that reads anything else must not be skipped (globeflo, 2026-12-21).
+    """
+    value = raw.get("cache")
+    if value is None or value is False or str(value).strip().lower() in ("", "off", "none", "false"):
+        return False
+    if str(value).strip().lower() != "content":
+        raise ValueError(f"{path.name}: cache must be 'content' or 'off', got {value!r}")
+    if not raw.get("idempotent") and execution_semantics != "idempotent":
+        raise ValueError(f"{path.name}: cache: content needs idempotent: true (a skipped run must be safe to skip)")
+    return True
 
 
 def _parse_preempt(raw: dict, path: Path, execution_semantics: str) -> dict[str, Any]:
@@ -698,6 +736,7 @@ def _parse_raw_task_dict(
         min_trust=min_trust,
         task_class=task_class,
         preempt=_parse_preempt(raw, path, execution_semantics),
+        content_cache=_parse_cache(raw, path, execution_semantics),
         on_dependency_failure=on_dep_failure,
         negative_exit_codes=negative_exit_codes,
         on_dependency_negative=on_dep_negative,
@@ -733,6 +772,7 @@ def parse_task_yaml_many(
     project: Project,
     *,
     allow_remote_notify: bool = False,
+    text: str | None = None,
 ) -> list[QueueTask]:
     """R10: Parse a YAML file, expanding `matrix:` or multi-document format into multiple QueueTask objects.
 
@@ -741,9 +781,10 @@ def parse_task_yaml_many(
     With `---`-separated documents, returns one task per document (multi-document format).
     Task IDs become `{base_id}_{key}{value}` (single axis) or `{base_id}_{idx}` (multi-axis).
     Each matrix value is appended to `args` as `--{key}={value}` and stored in `metadata`.
+    ``text``: the file's content when the caller has read it already.
     """
 
-    docs = _load_yaml_docs(path.read_text(encoding="utf-8"))
+    docs = _load_yaml_docs(path.read_text(encoding="utf-8") if text is None else text)
 
     # Multi-document YAML: each --- document is an independent task.
     if len(docs) > 1:

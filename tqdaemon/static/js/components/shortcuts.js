@@ -121,7 +121,7 @@ export function tqHandleKey(e) {
   if (e.key === 'a') { tqToggleSelectVisible(true); return; }
   if (e.key === 'f') {
     // Failure triage: toggle the Failed filter (then j/k, e for the log, r to retry).
-    const next = S.queueStatusFilter === 'failed' ? 'all' : 'failed';
+    const next = S.queueStatusFilter === 'failed' ? 'open' : 'failed';
     setQueueFilter(next, document.querySelector(`.filter-chip[data-status="${next}"]`));
     return;
   }

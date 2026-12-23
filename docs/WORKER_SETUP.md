@@ -407,7 +407,7 @@ Remote logs stream to the master during the run (`POST /api/worker/log-chunk`). 
 | `transfer` | Push/pull files (≤64 MiB upload); not multi-GB |
 | Allowlisted file sync | `<project>/.tqdaemon/project.yaml` `sync.push` + `tq resync` |
 | `execution_semantics` | Lease loss → re-queue vs `unknown` |
-| `resume_args` | Resume after interrupt when last run was interrupted |
+| `resume_args` | Used when the last run was interrupted, suspended or stopped; for `checkpointable` tasks also after a failed run |
 
 Full field reference: [task_standards.md](task_standards.md).
 

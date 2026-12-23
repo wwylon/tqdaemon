@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,18 +34,16 @@ from tqdaemon._db_tasks import (
     set_task_error,
 )
 from tqdaemon.backoff import backoff_left_bulk as _backoff_left_bulk
-from tqdaemon.content_cache import try_content_cache_skip
+from tqdaemon.content_cache import fingerprint_before_start, task_wants_content_cache, try_content_cache_skip
 from tqdaemon.db import (
     get_config,
 )
 from tqdaemon.dbtxn import rollback_quietly
 from tqdaemon.estimate import estimate_task_resources
+from tqdaemon.fencing import continues_from_checkpoint
 from tqdaemon.jsonutil import json_list
 from tqdaemon.models import (
     STATUS_FAILED,
-    STATUS_INTERRUPTED,
-    STATUS_STOPPED,
-    STATUS_SUSPENDED,
     task_key,
 )
 from tqdaemon.operator_quotas import (
@@ -55,10 +54,12 @@ from tqdaemon.operator_quotas import (
 from tqdaemon.project_limits import set_paths_from_projects as _spfp
 from tqdaemon.resources import (
     ResourceBudget,
+    gpu_first_active,
     ram_used_gib,
 )
 from tqdaemon.rows import has_col, row_resources
 from tqdaemon.runner import ActiveRun
+from tqdaemon.sched_score import order_queued
 from tqdaemon.victim import pick_victim
 
 RunKey = tuple[str, str]
@@ -77,6 +78,7 @@ _estimate_lock = threading.Lock()
 
 
 from tqdaemon._time import _now, _ts
+from tqdaemon.admit_context import AdmitProjectCaches, load_fairshare_candidates
 from tqdaemon.config import cfg_bool
 from tqdaemon.filters import (  # noqa: F401 - re-exported for existing callers
     MASTER_NODE_ID,
@@ -122,6 +124,7 @@ from tqdaemon.filters import (  # noqa: F401 - re-exported for existing callers
 )
 from tqdaemon.netutil import ProbeBlocked, check_probe_url, probe_get
 from tqdaemon.rows import row_get
+from tqdaemon.set_caps import SetCapChecker
 
 
 def _note_block(
@@ -714,7 +717,7 @@ def worker_slot_reserved_many(
         totals[worker_id][0] += cpu
         totals[worker_id][1] += ram
         totals[worker_id][2] += vram
-    return {worker_id: tuple(values) for worker_id, values in totals.items()}
+    return {worker_id: (cpu, ram, vram) for worker_id, (cpu, ram, vram) in totals.items()}
 
 
 def dep_status_from_conn(conn: sqlite3.Connection, project: str, task_id: str) -> str | None:
@@ -787,7 +790,10 @@ def _shared_estimate_cache(conn: sqlite3.Connection) -> dict:
                 _estimate_cross_tick = {
                     k: v
                     for k, v in _estimate_cross_tick.items()
-                    if k[:2] not in _changed_keys and v.get("source") not in ("sibling", "group")
+                    # Proxy entries (estimate._proxy_peaks, tuple values) borrow other tasks' history: drop them too.
+                    if isinstance(v, dict)
+                    and k[:2] not in _changed_keys
+                    and v.get("source") not in ("sibling", "group")
                 }
             else:
                 _estimate_cross_tick = {}
@@ -1061,11 +1067,20 @@ def _start_local_run(conn, home: Path, project, row, key, use_resume: bool, grac
     full = get_task(conn, row["project"], row["task_id"])
     if full is not None:
         row = full
-    # C-033: idempotent content-addressed skip before spawn.
-    skipped = try_content_cache_skip(conn, row["project"], row["task_id"], root=project.root)
+    # C-033: content-addressed skip before spawn (opt-in: YAML cache: content; an explicit retry bypasses it).
+    # The inputs are hashed before the start: a file that changes while the task runs must not count as seen.
+    fingerprint = None
+    if task_wants_content_cache(row):
+        ready, fingerprint = fingerprint_before_start(project.root, row)
+        if not ready:
+            return None  # large inputs, still hashing off the tick; the task stays queued
+    skipped = fingerprint and try_content_cache_skip(
+        conn, row["project"], row["task_id"], root=project.root, fingerprint=fingerprint
+    )
     if skipped:
         print(
-            f"[queue] {_ts()} OK {task_key(*key)} -> completed (cache hit) [{tqerr.RUN_CACHE_HIT}]",
+            f"[queue] {_ts()} OK {task_key(*key)} -> completed (cache: content, inputs unchanged; "
+            f"tq retry runs it) [{tqerr.RUN_CACHE_HIT}]",
             flush=True,
         )
         return None
@@ -1078,6 +1093,9 @@ def _start_local_run(conn, home: Path, project, row, key, use_resume: bool, grac
         db_path=tqconfig.db_path(home),
     )
     run.adoptable = cfg_bool(get_config(conn), "adopt_on_restart")
+    run.content_fingerprint = (
+        None if _row_get(row, "args_override") else fingerprint
+    )  # other args: not this task's result
     err = run.start(use_resume=use_resume)
     if not err:
         return run
@@ -1561,87 +1579,87 @@ class _AdmitPass:
     ``_local_admit_queued_body``; ``_admit_candidate`` reads it and mutates the shared
     objects (budget, occ, caches) and ``_admitted_this_tick``."""
 
-    _admit_caches: Any
-    _admitted_this_tick: Any
-    _all_limits: Any
-    _attempt_counts: Any
-    _backoff_by_key: Any
-    _contended_by: Any
-    _default_ram: Any
-    _dep_lookup: Any
-    _drain: Any
-    _est_cache: Any
-    _exact_checked: Any
-    _exact_peaks: Any
-    _exhausted: Any
-    _frozen_cache: Any
-    _last_runs: Any
-    _max_per_tick: Any
-    _max_unknown: Any
-    _nb: Any
-    _op_failed: Any
-    _op_gpu_hours: Any
-    _op_wall_hours: Any
-    _p6_hold_key: Any
-    _p6_hold_ram: Any
-    _p6_hold_vram: Any
-    _paused_cache: Any
-    _predict_runs: Any
-    _proj_limits_cache: Any
-    _queued_by_proj: Any
-    _scav_keys: Any
-    _set_checker: Any
-    _settle_sec: Any
-    _settle_window: Any
-    _settled_unknown_footprint: Any
-    _shadow: Any
-    _svc_background: Any
-    _svc_cache: Any
-    _unload_url: Any
-    _vram_ps_models: Any
-    active_runs: Any
-    admit_frozen: Any
-    admit_frozen_reason: Any
-    budget: Any
-    cfg: Any
-    conn: Any
-    g_max_cpu: Any
-    g_max_ram: Any
-    graceful_stop: Any
-    home: Any
-    host_cpu_blocked: Any
-    host_cpu_reason: Any
-    local_node: Any
-    max_conc: Any
-    max_tasks: Any
-    occ: Any
-    online_workers: Any
-    projects: Any
-    queued: Any
-    reservation_state: Any
-    shutdown: Any
-    system_info: Any
+    _admit_caches: AdmitProjectCaches
+    _admitted_this_tick: int
+    _all_limits: dict[str, dict[str, float]]
+    _attempt_counts: dict[RunKey, int]
+    _backoff_by_key: dict[RunKey, float]
+    _contended_by: list[str]
+    _default_ram: float
+    _dep_lookup: Callable[[str, str], str | None]
+    _drain: tuple[RunKey, str | None] | None
+    _est_cache: dict
+    _exact_checked: set[RunKey]
+    _exact_peaks: dict[RunKey, dict[str, Any]]
+    _exhausted: list[RunKey]
+    _frozen_cache: dict[str, bool]
+    _last_runs: dict[RunKey, sqlite3.Row]
+    _max_per_tick: int
+    _max_unknown: int
+    _nb: Callable[..., None]
+    _op_failed: dict[str, int]
+    _op_gpu_hours: dict[str, float]
+    _op_wall_hours: dict[str, float]
+    _p6_hold_key: RunKey | None
+    _p6_hold_ram: float
+    _p6_hold_vram: float
+    _paused_cache: dict[str, bool]
+    _predict_runs: int
+    _proj_limits_cache: dict[str, dict]
+    _queued_by_proj: dict[str, int]
+    _scav_keys: set[RunKey]
+    _set_checker: SetCapChecker | None
+    _settle_sec: float
+    _settle_window: float
+    _settled_unknown_footprint: dict[str, tuple[float, float]]
+    _shadow: bool
+    _svc_background: bool
+    _svc_cache: dict[str, tuple[str | None, str]]
+    _unload_url: str
+    _vram_ps_models: list[dict[str, Any]] | None
+    active_runs: dict[RunKey, ActiveRun]
+    admit_frozen: bool
+    admit_frozen_reason: str
+    budget: ResourceBudget
+    cfg: dict[str, Any]
+    conn: sqlite3.Connection
+    g_max_cpu: float
+    g_max_ram: float
+    graceful_stop: float
+    home: Path
+    host_cpu_blocked: bool
+    host_cpu_reason: str
+    local_node: Node
+    max_conc: int
+    max_tasks: int
+    occ: _OccupancyState
+    online_workers: int
+    projects: dict[str, Any]
+    queued: list[Any]
+    reservation_state: dict[str, Any]
+    shutdown: bool
+    system_info: dict[str, Any]
 
 
 @dataclass
 class _Candidate:
     """Per-candidate values computed before the filter / fit / start step."""
 
-    _est: Any
-    _svc_block: Any
-    _svc_code: Any
-    cpu: Any
-    exclusive: Any
-    exclusive_project: Any
-    force: Any
-    gpu: Any
-    key: Any
-    proj_key: Any
-    proj_name: Any
+    _est: dict[str, Any]
+    _svc_block: str | None
+    _svc_code: str
+    cpu: float
+    exclusive: bool
+    exclusive_project: bool
+    force: bool
+    gpu: float
+    key: RunKey
+    proj_key: str
+    proj_name: str
     project: Any
-    ram: Any
-    res: Any
-    start_now: Any
+    ram: float
+    res: dict[str, Any]
+    start_now: bool
 
 
 def _fit_and_start(p: _AdmitPass, row: Any, c: _Candidate) -> str:
@@ -1718,8 +1736,7 @@ def _fit_and_start(p: _AdmitPass, row: Any, c: _Candidate) -> str:
         )
         return "continue"
 
-    # Resume after interrupt, cooperative suspend, or RAM stop.
-    use_resume = bool(last_run and last_run["status"] in (STATUS_INTERRUPTED, STATUS_SUSPENDED, STATUS_STOPPED))
+    use_resume = continues_from_checkpoint(row, last_run["status"] if last_run else None)
     run = _start_local_run(p.conn, p.home, c.project, row, c.key, use_resume, p.graceful_stop)
     if run is None:
         return "continue"
@@ -1957,6 +1974,27 @@ def _admit_candidate(p: _AdmitPass, row: Any) -> str:
     )
 
 
+def _exclusive_before_gpu(conn: Any, queued: list, occ: dict, cfg: dict, scav: set, dep_lookup: Any) -> list:
+    """Keep an exclusive task that is first by priority ahead of the ``gpu_first`` rule.
+
+    ``gpu_first`` sorts every GPU task first while the GPU is idle. Each time a GPU task ended, the next one was the
+    top task for that tick, the exclusive drain was off and it started: the exclusive task waited for hours.
+    """
+    if not gpu_first_active(cfg, occ):
+        return queued
+    if not any(_row_get(r, "exclusive", False) or _row_get(r, "exclusive_project", False) for r in queued):
+        return queued
+    if _force_mode(queued[0]) == START_NOW:
+        return queued  # the operator's own choice stays first
+    normal = [r for r in queued if (r["project"], r["task_id"]) not in scav]
+    by_priority = order_queued(conn, normal, occ, {**cfg, "gpu_first": 0})[0]
+    top = pick_reservation_top(conn, by_priority, dep_lookup)
+    if top is None or not (_row_get(top, "exclusive", False) or _row_get(top, "exclusive_project", False)):
+        return queued
+    key = (top["project"], top["task_id"])
+    return [top] + [r for r in queued if (r["project"], r["task_id"]) != key]
+
+
 def _local_admit_queued_body(req: AdmitRequest, *, _pending_blocks: list, _exhausted: list | None = None) -> None:
     """Schedule new local tasks if resources allow (one resource budget across all projects)."""
     conn, home, projects, active_runs = req.conn, req.home, req.projects, req.active_runs
@@ -1971,8 +2009,6 @@ def _local_admit_queued_body(req: AdmitRequest, *, _pending_blocks: list, _exhau
     # Fetch a bit more than the window so fairshare can re-order among a larger set,
     # then trim after sort. When window is 0, load all.
     _fetch_limit = None if _cand_window <= 0 else max(_cand_window * 2, _cand_window)
-    from tqdaemon.admit_context import load_fairshare_candidates
-
     queued, _occ_raw, _usage_by_proj, _status_map, running_tasks_snapshot = load_fairshare_candidates(
         conn,
         limit=_fetch_limit,
@@ -2030,6 +2066,7 @@ def _local_admit_queued_body(req: AdmitRequest, *, _pending_blocks: list, _exhau
     _scav_keys = {(r["project"], r["task_id"]) for r in queued if _row_get(r, "task_class", "normal") == "scavenger"}
     if _scav_keys:
         queued = sorted(queued, key=lambda r: (r["project"], r["task_id"]) in _scav_keys)
+    queued = _exclusive_before_gpu(conn, queued, _occ_raw, cfg, _scav_keys, _dep_lookup)
     _contended_by: list[str] = []
     budget = ResourceBudget(system_info, cfg)
     # Admission-control knobs.
@@ -2065,8 +2102,6 @@ def _local_admit_queued_body(req: AdmitRequest, *, _pending_blocks: list, _exhau
     g_max_ram = float(cfg.get("max_ram_gib", 0))
     online_workers = count_online_workers(conn)
     # W4.5 / Round 12 D: shared project caches with remote claim (admit_context).
-    from tqdaemon.admit_context import AdmitProjectCaches
-
     _admit_caches = AdmitProjectCaches(set_paths=_set_paths)
     _paused_cache = _admit_caches.paused
     _frozen_cache = _admit_caches.frozen

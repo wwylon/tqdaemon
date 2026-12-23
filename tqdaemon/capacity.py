@@ -6,7 +6,7 @@ import json
 import sqlite3
 from typing import Any
 
-from tqdaemon.config import PROTOCOL_VERSION
+from tqdaemon.config import PROTOCOL_VERSION, limit_notes
 from tqdaemon.resources import ResourceBudget, detect_system, ram_used_gib
 from tqdaemon.rows import has_col, row_get
 
@@ -207,11 +207,13 @@ def build_capacity(
             "gpu_probe_stale": bool(system.get("gpu_probe_stale")),
             "gpu_last_good_age_sec": system.get("gpu_last_good_age_sec") or 0.0,
             "gpu_processes": list(system.get("gpu_processes") or []),
+            "limit_notes": limit_notes(cfg),
             "limits_pct": {
                 "cpu": cfg.get("cpu_limit_pct", 50),
                 "gpu": cfg.get("gpu_limit_pct", 100),
                 "ram": cfg.get("ram_limit_pct", 80),
                 "ram_hard": cfg.get("ram_hard_limit_pct", 95),
+                "vram_hard": cfg.get("vram_hard_limit_pct", 95),
             },
         },
         "workers": workers_out,

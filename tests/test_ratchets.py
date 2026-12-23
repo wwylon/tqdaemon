@@ -59,14 +59,25 @@ def test_long_functions_do_not_grow() -> None:
     """Wave G: functions over 150 lines (split one, then lower the number)."""
     import ast
 
-    n = 0
-    for p in _py_files():
-        for node in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.end_lineno - node.lineno + 1 > 150:
-                n += 1
+    sizes = {
+        f"{p.name}:{node.name}": node.end_lineno - node.lineno + 1
+        for p in _py_files()
+        for node in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    longest = max(sizes, key=lambda name: sizes[name])
+    limit = LIMITS["longest_function_lines_max"]
+    assert sizes[longest] <= limit, f"{longest} has {sizes[longest]} lines (ratchet {limit}); split it"
+    n = sum(size > 150 for size in sizes.values())
     assert n <= LIMITS["functions_over_150_lines_max"], (
         f"{n} functions over 150 lines (ratchet {LIMITS['functions_over_150_lines_max']})"
     )
+
+
+def test_broad_excepts_do_not_grow() -> None:
+    n = _count(r"except Exception\b")
+    limit = LIMITS["broad_except_max"]
+    assert n <= limit, f"{n} `except Exception` (ratchet {limit}); catch what the call can raise"
 
 
 def test_global_statements_do_not_grow() -> None:

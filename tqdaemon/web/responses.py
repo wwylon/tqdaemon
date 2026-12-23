@@ -372,12 +372,29 @@ _INCOMPLETE_FOR_DEPS = frozenset(
     }
 )
 
+# ``status=open``: what still needs time or attention (the web queue's default view).
+OPEN_STATUS_VIEW = "open"
+NOT_OPEN_STATUSES = ("completed", "disabled", "cancelled")
 _STATUS_RANK = STATUS_RANK_SQL  # shared with the idx_tasks_status_rank expression index
+
+
+# Headings of the web queue: running, waiting, interrupted, failed, the rest (js/views/queue.js, GROUP_OF).
+_STATUS_GROUP = (
+    "CASE t.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'suspended' THEN 1"
+    " WHEN 'interrupted' THEN 2 WHEN 'stopped' THEN 2 WHEN 'failed' THEN 3 WHEN 'unknown' THEN 3 ELSE 4 END"
+)
 
 
 def _queue_order_by(sort: str, sort_dir: str) -> str:
     col = _QUEUE_SORT_COLS.get(sort, "t.status")
     direction = "ASC" if sort_dir == "asc" else "DESC"
+    if sort == "group":  # waiting: start order; interrupted and failed: by project; then newest first
+        waiting = "CASE WHEN t.status IN ('queued', 'suspended') THEN"
+        by_project = "CASE WHEN t.status IN ('interrupted', 'stopped', 'failed', 'unknown') THEN t.project END ASC"
+        return (
+            f"{_STATUS_GROUP} {direction}, {waiting} t.priority END DESC, {waiting} t.enqueued_at END ASC,"
+            f" {by_project}, t.updated_at DESC"
+        )
     if sort == "status":
         return f"{_STATUS_RANK} {direction}, t.updated_at DESC"
     if sort == "queue_pos":
@@ -494,7 +511,10 @@ def _queue_where_clause(
     if started_by:
         where.append("t.started_by = ?")
         params.append(started_by)
-    if status:
+    if status == OPEN_STATUS_VIEW:
+        where.append(f"t.status NOT IN ({','.join('?' * len(NOT_OPEN_STATUSES))})")
+        params.extend(NOT_OPEN_STATUSES)
+    elif status:
         where.append("t.status = ?")
         params.append(status)
     if hide_blocked:
@@ -542,6 +562,64 @@ def _queue_status_counts(conn: sqlite3.Connection, *, join: str = "", **filters:
     return {str(r[0]): int(r[1]) for r in conn.execute(sql, params).fetchall()}
 
 
+def _hydrate_page(conn: sqlite3.Connection, rows: list, task_cols: str, lr_cols: str, lr_join: str) -> list:
+    """Full rows (task columns + last run) for an already sorted page of (project, task_id) rows, same order."""
+    keys = [(r["project"], r["task_id"]) for r in rows]
+    full = conn.execute(
+        f"SELECT {task_cols}, {lr_cols} "  # noqa: S608
+        f"FROM tasks t {lr_join} "
+        "WHERE " + " OR ".join("(t.project = ? AND t.task_id = ?)" for _ in keys),
+        [v for k in keys for v in k],
+    ).fetchall()
+    by_key = {(r["project"], r["task_id"]): r for r in full}
+    return [by_key[k] for k in keys if k in by_key]
+
+
+def _deps_sorted_page(
+    conn: sqlite3.Connection, keys_sql: str, params: list, sort_dir: str, offset: int, limit: int
+) -> list:
+    """sort=deps page: most-blocking first, then status rank (flipped by sort_dir), priority, enqueue time."""
+    rows = list(conn.execute(keys_sql, params).fetchall())
+    scores = _blocker_scores(rows)
+    dir_mul = 1 if sort_dir == "asc" else -1
+
+    def _deps_key(row: Any) -> tuple:
+        score = scores.get(f"{row['project']}/{row['task_id']}", 0)
+        rank = _STATUS_RANK_MAP.get(row["status"], 7)
+        return (-score, rank * dir_mul, -int(row["priority"] or 0), row["enqueued_at"] or "")
+
+    rows.sort(key=_deps_key)
+    return rows[offset : offset + limit]
+
+
+def _order_sorted_page(
+    conn: sqlite3.Connection,
+    keys_sql: str,
+    params: list,
+    forecast_map: dict,
+    sort_dir: str,
+    offset: int,
+    limit: int,
+) -> list:
+    """sort=order page of (project, task_id) rows.
+
+    R6 (code health 2026-12-21): sort on keys only; the caller loads wide rows for the page.
+    A 10k-task project read every wide row to sort it (0.58 s of 0.75 s, 26 MB).
+    """
+    rows = list(conn.execute(keys_sql, params).fetchall())
+    dir_mul = 1 if sort_dir == "asc" else -1
+
+    def _order_key(row: Any) -> tuple:
+        info = forecast_map.get((row["project"], row["task_id"]))
+        # Missing forecast → sort last for asc, first for desc via large sentinel.
+        ord_val = int(info["order"]) if info else 10**9
+        start = float(info["start_sec"]) if info else 10**9
+        return (ord_val * dir_mul, start * dir_mul, row["project"], row["task_id"])
+
+    rows.sort(key=_order_key)
+    return rows[offset : offset + limit]
+
+
 def _get_queue_response(
     conn: sqlite3.Connection,
     *,
@@ -576,6 +654,7 @@ def _get_queue_response(
     the UI's "active" view. Queued waits (``tq.block.*``) stay visible.
     ``new_failed`` keeps only failed/unknown tasks that ended after ``ack_at``
     (the health badge's "new failed" set; ``ack_at=None`` keeps every failure).
+    ``sort=group`` orders by the web queue's headings (running, waiting, interrupted, failed, the rest).
     ``sort=deps`` ranks by how often incomplete peers depend on the task.
     ``sort=order`` ranks by Timeline forecast start order (advisory).
     Unscoped deps/order sorts with ``total`` above ``HEAVY_SORT_TOTAL_THRESHOLD``
@@ -652,59 +731,20 @@ def _get_queue_response(
             forecast_map = {}
 
     task_cols = ", ".join(f"t.{c}" for c in _QUEUE_SLIM_COLUMNS) if slim else "t.*"
-    data_sql = f"SELECT {task_cols}, {_lr_cols} FROM tasks t {_lr_join} {where_sql} "  # noqa: S608
     if use_deps_sort:
-        # Sort on slim columns (no last-run join, no t.*), then load full rows for the page only.
-        # The worker filter references lr.*, so that case keeps the full-row path.
-        slim = not worker
-        if slim:
-            rows = list(
-                conn.execute(
-                    "SELECT t.project, t.task_id, t.status, t.priority, t.enqueued_at, "  # noqa: S608
-                    f"t.depends_on, t.depends_on_any FROM tasks t {where_sql}",
-                    params,
-                ).fetchall()
-            )
-        else:
-            rows = list(conn.execute(data_sql, params).fetchall())
-        scores = _blocker_scores(rows)
-        dir_mul = 1 if sort_dir == "asc" else -1
-
-        def _deps_key(row: Any) -> tuple:
-            key = f"{row['project']}/{row['task_id']}"
-            # Higher blocker score first regardless of sort_dir on "deps"
-            # (asc/desc flips secondary keys only via dir_mul on status rank).
-            score = scores.get(key, 0)
-            rank = _STATUS_RANK_MAP.get(row["status"], 7)
-            prio = int(row["priority"] or 0)
-            enq = row["enqueued_at"] or ""
-            return (-score, rank * dir_mul, -prio, enq)
-
-        rows.sort(key=_deps_key)
-        rows = rows[offset : offset + limit]
-        if slim and rows:
-            keys = [(r["project"], r["task_id"]) for r in rows]
-            full = conn.execute(
-                f"SELECT {task_cols}, {_lr_cols} "  # noqa: S608
-                f"FROM tasks t {_lr_join} "
-                "WHERE " + " OR ".join("(t.project = ? AND t.task_id = ?)" for _ in keys),
-                [v for k in keys for v in k],
-            ).fetchall()
-            by_key = {(r["project"], r["task_id"]): r for r in full}
-            rows = [by_key[k] for k in keys if k in by_key]
+        # Sort on slim columns, then load full rows for the page only (the worker filter needs the lr join).
+        keys_sql = (
+            "SELECT t.project, t.task_id, t.status, t.priority, t.enqueued_at, "  # noqa: S608
+            f"t.depends_on, t.depends_on_any FROM tasks t {_lr_join if worker else ''} {where_sql}"
+        )
+        rows = _deps_sorted_page(conn, keys_sql, params, sort_dir, offset, limit)
+        if rows:
+            rows = _hydrate_page(conn, rows, task_cols, _lr_cols, _lr_join)
     elif use_order_sort:
-        rows = list(conn.execute(data_sql, params).fetchall())
-        dir_mul = 1 if sort_dir == "asc" else -1
-
-        def _order_key(row: Any) -> tuple:
-            info = forecast_map.get((row["project"], row["task_id"]))
-            # Missing forecast → sort last for asc, first for desc via large sentinel.
-            ord_val = int(info["order"]) if info else 10**9
-            start = float(info["start_sec"]) if info else 10**9
-            return (ord_val * dir_mul, start * dir_mul, row["project"], row["task_id"])
-
-        rows.sort(key=_order_key)
-        rows = rows[offset : offset + limit]
+        keys_sql = f"SELECT t.project, t.task_id FROM tasks t {_lr_join if worker else ''} {where_sql}"  # noqa: S608
+        rows = _order_sorted_page(conn, keys_sql, params, forecast_map, sort_dir, offset, limit)
+        if rows:
+            rows = _hydrate_page(conn, rows, task_cols, _lr_cols, _lr_join)
     else:
         # F-231: sort and page on row ids alone, then load full rows (t.* + last run) for the
         # page only. Sorting the joined wide rows built a temp B-tree over every task.

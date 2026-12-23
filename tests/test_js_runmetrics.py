@@ -96,20 +96,16 @@ const mk = (sel, id, extra) => { const e = doc.add(id, extra); els[sel] = e; ret
 const real = g.document.querySelector;
 g.document.querySelector = sel => els[sel] || (sel.startsWith('#gauges') || sel.startsWith('[data-') ? null : real.call(g.document, sel));
 const sels = ['#gauges [data-gauge="cpu"]', '#gauges [data-gauge="cpu"] [data-g="val"]', '#gauges [data-gauge="ram"] [data-g="val"]',
-  '#gauges [data-gauge="ram"] [data-g="fill"]', '#gauges [data-gauge="queued"] [data-g="val"]', '#gauges [data-gauge="daemon"] [data-g="val"]',
-  '[data-elapsed-run-id="5"]', '[data-eta-run-id="5"]', '[data-pbar-run-id="5"]', '[data-log-run-id="5"]', '[data-log-run-id="6"]', '[data-last-ts-run-id="5"]'];
+  '#gauges [data-gauge="ram"] [data-g="fill"]', '#gauges [data-gauge="queued"] [data-g="val"]', '#gauges [data-gauge="daemon"] [data-g="val"]'];
 sels.forEach((s, i) => mk(s, 'live-el-' + i));
 let sparks = 0; g.tqRecordSparks = () => { sparks++; };
 g._patchDashboardLive();
 const T = s => els[s].textContent;
 r.text = [T(sels[1]), T(sels[2]), els[sels[3]].style.width, T(sels[4]), T(sels[5]), els[sels[2]].style.color];
-r.run = [T(sels[6]), T(sels[7]), els[sels[8]].style.width, T(sels[9]), T(sels[10]), T(sels[11]), sparks];
+r.sparks = sparks;
 S.status = { running: [] }; g._updateRunningTimes(); r.noRunning = sparks;
 """)
     )
     assert out["model"] == [4, 3, 3, 87.5, "var(--fail)"] and out["green"] == "var(--ok)"
     assert out["text"] == ["3 / 4", "28.0 / 16 GiB", "87.5%", "3", "100 MB", "var(--fail)"]
-    assert out["run"][0] == "1m01s"
-    assert out["run"][1].startswith("50%") and out["run"][2] == "50%"
-    assert out["run"][3] == "hello" and out["run"][4] == "log.noOutput" and out["run"][5] == " · task.lastOutputAgo"
-    assert out["run"][6] == 1 and out["noRunning"] == 2
+    assert out["sparks"] == 1 and out["noRunning"] == 2

@@ -51,7 +51,7 @@ If the task stays `waiting` with `tq.block.resources`, the host is over the soft
 
 > **Note:** `enabled: true` in a YAML **does not re-queue a task that has already finished** (`completed`, `failed`, `interrupted`, …). To re-run a terminal task, use `tq retry project/task_id`. Toggling `enabled` only affects non-terminal tasks (e.g. `disabled` → `queued`).
 
-Watch the **Dashboard** tab or run `tq status` to follow progress.
+Watch the **Queue** page or run `tq status` to follow progress.
 
 ## Write a real (long) task
 

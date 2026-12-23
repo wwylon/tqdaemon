@@ -30,7 +30,12 @@ def _fake_nvml(*, procs=None, fail_init=False, fail_query=False):
     mod.nvmlInit = init
     mod.nvmlDeviceGetCount = count
     mod.nvmlDeviceGetHandleByIndex = lambda i: i
-    mod.nvmlDeviceGetMemoryInfo = lambda h: _Obj(used=(1 + h) * 1024**3)
+    mod.nvmlDeviceGetMemoryInfo = lambda h: _Obj(used=(1 + h) * 1024**3, total=6 * 1024**3)
+    mod.NVML_TEMPERATURE_GPU = 0
+    mod.nvmlSystemGetDriverVersion = lambda: b"577.1"
+    mod.nvmlDeviceGetName = lambda h: f"GPU {h}"
+    mod.nvmlDeviceGetTemperature = lambda h, _kind: 50
+    mod.nvmlDeviceGetPowerUsage = lambda h: 35500
     mod.nvmlDeviceGetUtilizationRates = lambda h: _Obj(gpu=40 + h)
     mod.nvmlDeviceGetComputeRunningProcesses = lambda h: (procs or {}).get(h, [])
     return mod
@@ -61,6 +66,42 @@ def test_device_sample_uses_nvml_without_spawning(nvml, monkeypatch):
     sample = resources.probe_gpu_device_sample()
     assert sample.memory_used_gib == 3.0  # 1 GiB + 2 GiB
     assert sample.util_pct == 41.0  # F-424: max across devices (40 + 41)
+
+
+def test_inventory_uses_nvml_without_spawning(nvml, monkeypatch):
+    nvml()
+    _no_smi(monkeypatch)
+    probe = resources.probe_gpus()
+    assert probe.ok and len(probe.gpus) == 2
+    assert probe.gpus[1] == {
+        "index": 1,
+        "name": "GPU 1",
+        "vram_gib": 6.0,
+        "vram_used_gib": 2.0,
+        "driver_version": "577.1",
+        "temperature_c": 50.0,
+        "utilization_pct": 41.0,
+        "power_draw_w": 35.5,
+        "power_limit_w": None,  # not supported by this board: the other fields still arrive
+    }
+
+
+def test_driver_reserved_memory_is_not_counted_as_used(nvml, monkeypatch):
+    nvml()
+    mod = sys.modules["pynvml"]
+    mod.nvmlMemory_v2 = 2
+    mod.nvmlDeviceGetMemoryInfo = lambda h, version=1: _Obj(
+        used=0 if version == 2 else 1024**3, total=6 * 1024**3, reserved=1024**3
+    )
+    _no_smi(monkeypatch)
+    assert resources.probe_gpus().gpus[0]["vram_used_gib"] == 0.0
+    assert resources.probe_gpu_device_sample().memory_used_gib == 0.0
+
+
+def test_inventory_falls_back_when_nvml_breaks(nvml, monkeypatch):
+    nvml(fail_query=True)
+    monkeypatch.setattr(resources, "resolve_nvidia_smi", lambda: None)
+    assert not resources.probe_gpus().ok
 
 
 def test_compute_apps_sums_vram_per_pid_across_devices(nvml, monkeypatch):

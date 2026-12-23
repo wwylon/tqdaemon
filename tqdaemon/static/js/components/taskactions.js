@@ -362,6 +362,19 @@ export async function unholdTask(btn, project, taskId) {
   refresh();
 }
 
+/** Remove dependencies that can never finish (disabled, cancelled, missing) from the task's YAML; asks first. */
+export function tqDropDeps(project, taskId, deps) {
+  openConfirm(i18n.t('blocker.dropConfirm', { task: `${project}/${taskId}`, deps: deps.join(', ') }), async () => {
+    try {
+      await postWithOwnership(`/api/tasks/${encodeURIComponent(project)}/${encodeURIComponent(taskId)}/patch`,
+        { updates: { drop_dependencies: deps } });
+      showToast(i18n.t('blocker.dropped'), 'ok');
+      refresh();
+    } catch (e) {
+      if (!(e && e.name === 'OwnershipCancelled')) showToast(String(e.message || e), 'err');
+    }
+  }, { confirmLabel: i18n.t('blocker.dropDep') });
+}
 export async function retryTask(project, taskId, btn) {
   if (!_btnPending(btn, i18n.t('btn.retrying'))) return;
   try {

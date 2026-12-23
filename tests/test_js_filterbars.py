@@ -77,7 +77,7 @@ def test_project_and_worker_change_handlers_dispatch():
         _js("""
 const calls = [];
 g.setQueueActive = () => calls.push('active'); g.setProject = p => calls.push('p:' + p);
-g.renderQueue = () => calls.push('q'); g.renderHistory = () => calls.push('h'); g.renderDashboard = () => calls.push('d');
+g.renderQueue = () => calls.push('q'); g.renderHistory = () => calls.push('h'); g.renderGauges = () => calls.push('d');
 $('project-select').value = 'active'; g.onProjectChange();
 $('project-select').value = 'x'; g.onProjectChange();
 $('project-select').value = ''; g.onProjectChange();

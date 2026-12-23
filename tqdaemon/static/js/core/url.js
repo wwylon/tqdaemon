@@ -11,6 +11,7 @@ import { _populateSetBar, _updateSetBulkBar } from '../components/setfilter.js';
 import { tqCloseShortcuts, tqSyncHeaderMark } from '../components/shortcuts.js';
 import { _showProjectRoot, _updateFreezeBtn } from '../components/taskactions.js';
 import { tqBusy } from './loader.js';
+import { tqSyncNav } from './nav.js';
 import { _updatePageTitle, refresh } from './refresh.js';
 import { loadDeps } from '../views/deps.js';
 import { _activePageTab } from '../views/docs.js';
@@ -18,7 +19,7 @@ import { _updateGroupChips, loadGroups } from '../views/groups.js';
 import { _resetQueueSearchForFilter, _syncQueueSearchClear } from '../views/queue.js';
 import { loadTimeline } from '../views/timeline.js';
 
-export const UI_TABS = ['queue','dashboard','history','workers','groups','deps','resources','usage','tasks','timeline','schedule','alerts','messages','audit','api','docs'];
+export const UI_TABS = ['queue','history','workers','groups','deps','resources','usage','tasks','timeline','schedule','alerts','messages','audit','api','docs'];
 
 export function _lsGet(k) {
   try { return localStorage.getItem(k); } catch (e) { return null; }
@@ -31,7 +32,8 @@ export function _readUiUrl(search) {
   );
   const out = {};
   const page = sp.get('page') || sp.get('tab');
-  if (page && UI_TABS.includes(page)) out.tab = page;
+  if (page === 'dashboard') out.tab = 'queue';  // merged into the queue page; old links keep working
+  else if (page && UI_TABS.includes(page)) out.tab = page;
   const project = sp.get('project');
   if (project) out.project = project;
   const projects = sp.get('projects');
@@ -64,7 +66,7 @@ export function _queueViewParams(v) {
   const sp = new URLSearchParams();
   sp.set('page', v.tab || 'queue');
   if (v.project && v.project !== 'all') sp.set('project', v.project);
-  if (v.status && v.status !== 'all') sp.set('status', v.status);
+  if (v.status && v.status !== 'open') sp.set('status', v.status);  // open = the default view
   if (v.search) sp.set('q', v.search);
   if (v.sort && v.sort.field && !(v.sort.field === 'status' && v.sort.dir === 1)) {
     sp.set('sort', v.sort.field);
@@ -88,7 +90,7 @@ export function _mergedUiState() {
     tab: fromUrl.tab || ((lastTab && UI_TABS.includes(lastTab)) ? lastTab : 'queue'),
     project: fromUrl.project || ((_lsGet('tq_project') && _lsGet('tq_project') !== 'all') ? _lsGet('tq_project') : 'all'),
     projects: Array.isArray(fromUrl.projects) ? fromUrl.projects : null,
-    status: fromUrl.status || ((_lsGet('tq_status') && _lsGet('tq_status') !== 'all') ? _lsGet('tq_status') : 'all'),
+    status: fromUrl.status || _lsGet('tq_queue_status') || 'open',
     active: _lsGet('tq_queue_active') === '1',
     q: Object.prototype.hasOwnProperty.call(fromUrl, 'q') ? fromUrl.q : '',
     group: fromUrl.group || null,
@@ -114,7 +116,7 @@ export function _buildUiSearchParams() {
   } else if (S.selectedProject && S.selectedProject !== 'all') {
     sp.set('project', S.selectedProject);
   }
-  if (S.queueStatusFilter && S.queueStatusFilter !== 'all') sp.set('status', S.queueStatusFilter);
+  if (S.queueStatusFilter && S.queueStatusFilter !== 'open') sp.set('status', S.queueStatusFilter);
   const q = (inputValue('queue-search') || '').trim();
   if (q) sp.set('q', q);
   if (S.groupFilter) sp.set('group', S.groupFilter);
@@ -143,11 +145,9 @@ export function _syncUrl(opts) {
 export function _activateTabFromUrl(name) {
   if (!UI_TABS.includes(name)) name = 'queue';
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
   const page = document.getElementById(name);
   if (page) page.classList.add('active');
-  const btn = document.querySelector('nav button[data-tab="' + name + '"]');
-  if (btn) btn.classList.add('active');
+  tqSyncNav(name);
   try { localStorage.setItem('tq_last_tab', name); } catch (_) {}
   if (name !== 'queue') tqCloseShortcuts();
   tqSyncHeaderMark();
@@ -185,7 +185,7 @@ export function _applyUiVars(state) {
   _updateFreezeBtn();
   _showProjectRoot(S.selectedProject);
   _syncProjBarChips();
-  S.queueStatusFilter = state.status || 'all';
+  S.queueStatusFilter = state.status || 'open';
   S.savedToday = false;
   tqSyncStatusChips();
   S.groupFilter = state.group || null;
@@ -210,7 +210,7 @@ export function _applyUiVars(state) {
   if (state.sort) S.queueSort = { field: state.sort.field, dir: state.sort.dir === -1 ? -1 : 1 };
   if (Array.isArray(state.hide)) tqSetHiddenQueueCols(state.hide);
   try { localStorage.setItem('tq_project', S.selectedProject); } catch (e) {}
-  try { localStorage.setItem('tq_status', S.queueStatusFilter); } catch (e) {}
+  try { localStorage.setItem('tq_queue_status', S.queueStatusFilter); } catch (e) {}
   try { localStorage.setItem('tq_tag', S.tagFilter || ''); } catch (e) {}
   if (S.docsCurrentId) {
     try { localStorage.setItem('tq_last_doc', S.docsCurrentId); } catch (e) {}

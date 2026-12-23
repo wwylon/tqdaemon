@@ -34,7 +34,6 @@ _CODE_TABLE_ROW = re.compile(r"^\|\s*`(tq\.[^`]+)`\s*\|\s*([^|]+)\|")
 
 UI_TABS = (
     "queue",
-    "dashboard",
     "history",
     "workers",
     "groups",
@@ -435,7 +434,6 @@ def build_help_bundle(lang: str = "en", manifest: dict[str, Any] | None = None) 
     manifest = manifest or load_manifest()
     tabs = [
         "queue",
-        "dashboard",
         "history",
         "workers",
         "groups",
@@ -568,7 +566,6 @@ def validate_manifest(manifest: dict[str, Any] | None = None) -> list[str]:
             errors.append(f"reference {rid}: file missing {rel}")
     ui_tabs = {
         "queue",
-        "dashboard",
         "history",
         "workers",
         "groups",
