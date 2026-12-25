@@ -1,334 +1,319 @@
 // @ts-check
-// Usage tab: GPU/CPU hours chart (canvas), legend toggles and per-project summary.
+// Usage tab: CPU, GPU and running time per project for a chosen period (totals, graphs, table).
 // Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
-import { latest } from '../core/api.js';
+import { fetchJson, latest } from '../core/api.js';
 import { escHtml } from '../util/format.js';
+import { projColor as statusColor } from '../util/projcolor.js';
+import { changeText, columns, forecastHtml, mainChartHtml, projectGraphsHtml, weekHtml } from './usagegraphs.js';
 import { act as tqAct } from '../core/actions.js';
 
-export function setUsageRange(days) {
-  S.usageDays = days;
-  ['1d','7d','30d'].forEach(k => {
-    const btn = document.getElementById('usage-range-' + k);
-    if (btn) btn.style.fontWeight = (parseInt(k) === days ? '700' : '400');
-  });
-  loadUsage();
+export const METRIC_FIELD = { cpu: 'cpu_hours', gpu: 'gpu_run_hours', time: 'run_hours' };
+const _MAX_SERIES = 8;  // the rest is drawn as one series "other"
+const _COLORS = ['#5b7cf6', '#2ecc71', '#e74c3c', '#f39c12', '#a855f7', '#06b6d4', '#fb923c', '#84cc16'];
+const _OTHER = '\u0000other';
+const _COLUMNS = [
+  ['project', 'usage.thProject', ''],
+  ['cpu_hours', 'usage.thCpuHours', 'usage.thCpuHint'],
+  ['cpu_share_pct', 'usage.thShare', 'usage.thShareHint'],
+  ['gpu_run_hours', 'usage.thGpuTask', 'usage.thGpuTaskHint'],
+  ['gpu_busy_hours', 'usage.thGpuBusy', 'usage.thGpuBusyHint'],
+  ['run_hours', 'usage.thTime', 'usage.thTimeHint'],
+  ['lost_hours', 'usage.thLost', 'usage.thLostHint'],
+  ['runs', 'usage.thRuns', ''],
+  ['vram_gib_hours', 'usage.thGpuHours', 'usage.thVramHint'],
+  ['today', 'usage.thGpuToday', 'usage.thGpuTodayHint'],
+];
+
+/** The page can load before the status that carries the colours, so the answer brings them too. */
+function projColor(name) {
+  return ((S.usageData && S.usageData.project_colors) || {})[name] || statusColor(name);
 }
 
-// W6.17: legend toggle state — key = proj+':gpu' or proj+':cpu'
-// W6.17: cached series for hover redraw
-
-export function setUsageType(type) {
-  S.usageChartType = type;
-  ['line','area','bar'].forEach(t => {
-    const btn = document.getElementById('usage-type-' + t);
-    if (btn) btn.style.fontWeight = t === type ? '700' : '';
-  });
-  _drawUsageChart();
+/** @returns {string} the value of a form field, or `fallback` */
+function _value(id, fallback) {
+  const el = /** @type {HTMLInputElement | null} */ (document.getElementById(id));
+  return (el && el.value) || fallback;
 }
 
-function _drawUsageChart() {
-  if (!S.usageChart) return;
-  const {canvas, allSeries, tsSorted, maxY, COLORS} = S.usageChart;
-  // ts -> column index (was tsSorted.indexOf per point: quadratic on long ranges)
-  const tsPos = new Map(tsSorted.map((t, i) => [t, i]));
-  const W = canvas.offsetWidth || 640;
-  canvas.width = W;
-  const H = canvas.height = 240;
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0,0,W,H);
-
-  const pad = {l:56, r:20, t:20, b:40};
-  const chartW = W - pad.l - pad.r;
-  const chartH = H - pad.t - pad.b;
-
-  // Y-axis title
-  ctx.save();
-  ctx.translate(12, pad.t + chartH / 2);
-  ctx.rotate(-Math.PI / 2);
-  ctx.fillStyle = '#6b7280'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(i18n.t('usage.hours'), 0, 0);
-  ctx.restore();
-
-  // Gridlines + Y labels
-  ctx.strokeStyle = 'rgba(100,110,140,0.25)'; ctx.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) {
-    const y = pad.t + chartH - (i / 4) * chartH;
-    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(pad.l + chartW, y); ctx.stroke();
-    ctx.fillStyle = '#6b7280'; ctx.font = '10px sans-serif'; ctx.textAlign = 'right';
-    ctx.fillText((maxY * i / 4).toFixed(2), pad.l - 6, y + 3);
-  }
-
-  // Chart area border
-  ctx.strokeStyle = 'rgba(100,110,140,0.4)'; ctx.lineWidth = 1;
-  ctx.strokeRect(pad.l, pad.t, chartW, chartH);
-
-  // Series rendering (line / area / bar)
-  if (S.usageChartType === 'bar') {
-    const nSeries = allSeries.length;
-    const slotW = tsSorted.length > 1 ? chartW / tsSorted.length : chartW;
-    const barW = Math.max(2, slotW / (nSeries + 1));
-    allSeries.forEach(([proj, pts], idx) => {
-      const color = COLORS[idx % COLORS.length];
-      const gpuKey = proj + ':gpu', cpuKey = proj + ':cpu';
-      const showGpu = S.usageToggle[gpuKey] !== false;
-      const showCpu = S.usageToggle[cpuKey] !== false;
-      pts.forEach(p => {
-        const ti = tsPos.get(p.ts);
-        const cx = pad.l + (ti / Math.max(tsSorted.length - 1, 1)) * chartW - (nSeries - 1) * barW / 2 + idx * barW;
-        if (showGpu && p.gpu_hours) {
-          const bh = (p.gpu_hours / maxY) * chartH;
-          ctx.fillStyle = color; ctx.globalAlpha = 0.85;
-          ctx.fillRect(cx - barW / 2, pad.t + chartH - bh, barW * 0.7, bh);
-          ctx.globalAlpha = 1;
-        }
-        if (showCpu && p.cpu_hours) {
-          const base = showGpu ? (p.gpu_hours / maxY) * chartH : 0;
-          const bh = ((p.cpu_hours || 0) / maxY) * chartH;
-          ctx.fillStyle = color; ctx.globalAlpha = 0.4;
-          ctx.fillRect(cx - barW / 2, pad.t + chartH - base - bh, barW * 0.7, bh);
-          ctx.globalAlpha = 1;
-        }
-      });
-    });
-  } else {
-    allSeries.forEach(([proj, pts], idx) => {
-      const color = COLORS[idx % COLORS.length];
-      const gpuKey = proj + ':gpu', cpuKey = proj + ':cpu';
-      const showGpu = S.usageToggle[gpuKey] !== false;
-      const showCpu = S.usageToggle[cpuKey] !== false;
-
-      if (showGpu) {
-        ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.setLineDash([]);
-        ctx.beginPath();
-        pts.forEach((p, i) => {
-          const x = pad.l + (tsPos.get(p.ts) / Math.max(tsSorted.length - 1, 1)) * chartW;
-          const y = pad.t + chartH - (p.gpu_hours / maxY) * chartH;
-          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        });
-        ctx.stroke();
-        if (S.usageChartType === 'area') {
-          const x0 = pad.l + (tsPos.get(pts[0].ts) / Math.max(tsSorted.length-1,1)) * chartW;
-          const xN = pad.l + (tsPos.get(pts[pts.length-1].ts) / Math.max(tsSorted.length-1,1)) * chartW;
-          ctx.beginPath();
-          pts.forEach((p, i) => {
-            const x = pad.l + (tsPos.get(p.ts) / Math.max(tsSorted.length-1,1)) * chartW;
-            const y = pad.t + chartH - (p.gpu_hours / maxY) * chartH;
-            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-          });
-          ctx.lineTo(xN, pad.t + chartH); ctx.lineTo(x0, pad.t + chartH); ctx.closePath();
-          ctx.globalAlpha = 0.15; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1;
-        }
-      }
-      if (showCpu) {
-        ctx.strokeStyle = color; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        pts.forEach((p, i) => {
-          const x = pad.l + (tsPos.get(p.ts) / Math.max(tsSorted.length - 1, 1)) * chartW;
-          const y = pad.t + chartH - ((p.cpu_hours || 0) / maxY) * chartH;
-          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        });
-        ctx.stroke();
-        if (S.usageChartType === 'area') {
-          const x0 = pad.l + (tsPos.get(pts[0].ts) / Math.max(tsSorted.length-1,1)) * chartW;
-          const xN = pad.l + (tsPos.get(pts[pts.length-1].ts) / Math.max(tsSorted.length-1,1)) * chartW;
-          ctx.beginPath();
-          pts.forEach((p, i) => {
-            const x = pad.l + (tsPos.get(p.ts) / Math.max(tsSorted.length-1,1)) * chartW;
-            const y = pad.t + chartH - ((p.cpu_hours || 0) / maxY) * chartH;
-            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-          });
-          ctx.lineTo(xN, pad.t + chartH); ctx.lineTo(x0, pad.t + chartH); ctx.closePath();
-          ctx.globalAlpha = 0.10; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1;
-        }
-        ctx.setLineDash([]);
-      }
-    });
-  }
-
-  // X-axis labels
-  ctx.fillStyle = '#6b7280'; ctx.font = '10px sans-serif'; ctx.textAlign = 'center';
-  const labelCount = Math.min(tsSorted.length, 6);
-  for (let i = 0; i < labelCount; i++) {
-    const tidx = Math.round(i * (tsSorted.length - 1) / Math.max(labelCount - 1, 1));
-    const ts = tsSorted[tidx];
-    const d = new Date(ts * 1000);
-    const label = (d.getMonth()+1) + '/' + d.getDate() + ' ' + d.getHours() + 'h';
-    const x = pad.l + (tidx / Math.max(tsSorted.length - 1, 1)) * chartW;
-    ctx.fillText(label, x, pad.t + chartH + 16);
-  }
-
-  S.usageChart._pad = pad; S.usageChart._chartW = chartW; S.usageChart._chartH = chartH;
+/** Local date as YYYY-MM-DD. @param {Date} d */
+export function usageDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function _setupUsageHover(canvas) {
-  const tt = document.getElementById('usage-tooltip');
-  // One tooltip update per animation frame, and none while the pointer stays on the same column.
-  let _raf = 0, _lastEv = null, _lastIdx = -1;
-  canvas.onmousemove = function(ev) {
-    _lastEv = ev;
-    if (_raf) return;
-    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (f => setTimeout(f, 16));
-    _raf = raf(() => { _raf = 0; _hover(_lastEv); });
-  };
-  function _hover(e) {
-    if (!S.usageChart || !tt) return;
-    const {allSeries, tsSorted, COLORS, _pad, _chartW, _chartH} = S.usageChart;
-    if (!_pad) return;
-    const rect = canvas.getBoundingClientRect();
-    const mx = (e.clientX - rect.left) * (canvas.width / rect.width);
-    const relX = mx - _pad.l;
-    if (relX < 0 || relX > _chartW) { tt.style.display = 'none'; return; }
-    // find nearest timestamp index
-    const frac = relX / _chartW;
-    const tsIdx = Math.round(frac * (tsSorted.length - 1));
-    const ts = tsSorted[tsIdx];
-    if (!ts) { tt.style.display = 'none'; _lastIdx = -1; return; }
-    if (tsIdx === _lastIdx && tt.style.display === 'block') return;
-    _lastIdx = tsIdx;
-    const date = new Date(ts * 1000);
-    const label = date.toLocaleDateString() + ' ' + date.getHours() + ':00';
-    let html = `<strong>${label}</strong>`;
-    allSeries.forEach(([proj, pts], idx) => {
-      const pt = pts.find(p => p.ts === ts);
-      const c = COLORS[idx % COLORS.length];
-      if (pt) {
-        html += `<br><span data-style="color:${c}">${escHtml(proj)}</span>: ${i18n.t('usage.gpuCpuHours', {gpu: pt.gpu_hours.toFixed(3), cpu: (pt.cpu_hours||0).toFixed(3)})}`;
-      }
-    });
-    tt.innerHTML = html;
-    // Position tooltip
-    const xRatio = (tsIdx / Math.max(tsSorted.length - 1, 1));
-    const ttX = _pad.l + xRatio * _chartW;
-    const canvasW = rect.width;
-    const ttLeft = ttX / canvas.width * canvasW;
-    tt.style.display = 'block';
-    tt.style.left = (ttLeft + 8) + 'px';
-    tt.style.top = '4px';
-    if (parseFloat(tt.style.left) + 180 > canvasW) {
-      tt.style.left = (ttLeft - 180) + 'px';
-    }
-
-    // Crosshair redraw
-    _drawUsageChart();
-    const ctx = canvas.getContext('2d');
-    const crossX = ttX;
-    ctx.strokeStyle = 'rgba(180,190,220,0.5)'; ctx.lineWidth = 1; ctx.setLineDash([3,3]);
-    ctx.beginPath(); ctx.moveTo(crossX, _pad.t); ctx.lineTo(crossX, _pad.t + _chartH); ctx.stroke();
-    ctx.setLineDash([]);
-  };
-  canvas.onmouseleave = function() {
-    if (tt) tt.style.display = 'none';
-    _drawUsageChart();
-  };
+/** Query of the chosen period: `days=N`, or `from=&to=` for today and own dates. */
+export function usagePeriodQuery(period, from, to, now = new Date()) {
+  if (period === 'today') return 'from=' + usageDate(now);
+  if (period !== 'custom') return 'days=' + (parseInt(period, 10) || 7);
+  const parts = [];
+  if (from) parts.push('from=' + encodeURIComponent(from));
+  if (to) parts.push('to=' + encodeURIComponent(to));
+  return parts.join('&') || 'days=7';
 }
 
-export function loadUsage() {
-  const projSel = /** @type {HTMLSelectElement | null} */ (document.getElementById('usage-project-select'));
-  const proj = projSel ? projSel.value : '';
-  const url = '/api/usage?days=' + S.usageDays + (proj ? '&project=' + encodeURIComponent(proj) : '');
-  const live = latest('usage');
-  fetch(url).then(r => r.ok ? r.json() : Promise.reject(new Error(i18n.t('common.requestFailed') + ' (HTTP ' + r.status + ')'))).then(data => {
-    if (!live()) return;
-    const canvas = document.getElementById('usage-canvas');
-    const emptyEl = document.getElementById('usage-empty');
-    const legendEl = document.getElementById('usage-legend');
-    if (!canvas) return;
-
-    // Populate project filter
-    if (projSel && data.projects) {
-      const cur = projSel.value;
-      while (projSel.options.length > 1) projSel.remove(1);
-      data.projects.forEach(p => {
-        const o = document.createElement('option');
-        o.value = p; o.textContent = p;
-        if (p === cur) o.selected = true;
-        projSel.appendChild(o);
-      });
-    }
-
-    const byProj = data.by_project || {};
-    const allSeries = Object.entries(byProj);
-    if (!allSeries.length) {
-      canvas.style.display = 'none';
-      if (emptyEl) emptyEl.style.display = '';
-      if (legendEl) legendEl.innerHTML = '';
-      S.usageChart = null;
-      return;
-    }
-    canvas.style.display = 'block';
-    if (emptyEl) emptyEl.style.display = 'none';
-
-    const tsSet = new Set();
-    allSeries.forEach(([, pts]) => pts.forEach(p => tsSet.add(p.ts)));
-    const tsSorted = Array.from(tsSet).sort((a,b) => a-b);
-
-    const COLORS = ['#5b7cf6','#2ecc71','#e74c3c','#f39c12','#a855f7','#06b6d4','#fb923c'];
-
-    let maxY = 0;
-    allSeries.forEach(([, pts]) => pts.forEach(p => {
-      if (p.gpu_hours > maxY) maxY = p.gpu_hours;
-      if (p.cpu_hours > maxY) maxY = p.cpu_hours;
-    }));
-    if (maxY === 0) maxY = 1;
-
-    S.usageChart = {canvas, allSeries, tsSorted, maxY, COLORS};
-    _drawUsageChart();
-    _setupUsageHover(canvas);
-
-    // W9.7: summary table per project
-    const sumEl = document.getElementById('usage-summary-table');
-    if (sumEl && allSeries.length) {
-      const rows = allSeries.map(([pname, pts]) => {
-        const totalGpu = pts.reduce((a, p) => a + (p.gpu_hours || 0), 0);
-        const totalCpu = pts.reduce((a, p) => a + (p.cpu_hours || 0), 0);
-        const lastTs = pts.length ? new Date(pts[pts.length-1].ts * 1000).toLocaleString() : '—';
-        const gt = (data.gpu_today || {})[pname];
-        const todayTxt = gt ? gt.used_hours.toFixed(2) + (gt.limit_hours > 0 ? ' / ' + gt.limit_hours : '') : '—';
-        const todayCls = gt && gt.limit_hours > 0 && gt.remaining_hours <= 0 ? ' data-style="padding:6px 10px;text-align:right;color:var(--red,#e74c3c)"' : ' data-style="padding:6px 10px;text-align:right"';
-        return `<tr>
-          <td data-style="padding:6px 10px">${escHtml(pname)}</td>
-          <td data-style="padding:6px 10px;text-align:right">${totalGpu.toFixed(2)}</td>
-          <td data-style="padding:6px 10px;text-align:right">${totalCpu.toFixed(2)}</td>
-          <td${todayCls}>${todayTxt}</td>
-          <td data-style="padding:6px 10px;color:var(--text2)">${lastTs}</td>
-        </tr>`;
-      }).join('');
-      sumEl.innerHTML = `<table data-style="width:100%;border-collapse:collapse">
-        <thead><tr data-style="border-bottom:1px solid var(--border)">
-          <th data-style="padding:6px 10px;text-align:left">${i18n.t('usage.thProject')}</th>
-          <th data-style="padding:6px 10px;text-align:right">${i18n.t('usage.thGpuHours')}</th>
-          <th data-style="padding:6px 10px;text-align:right">${i18n.t('usage.thCpuHours')}</th>
-          <th data-style="padding:6px 10px;text-align:right" title="${i18n.t('usage.thGpuTodayHint')}">${i18n.t('usage.thGpuToday')}</th>
-          <th data-style="padding:6px 10px;text-align:left">${i18n.t('usage.thLastData')}</th>
-        </tr></thead><tbody>${rows}</tbody></table>`;
-    } else if (sumEl) {
-      sumEl.innerHTML = `<div class="empty">${i18n.t('usage.noData')}</div>`;
-    }
-
-    // W6.17: clickable legend — click gpu/cpu swatch to toggle that line
-    if (legendEl) {
-      const parts = allSeries.map(([pname], idx) => {
-        const c = COLORS[idx % COLORS.length];
-        const gpuKey = pname + ':gpu', cpuKey = pname + ':cpu';
-        const gpuOff = S.usageToggle[gpuKey] === false;
-        const cpuOff = S.usageToggle[cpuKey] === false;
-        return `<span data-style="margin-right:8px;cursor:default">` +
-          `<span title="${i18n.t('chart.toggleGpu')}" data-click="${tqAct([['tqToggleUsageSeries', gpuKey]])}" ` +
-          `data-style="display:inline-block;width:14px;height:3px;background:${gpuOff?'#444':c};margin-right:2px;vertical-align:middle;border-radius:1px;cursor:pointer"></span>` +
-          `<span title="${i18n.t('chart.toggleCpu')}" data-click="${tqAct([['tqToggleUsageSeries', cpuKey]])}" ` +
-          `data-style="display:inline-block;width:14px;height:0;border-bottom:2px dashed ${cpuOff?'#444':c};margin-right:4px;vertical-align:middle;cursor:pointer"></span>` +
-          `<span data-style="opacity:${(gpuOff&&cpuOff)?0.4:1}">${escHtml(pname)}</span></span>`;
-      });
-      legendEl.innerHTML = parts.join('') +
-        `<span data-style="color:#6b7280;font-size:11px">&nbsp;${i18n.t('usage.legendHint')}</span>`;
-    }
-  }).catch(() => {});
+/** Hours, or the share of each project. */
+export function setUsageView(view) {
+  S.usageView = view;
+  _renderGraphs();
 }
 
+/** CPU, GPU or running time (no request). */
+export function setUsageMetric(metric) {
+  S.usageMetric = metric;
+  _renderTotals();
+  _renderGraphs();
+}
+
+/** Click on a project's name: only that project; again: all. */
+export function tqUsageProject(name) {
+  const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('usage-project-select'));
+  if (!sel) return;
+  if (sel.value !== name && !Array.from(sel.options).some(o => o.value === name)) sel.add(new Option(name, name));
+  sel.value = sel.value === name ? '' : name;
+  return loadUsage();
+}
+
+export function tqUsageAllRows() {
+  S.usageAllRows = !S.usageAllRows;
+  _renderGraphs();
+}
+
+export function setUsageSort(field) {
+  const same = S.usageSort.field === field;
+  S.usageSort = { field, dir: same ? -S.usageSort.dir : (field === 'project' ? 1 : -1) };
+  _renderSummary();
+}
 
 export function tqToggleUsageSeries(key) {
   S.usageToggle[key] = (S.usageToggle[key] === false ? undefined : false);
-  loadUsage();
+  _renderGraphs();
 }
 
+const _num = (v, digits = 1) => (v == null ? '–' : Number(v).toFixed(digits));
+
+function _cell(row, field, maxCpu) {
+  if (field === 'project') {
+    return `<td><span class="usage-dot" data-style="background:${projColor(row.project)}"></span>${escHtml(row.project)}</td>`;
+  }
+  if (field === 'runs') return `<td class="num">${row.runs ?? '–'}</td>`;
+  if (field === 'cpu_share_pct') return `<td class="num">${_num(row.cpu_share_pct)}%</td>`;
+  if (field === 'today') {
+    const g = ((S.usageData && S.usageData.gpu_today) || {})[row.project];
+    const over = g && g.limit_hours > 0 && g.remaining_hours <= 0;
+    const txt = g ? _num(g.used_hours, 2) + (g.limit_hours > 0 ? ' / ' + g.limit_hours : '') : '–';
+    return `<td class="num${over ? ' usage-over' : ''}">${txt}</td>`;
+  }
+  if (field === 'cpu_hours') {
+    const mark = row.cpu_approx ? `<span title="${escHtml(i18n.t('usage.approxHint'))}">≈</span>` : '';
+    const w = maxCpu > 0 ? Math.max(1, Math.round(100 * row.cpu_hours / maxCpu)) : 0;
+    return `<td class="num usage-cpu">${mark}${_num(row.cpu_hours)}<span class="usage-bar" data-style="width:${w}%;background:${projColor(row.project)}"></span></td>`;
+  }
+  return `<td class="num">${_num(row[field])}</td>`;
+}
+
+function _renderSummary() {
+  const el = document.getElementById('usage-summary-table');
+  const data = S.usageData;
+  if (!el || !data) return;
+  const { field, dir } = S.usageSort;
+  const key = r => (field === 'today' ? ((data.gpu_today || {})[r.project] || {}).used_hours : r[field]);
+  const rows = (data.summary || []).slice().sort((a, b) => {
+    const x = key(a), y = key(b);
+    if (x == null || y == null) return (x == null ? 1 : 0) - (y == null ? 1 : 0);  // unknown always last
+    return dir * (typeof x === 'string' ? x.localeCompare(y) : x - y);
+  });
+  if (!rows.length) {
+    el.innerHTML = `<div class="empty">${escHtml(i18n.t('usage.noData'))}</div>`;
+    return;
+  }
+  const maxCpu = Math.max(...rows.map(r => r.cpu_hours || 0));
+  const limited = Object.values(data.gpu_today || {}).some(g => g.limit_hours > 0);
+  const columns = _COLUMNS.filter(([f]) => f !== 'today' || limited);  // only matters with a daily GPU limit
+  const head = columns.map(([f, label, hint]) => {
+    const arrow = f === field ? (dir > 0 ? ' ▲' : ' ▼') : '';
+    const sort = f === field ? (dir > 0 ? 'ascending' : 'descending') : 'none';
+    return `<th class="sortable${f === 'project' ? '' : ' num'}" aria-sort="${sort}" tabindex="0" data-click="${tqAct([['setUsageSort', f]])}"`
+      + `${hint ? ` title="${escHtml(i18n.t(hint))}"` : ''}>${escHtml(i18n.t(label))}${arrow}</th>`;
+  }).join('');
+  el.innerHTML = `<table class="usage-table"><thead><tr>${head}</tr></thead><tbody>`
+    + rows.map(r => `<tr>${columns.map(([f]) => _cell(r, f, maxCpu)).join('')}</tr>`).join('') + '</tbody></table>';
+}
+
+function _renderTotals() {
+  const el = document.getElementById('usage-totals');
+  if (el && S.usageData) el.innerHTML = (S.usageData.summary || []).length ? _totalsHtml(S.usageData) : '';
+}
+
+function _totalsHtml(data) {
+  const t = data.totals, g = S.usageGraphs;
+  const before = g && g.before ? g.before.totals : null;
+  const field = METRIC_FIELD[S.usageMetric];
+  /** @type {[string, string, string[]][]} */
+  const items = [
+    ['usage.thCpuHours', _num(t.cpu_hours), [changeText(t.cpu_hours, before && before.cpu_hours), i18n.t('usage.ofCpu', { pct: _num(t.cpu_share_pct) })]],
+    ['usage.thGpuTask', _num(t.gpu_run_hours), [changeText(t.gpu_run_hours, before && before.gpu_run_hours), i18n.t('usage.busyPart', { hours: _num(t.gpu_busy_hours) })]],
+    ['usage.thTime', _num(t.run_hours), [changeText(t.run_hours, before && before.run_hours), t.lost_hours ? i18n.t('usage.lostPart', { hours: _num(t.lost_hours) }) : '']],
+  ];
+  if (g && g.ahead) {
+    const sum = Object.values(g.ahead.by_project).flat().reduce((a, p) => a + p[field], 0);
+    items.push([g.ahead.hours > 24 ? 'usage.expectedDays' : 'usage.expectedDay', _num(sum), [i18n.t('usage.short.' + S.usageMetric)]]);
+  }
+  const notes = [];
+  if (data.gpu_busy_since) notes.push(i18n.t('usage.busySince', { date: new Date(data.gpu_busy_since * 1000).toLocaleDateString() }));
+  if (data.summary.some(r => r.runs == null)) notes.push(i18n.t('usage.runsGone'));
+  if (t.remote_hours > 0) notes.push(i18n.t('usage.remoteNote', { hours: _num(t.remote_hours) }));
+  if (before) notes.push(i18n.t('usage.against', { period: _day(g.before.from) === _day(g.before.to) ? _day(g.before.from) : `${_day(g.before.from)} – ${_day(g.before.to)}` }));
+  return items.map(([k, v, sub]) => `<div class="usage-total"><span>${escHtml(i18n.t(k))}</span><b>${escHtml(v)}</b> <small>${escHtml(sub.filter(Boolean).join(' · '))}</small></div>`).join('')
+    + notes.map(n => `<div class="usage-note">${escHtml(n)}</div>`).join('');
+}
+
+const _day = ts => new Date(ts * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+/** Series of the chosen measure: the largest projects, the rest summed as "other". */
+export function usageSeries(byProject, field, max = _MAX_SERIES) {
+  const all = Object.entries(byProject || {})
+    .map(([name, pts]) => ({ name, total: pts.reduce((a, p) => a + (p[field] || 0), 0), pts }))
+    .filter(s => s.total > 0)
+    .sort((a, b) => b.total - a.total);
+  const shown = all.slice(0, max).map(s => ({ name: s.name, values: new Map(s.pts.map(p => [p.ts, p[field] || 0])) }));
+  if (all.length > max) {
+    const values = new Map();
+    all.slice(max).forEach(s => s.pts.forEach(p => values.set(p.ts, (values.get(p.ts) || 0) + (p[field] || 0))));
+    shown.push({ name: _OTHER, values });
+  }
+  return shown;
+}
+
+function _seriesLabel(name) { return name === _OTHER ? i18n.t('usage.other') : name; }
+
+function _seriesColor(name, idx) {
+  if (name === _OTHER) return '#94a3b8';
+  const c = projColor(name);
+  return c === '#94a3b8' ? _COLORS[idx % _COLORS.length] : c;
+}
+
+/** What the main chart shows: columns of time, and the past and expected hours of every series. */
+function _buildChart() {
+  const data = S.usageData, g = S.usageGraphs;
+  const field = METRIC_FIELD[S.usageMetric];
+  const ahead = g && g.ahead ? g.ahead.by_project : {};
+  const past = data.by_project || {};
+  const both = {};
+  for (const name of new Set([...Object.keys(past), ...Object.keys(ahead)])) {
+    both[name] = [...(past[name] || []), ...(ahead[name] || []).map(p => ({ ...p, ahead: true }))];
+  }
+  const series = usageSeries(both, field).map((s, i) => ({
+    name: s.name, label: _seriesLabel(s.name), color: _seriesColor(s.name, i), off: S.usageToggle[s.name] === false,
+  }));
+  if (!series.length) return null;
+  const named = new Set(series.map(s => s.name));
+  const cols = columns(data, g && g.ahead ? g.ahead.hours : 0);
+  for (const c of cols.list) { c.past = {}; c.next = {}; }
+  Object.entries(both).forEach(([name, pts]) => pts.forEach(p => {
+    const c = cols.at(p.ts);
+    if (!c || !p[field]) return;
+    const into = p.ahead ? c.next : c.past, key = named.has(name) ? name : _OTHER;
+    into[key] = (into[key] || 0) + p[field];
+  }));
+  return { series, cols: cols.list, unit: cols.unit, share: S.usageView === 'share', metric: S.usageMetric, now: cols.now };
+}
+
+function _put(id, html) {
+  const el = document.getElementById(id);
+  if (el) el.innerHTML = html;
+}
+
+function _renderGraphs() {
+  const data = S.usageData;
+  if (!data) return;
+  document.querySelectorAll('[data-usage-metric]').forEach(b => _press(b, b.getAttribute('data-usage-metric') === S.usageMetric));
+  document.querySelectorAll('[data-usage-view]').forEach(b => _press(b, b.getAttribute('data-usage-view') === S.usageView));
+  const project = _value('usage-project-select', ''), g = S.usageGraphs;
+  S.usageChart = _buildChart();
+  _put('usage-chart', S.usageChart ? mainChartHtml(S.usageChart) : `<div class="empty">${escHtml(i18n.t('usage.noDataYet'))}</div>`);
+  _put('usage-projects', projectGraphsHtml(data, g, { color: (n, i) => _seriesColor(n, i), project, all: !!S.usageAllRows }));
+  _put('usage-week', g ? weekHtml(g.week, S.usageMetric) : '');
+  _put('usage-forecast', g ? forecastHtml(g.forecast_days, S.usageMetric) : '');
+  _setupUsageHover();
+}
+
+function _press(btn, on) {
+  btn.classList.toggle('active', on);
+  btn.setAttribute('aria-pressed', String(on));
+}
+
+/** Values of the column under the pointer. */
+function _setupUsageHover() {
+  const svg = document.getElementById('usage-svg'), tt = document.getElementById('usage-tooltip');
+  if (!svg || !tt) return;
+  let last = -1;
+  svg.onpointerleave = () => { tt.style.display = 'none'; last = -1; };
+  svg.onpointermove = e => {
+    const c = S.usageChart;
+    const hit = /** @type {Element} */ (e.target).closest('[data-col]');
+    if (!c || !hit) return;
+    const idx = Number(hit.getAttribute('data-col'));
+    if (idx === last) return;
+    last = idx;
+    const col = c.cols[idx];
+    const part = (values, title) => {
+      const got = c.series.filter(s => !s.off && values[s.name] >= 0.05).sort((a, b) => values[b.name] - values[a.name]);
+      if (!got.length) return '';
+      const sum = got.reduce((a, s) => a + values[s.name], 0);
+      return `<div><strong>${escHtml(title)} ${sum.toFixed(1)} h</strong></div>` + got.map(s =>
+        `<div><span class="usage-dot" data-style="background:${s.color}"></span>${escHtml(s.label)}: ${values[s.name].toFixed(1)} h (${Math.round(100 * values[s.name] / sum)}%)</div>`).join('');
+    };
+    tt.innerHTML = `<div>${escHtml(col.title)}</div>` + (part(col.past, i18n.t('usage.used')) + part(col.next, i18n.t('usage.expected')) || '–');
+    tt.style.display = 'block';
+    const box = svg.getBoundingClientRect(), at = hit.getBoundingClientRect();
+    const x = at.left - box.left, w = tt.offsetWidth || 180;
+    tt.style.top = '4px';
+    tt.style.left = (x > box.width / 2 ? Math.max(0, x - w - 8) : x + at.width + 8) + 'px';
+  };
+}
+
+function _fillProjects(names) {
+  const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('usage-project-select'));
+  if (!sel || !names || sel.value) return;  // a filtered answer names only its own project
+  while (sel.options.length > 1) sel.remove(1);
+  names.forEach(p => {
+    const o = document.createElement('option');
+    o.value = p; o.textContent = p;
+    sel.appendChild(o);
+  });
+}
+
+export function loadUsage() {
+  const period = _value('usage-period', '7');
+  const dates = document.getElementById('usage-dates');
+  if (dates) dates.hidden = period !== 'custom';
+  const proj = _value('usage-project-select', '');
+  const query = usagePeriodQuery(period, _value('usage-from', ''), _value('usage-to', ''))
+    + (proj ? '&project=' + encodeURIComponent(proj) : '');
+  const live = latest('usage');
+  const err = document.getElementById('usage-error');
+  return fetch('/api/usage?' + query).then(async r => {
+    if (r.ok) return r.json();
+    const body = await r.json().catch(() => ({}));
+    throw new Error(body.error || i18n.t('common.requestFailed') + ' (HTTP ' + r.status + ')');
+  }).then(data => {
+    if (!live()) return;
+    if (err) err.hidden = true;
+    S.usageData = data;
+    _fillProjects(data.projects);
+    S.usageGraphs = null;
+    _renderSummary();
+    _renderTotals();
+    _renderGraphs();
+    return fetchJson('/api/usage/graphs?' + query, 30000, true).then(g => {  // slower: it includes the forecast
+      if (!live() || !g || g.error) return;
+      S.usageGraphs = g;
+      _renderTotals();
+      _renderGraphs();
+    });
+  }).catch(e => {
+    if (!live() || !err) return;
+    err.textContent = e.message;
+    err.hidden = false;
+  });
+}

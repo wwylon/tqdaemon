@@ -207,8 +207,9 @@ def _usage_conn():
     )
     c.execute(
         "CREATE TABLE usage_snapshot (ts INT, project TEXT, operator TEXT, cpu_seconds REAL, gpu_seconds REAL,"
-        " PRIMARY KEY (ts, project, operator))"
+        " gpu_busy_seconds REAL, run_seconds REAL, gpu_run_seconds REAL, PRIMARY KEY (ts, project, operator))"
     )
+    c.execute("CREATE TABLE runs (run_id INTEGER PRIMARY KEY, cpu_seconds REAL, gpu_busy_seconds REAL)")
     return c
 
 
@@ -216,7 +217,13 @@ def test_usage_accumulate_and_flush():
     u = daemon._UsageAccumulator()
     u.accumulate({("p", "t"): UsageRun()}, 5.0)
     assert u.proj_gpu == {"p": 10.0} and u.proj_cpu == {"p": 3.0}
-    assert u.op_usage[("p", "alice")] == {"gpu_seconds": 10.0, "cpu_seconds": 3.0}
+    assert u.op_usage[("p", "alice")] == {
+        "gpu_seconds": 10.0,
+        "cpu_seconds": 3.0,
+        "gpu_busy_seconds": 0.0,
+        "run_seconds": 5.0,
+        "gpu_run_seconds": 5.0,
+    }
     conn = _usage_conn()
     u.flush_if_due(conn, {}, 100.0)
     row = conn.execute("SELECT gpu_seconds, cpu_seconds FROM project_usage WHERE project='p'").fetchone()

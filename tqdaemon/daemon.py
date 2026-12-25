@@ -24,7 +24,7 @@ import psutil
 
 from tqdaemon import config as tqconfig
 from tqdaemon import errors as tqerr
-from tqdaemon import health_baseline, sched_wake, stop_request, tick_profile
+from tqdaemon import health_baseline, host_signals, sched_wake, steer_ops, stop_request, tick_profile, usage_forecast
 from tqdaemon._cli_prune import thin_old_metric_curves
 from tqdaemon._db_runs import finish_run, mark_stale_workers_offline, reclaim_expired_leases
 from tqdaemon._db_tasks import get_task, transition_task
@@ -816,6 +816,12 @@ def _fast_reap_and_admit(
     )
 
 
+_USAGE_FLUSH_SEC = 600.0
+
+
+_SNAPSHOT_FIELDS = ("cpu_seconds", "gpu_seconds", "gpu_busy_seconds", "run_seconds", "gpu_run_seconds")
+
+
 class _UsageAccumulator:
     """R9/R10: decayed per-project GPU/CPU seconds (fair-share) and hourly per-operator snapshot."""
 
@@ -823,10 +829,12 @@ class _UsageAccumulator:
         self.proj_gpu: dict[str, float] = {}
         self.proj_cpu: dict[str, float] = {}
         self.op_usage: dict[tuple[str, str | None], dict[str, float]] = {}
+        self.run_usage: dict[int, list[float]] = {}  # run_id -> [CPU s, GPU-busy s] not yet in the database
         self.last_decay = 0.0
         self.last_flush = 0.0
         self.op_since: float | None = None  # wall time of the oldest unflushed op_usage sample
         self._last_mono: float | None = None  # previous accumulate() call (monotonic)
+        self._watched: dict[Any, Any] = {}  # the runs of the previous call
 
     def _measured_interval(self, interval: float) -> float:
         """Seconds since the previous sample, not the configured tick: a tick that itself takes
@@ -838,36 +846,56 @@ class _UsageAccumulator:
         return max(0.0, min(now - last, 3.0 * interval))
 
     def accumulate(self, active_runs: dict, interval: float, *, host_sleeping: bool = False) -> None:
+        for key, run in self._watched.items():
+            if active_runs.get(key) is not run:  # ended: what it used after its last sample
+                self._book(key, run, 0.0, 0.0)
+        self._watched = dict(active_runs)
         if not active_runs or host_sleeping:
             self._last_mono = None
         if active_runs and not host_sleeping:
             interval = self._measured_interval(interval)
-            if self.op_since is None:
-                self.op_since = time.time()
+            # GPU utilisation is measured for the whole card: runs that share it share the time.
+            sharing = sum(1 for r in active_runs.values() if getattr(r, "current_gpu_util_pct", None) is not None)
             for key, run in active_runs.items():
-                proj = key[0]
-                vram = float(getattr(run, "current_vram_gib", 0.0))
-                cpu_delta = float(run.drain_cpu_seconds())
-                # I-001: column is named gpu_seconds but the value is VRAM GiB·seconds
-                # (vram_gib * wall interval). UI labels say VRAM·h after /3600.
-                gpu_delta = vram * interval
-                self.proj_gpu[proj] = self.proj_gpu.get(proj, 0.0) + gpu_delta
-                self.proj_cpu[proj] = self.proj_cpu.get(proj, 0.0) + cpu_delta
-                # R10 / F-070: use task_row started_by — no per-tick SQL
-                started_by = None
-                try:
-                    if "started_by" in run.task_row.keys():
-                        started_by = run.task_row["started_by"]
-                except (AttributeError, KeyError, IndexError):
-                    started_by = None
-                op_key = (proj, started_by)
-                if op_key not in self.op_usage:
-                    self.op_usage[op_key] = {"gpu_seconds": 0.0, "cpu_seconds": 0.0}
-                self.op_usage[op_key]["gpu_seconds"] += gpu_delta
-                self.op_usage[op_key]["cpu_seconds"] += cpu_delta
+                util = float(getattr(run, "current_gpu_util_pct", None) or 0.0) / 100.0
+                self._book(key, run, interval, util * interval / max(1, sharing))
+
+    def _book(self, key: tuple, run: Any, interval: float, busy: float) -> None:
+        """Charge ``interval`` seconds of running time and the CPU used since the last call to a run's project."""
+        cpu_delta = float(run.drain_cpu_seconds())
+        if interval <= 0 and cpu_delta <= 0:
+            return
+        if self.op_since is None:
+            self.op_since = time.time()
+        proj = key[0]
+        vram = float(getattr(run, "current_vram_gib", 0.0))
+        # I-001: column is named gpu_seconds but the value is VRAM GiB·seconds
+        # (vram_gib * wall interval). UI labels say VRAM·h after /3600.
+        gpu_delta = vram * interval
+        self.proj_gpu[proj] = self.proj_gpu.get(proj, 0.0) + gpu_delta
+        self.proj_cpu[proj] = self.proj_cpu.get(proj, 0.0) + cpu_delta
+        # R10 / F-070: use task_row started_by — no per-tick SQL
+        started_by = None
+        try:
+            if "started_by" in run.task_row.keys():
+                started_by = run.task_row["started_by"]
+        except (AttributeError, KeyError, IndexError):
+            started_by = None
+        acc = self.op_usage.setdefault((proj, started_by), dict.fromkeys(_SNAPSHOT_FIELDS, 0.0))
+        acc["gpu_seconds"] += gpu_delta
+        acc["cpu_seconds"] += cpu_delta
+        acc["gpu_busy_seconds"] += busy
+        # Also in ``runs``, but those rows go away with their task.
+        acc["run_seconds"] += interval
+        acc["gpu_run_seconds"] += interval if vram > 0.1 else 0.0
+        run_id = getattr(run, "run_id", None)
+        if run_id is not None:
+            mine = self.run_usage.setdefault(int(run_id), [0.0, 0.0])
+            mine[0] += cpu_delta
+            mine[1] += busy
 
     def flush_if_due(self, conn, cfg: dict, now: float, *, wall: float | None = None, force: bool = False) -> None:
-        """Hourly writes; ``force`` (shutdown) writes what the current hour has collected so far."""
+        """Fair-share hourly, usage every 10 minutes and at the hour; ``force`` (shutdown) writes everything."""
         # R9: hourly decay + flush project_usage to DB
         if force or now - self.last_decay > 3600 or self.last_decay == 0.0:
             elapsed_h = (now - self.last_decay) / 3600.0 if self.last_decay > 0 else 0.0
@@ -906,24 +934,39 @@ class _UsageAccumulator:
 
         # R10: hourly usage_snapshot flush. F-227: stamp the clock hour the samples were
         # taken in (it used to be the flush hour, i.e. one hour late) and flush when that
-        # hour has rolled over, so each bucket holds only its own hour.
+        # hour has rolled over, so each bucket holds only its own hour. In between, every 10 minutes, so that
+        # "today" on the usage page is current.
         wall = time.time() if wall is None else wall
         since = self.op_since if self.op_since is not None else wall
         bucket_ts = (int(since) // 3600) * 3600
         rolled = int(wall) // 3600 * 3600 != bucket_ts
-        if self.op_usage and (force or rolled or self.last_flush == 0.0):
+        if self.op_usage and (force or rolled or self.last_flush == 0.0 or now - self.last_flush >= _USAGE_FLUSH_SEC):
             try:
                 for (proj, operator), acc in list(self.op_usage.items()):
-                    conn.execute(
-                        "INSERT INTO usage_snapshot (ts, project, operator, cpu_seconds, gpu_seconds) "
-                        "VALUES (?, ?, ?, ?, ?) "
-                        "ON CONFLICT(ts, project, operator) DO UPDATE SET "
-                        "  cpu_seconds = usage_snapshot.cpu_seconds + excluded.cpu_seconds, "
-                        "  gpu_seconds = usage_snapshot.gpu_seconds + excluded.gpu_seconds",
-                        (bucket_ts, proj, operator, acc["cpu_seconds"], acc["gpu_seconds"]),
-                    )
+                    amounts = tuple(acc.get(f, 0.0) for f in _SNAPSHOT_FIELDS)
+                    # Not ON CONFLICT: a NULL operator never conflicts, and each write would add a row.
+                    changed = conn.execute(
+                        "UPDATE usage_snapshot SET cpu_seconds = cpu_seconds + ?, gpu_seconds = gpu_seconds + ?, "
+                        "gpu_busy_seconds = COALESCE(gpu_busy_seconds, 0) + ?, run_seconds = COALESCE(run_seconds, 0) + ?, "
+                        "gpu_run_seconds = COALESCE(gpu_run_seconds, 0) + ? "
+                        "WHERE rowid = (SELECT rowid FROM usage_snapshot WHERE ts = ? AND project = ? "
+                        "AND operator IS ? LIMIT 1)",
+                        (*amounts, bucket_ts, proj, operator),
+                    ).rowcount
+                    if not changed:
+                        conn.execute(
+                            "INSERT INTO usage_snapshot (cpu_seconds, gpu_seconds, gpu_busy_seconds, run_seconds, "
+                            "gpu_run_seconds, ts, project, operator) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (*amounts, bucket_ts, proj, operator),
+                        )
+                conn.executemany(
+                    "UPDATE runs SET cpu_seconds = COALESCE(cpu_seconds, 0) + ?, "
+                    "gpu_busy_seconds = COALESCE(gpu_busy_seconds, 0) + ? WHERE run_id = ?",
+                    [(cpu, gpu, rid) for rid, (cpu, gpu) in self.run_usage.items()],
+                )
                 conn.commit()
                 self.op_usage.clear()
+                self.run_usage.clear()
                 self.op_since = None
             except sqlite3.Error as exc:
                 print(f"[queue] {_ts()} warn: usage_snapshot flush failed: {exc}", file=sys.stderr)
@@ -1565,14 +1608,20 @@ def _run_hourly_maintenance(conn, home) -> None:
     except sqlite3.Error:
         pass
     try:
+        host_signals.prune(conn)
+        host_signals.refresh_best(conn)
+    except sqlite3.Error:
+        _log.warning("host_samples maintenance failed", exc_info=True)
+    try:
         prune_daemon_events(conn, keep_days=90)
     except sqlite3.Error:
         pass
     try:
         thin_old_metric_curves(conn)
         health_baseline.record_if_due(home, conn)
+        usage_forecast.record_if_due(conn)
     except (sqlite3.Error, OSError):
-        _log.warning("metric curve or health baseline maintenance failed", exc_info=True)
+        _log.warning("metric curve, health baseline or usage forecast maintenance failed", exc_info=True)
     try:
         # F-350: a long-lived reader (SSE, MCP long-poll) can keep SQLite from checkpointing on its own; a PASSIVE
         # checkpoint never blocks readers or writers and keeps the WAL file from growing without bound.
@@ -1713,6 +1762,14 @@ def _drain_sync(env: TickEnv, st: TickState, budget: float = _SYNC_BUDGET_SEC) -
             break
 
 
+def _declared_cores(conn: sqlite3.Connection, active_runs: dict) -> float:
+    """CPU cores the local running tasks declare, together."""
+    rows = conn.execute("SELECT project, task_id, resources FROM tasks WHERE status = 'running'").fetchall()
+    return sum(
+        float(row_resources(r).get("cpu_cores", 1) or 0) for r in rows if (r["project"], r["task_id"]) in active_runs
+    )
+
+
 def _sample_runs_and_flush_history(env: TickEnv, st: TickState) -> None:
     """Per-run RAM/CPU (unless the sampler thread does it) and one batched resource_history commit."""
     conn, active_runs = env.conn, env.active_runs
@@ -1757,6 +1814,11 @@ def _sample_runs_and_flush_history(env: TickEnv, st: TickState) -> None:
                 f"[queue] {_ts()} warn: resource_history commit failed: {_hist_commit_exc}",
                 file=sys.stderr,
             )
+
+    try:
+        host_signals.store_minute(conn, len(active_runs), lambda: _declared_cores(conn, active_runs))
+    except sqlite3.Error:
+        _log.warning("host sample not stored", exc_info=True)
 
     tick_profile.record("sample_runs", time.perf_counter() - _t_sample)
 
@@ -1973,6 +2035,7 @@ def daemon_tick(env: TickEnv, st: TickState) -> bool:
     # S3: re-queue tasks whose cron schedule fired
     with tick_profile.phase("cron"):
         _check_cron_schedule(conn, st.cron_state)
+        steer_ops.sweep(conn)
 
     _t_alerts = time.perf_counter()
     try:

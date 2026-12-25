@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
+import sqlite3
 import time
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from tqdaemon import cli, mcp_server
 from tqdaemon import config as tqconfig
 from tqdaemon._cli_task import cmd_list, cmd_metrics, cmd_wait
 from tqdaemon.db import open_db
-from tqdaemon.outage import daemon_down
+from tqdaemon.outage import daemon_down, down_probe
 from tqdaemon.waiting import wait_for
 
 
@@ -115,3 +116,14 @@ def test_wait_reports_a_settled_task_even_without_a_daemon(home: Path) -> None:
     conn.close()
     _lease(home, expires_in=-5000, pid=_dead_pid())
     assert cmd_wait(home, ["p/t"], timeout_sec=5) == 0
+
+
+def test_wait_outlives_an_update_that_raises_the_schema(home: Path) -> None:
+    """An open `tq wait` still runs the old code: a newer schema must not end it (it exited 1 = "failed")."""
+    probe = down_probe(home)
+    conn = sqlite3.connect(home / "queue.db")
+    conn.execute("UPDATE config SET value = '9999' WHERE key = 'schema_version'")
+    conn.commit()
+    conn.close()
+    down = probe()
+    assert down is not None and "daemon is down" in down[1]  # and a real outage is still noticed

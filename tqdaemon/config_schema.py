@@ -50,7 +50,25 @@ SCHEMA: dict[str, tuple[str, str]] = {
         "scheduling",
         "Thermal guard: GPU tasks wait while a GPU is at or above this, °C; resume 3 °C below (0 = off).",
     ),
-    "cpu_temp_max_c": ("scheduling", "No new starts while the CPU is this hot, °C; Linux sensors only (0 = off)."),
+    "cpu_temp_max_c": (
+        "scheduling",
+        "No new starts while the CPU is this hot, °C; Linux, and Windows PCs that report it (0 = off).",
+    ),
+    "commit_limit_pct": (
+        "scheduling",
+        "Windows: no new starts while anything runs and this share of the commit limit (RAM + page file) is promised "
+        "to programs; Windows refuses memory at 100, even with RAM free (0 = off; 90 is a good start).",
+    ),
+    "cpu_speed_min_pct": (
+        "scheduling",
+        "Windows: no new starts while anything runs, the CPU is full and slower than this share of its best busy "
+        "speed (heat or power limit); needs 30 busy minutes of history (0 = off).",
+    ),
+    "cpu_capacity_mode": (
+        "scheduling",
+        "How the CPU limit counts cores: logical (every hardware thread is one core) or weighted (hyper-threads and "
+        "efficient cores count less, low-power cores not at all).",
+    ),
     "pools": ("scheduling", "Sizes of resource pools used by resources.pools, e.g. hf_api=1,db=2."),
     "operator_max_running": (
         "scheduling",

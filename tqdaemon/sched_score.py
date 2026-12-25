@@ -8,6 +8,9 @@ Projects set priorities without seeing each other's queues. The scheduler adds s
 - ``spread``: ``-w x`` running tasks of the same project (at most 2).
 - ``cpu_share``: ``-w x`` the project's share of recent (decayed) CPU seconds across all projects.
 
+The operator's level for a project (``steer``) comes on top: ``boost`` +30 and ``throttle`` -30 points; ``first`` and
+``idle`` are ranks before and after everything else.
+
 GPU first (``gpu_first``) still ranks above all of this; see ``resources.sort_queued_fairshare``.
 """
 
@@ -20,6 +23,8 @@ from tqdaemon._db_tasks import bulk_prior_run_seconds
 from tqdaemon.eta import _timing, remaining
 from tqdaemon.resources import gpu_first_active, sort_queued_fairshare
 from tqdaemon.rows import has_col
+from tqdaemon.steer import POINTS, RANK, Steers
+from tqdaemon.steer import load as load_steers
 
 #: Config key -> default weight (priority points).
 WEIGHTS: dict[str, float] = {
@@ -122,17 +127,28 @@ def score_queued(
 
 
 def order_queued(
-    conn: sqlite3.Connection, queued: list[Any], occ: dict[str, Any], cfg: dict[str, Any]
+    conn: sqlite3.Connection,
+    queued: list[Any],
+    occ: dict[str, Any],
+    cfg: dict[str, Any],
+    steers: Steers | None = None,
 ) -> tuple[list[Any], dict[str, float], dict[Key, dict[str, float]]]:
     """Queue order the scheduler admits in: ``(sorted rows, gpu usage by project, score breakdown)``.
 
     One place for local admit, remote claim and ``tq plan``, so the dry run matches the scheduler.
+    ``steers``: project levels to use (a what-if forecast); default: the stored ones.
     """
     usage = {
         r["project"]: float(r["gpu_seconds"] or 0.0)
         for r in conn.execute("SELECT project, gpu_seconds FROM project_usage").fetchall()
     }
     breakdown = score_queued(conn, queued, occ, cfg)
+    steers = load_steers(conn) if steers is None else steers
+    if steers:
+        for row in queued:
+            s = steers.get(row["project"])
+            if s is not None and s.level in POINTS:
+                breakdown.setdefault((row["project"], row["task_id"]), {})[s.level] = POINTS[s.level]
     ordered = sort_queued_fairshare(
         queued,
         dict(occ.get("gpu_running_by_proj") or {}),
@@ -140,6 +156,7 @@ def order_queued(
         float(cfg.get("fairshare_weight", 1e-6)),
         gpu_first=gpu_first_active(cfg, occ),
         bonus_by_key={k: sum(v.values()) for k, v in breakdown.items()},
+        rank_by_proj={p: RANK[s.level] for p, s in steers.items() if s.level in RANK},
     )
     return ordered, usage, breakdown
 

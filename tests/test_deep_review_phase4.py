@@ -244,7 +244,7 @@ def test_usage_of_the_last_hour_survives_a_shutdown(tmp_path: Path) -> None:
     acc.flush_if_due(db, {}, now)
     acc.last_flush = now
     acc.proj_gpu["p"], acc.proj_cpu["p"] = 10.0, 5.0
-    acc.op_usage[("p", "ada")] = {"gpu_seconds": 10.0, "cpu_seconds": 5.0}
+    acc.op_usage[("p", "ada")] = {"gpu_seconds": 10.0, "cpu_seconds": 5.0, "gpu_busy_seconds": 0.0}
     acc.op_since = time.time()
     acc.flush_if_due(db, {}, now + 1)
     assert db.execute("SELECT COUNT(*) FROM project_usage").fetchone()[0] == 0

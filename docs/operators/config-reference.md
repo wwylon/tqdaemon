@@ -65,8 +65,11 @@ Behaviour is described in [scheduler.md](../scheduler.md) and [security.md](../s
 | `admit_candidate_window` | int | How many queued tasks are considered per tick. |
 | `admit_max_per_tick` | int | Max tasks started per scheduler tick (0 = no cap). |
 | `admit_settle_sec` | float | Pause between starts in one tick so memory readings settle (clamped to 2s; sleeps on the scheduler thread — F-270). |
+| `commit_limit_pct` | int | Windows: no new starts while anything runs and this share of the commit limit (RAM + page file) is promised to programs; Windows refuses memory at 100, even with RAM free (0 = off; 90 is a good start). |
+| `cpu_capacity_mode` | str | How the CPU limit counts cores: logical (every hardware thread is one core) or weighted (hyper-threads and efficient cores count less, low-power cores not at all). |
 | `cpu_charge_measured` | int | Charge running tasks max(declared cpu_cores, measured cores) when admitting CPU tasks. |
-| `cpu_temp_max_c` | int | No new starts while the CPU is this hot, °C; Linux sensors only (0 = off). |
+| `cpu_speed_min_pct` | int | Windows: no new starts while anything runs, the CPU is full and slower than this share of its best busy speed (heat or power limit); needs 30 busy minutes of history (0 = off). |
+| `cpu_temp_max_c` | int | No new starts while the CPU is this hot, °C; Linux, and Windows PCs that report it (0 = off). |
 | `default_task_ram_gib` | float | RAM assumed for a task with no declaration or history, GiB. |
 | `fairshare_halflife_days` | float | Half-life of past usage in fair-share ordering, days. |
 | `fairshare_weight` | float | How much fair share moves priority (0 = off, 1 = strong). |

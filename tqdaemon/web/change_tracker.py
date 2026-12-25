@@ -76,7 +76,8 @@ class ChangeTracker:
                         "SELECT (SELECT COUNT(*) FROM tasks), (SELECT MAX(updated_at) FROM tasks), "
                         "(SELECT MAX(run_id) FROM runs), "
                         "(SELECT GROUP_CONCAT(key || '=' || value) FROM config "
-                        "WHERE key GLOB 'project_frozen_*' OR key GLOB 'project_paused_*')"
+                        "WHERE key GLOB 'project_frozen_*' OR key GLOB 'project_paused_*'), "
+                        "(SELECT GROUP_CONCAT(project || level) FROM project_steer)"
                     ).fetchone()
                 except (sqlite3.Error, AssertionError):
                     return None

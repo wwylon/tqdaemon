@@ -85,6 +85,11 @@ r.bad = g.waitReasonHtml({ status: 'queued', last_error_code: 'tq.block.deps', b
 r.noText = g.waitReasonHtml({ status: 'failed', last_error_code: '', block_reason: '' });
 r.chip = g.blockerChip('tq.block.thermal', 'GPU at 82 °C (limit gpu_temp_max_c=80; starts below 77 °C)');
 r.vram = g.blockerChip('tq.block.resources', 'need 4.2 GiB VRAM, 1.0 free');
+const est = ' [est_ram=512.0 est_vram=0.0 src=declared]';
+r.ram = g.blockerChip('tq.block.resources', 'RAM: need 563.4 GiB (live 47.5 + est 512.0) but soft limit is 61.6' + est);
+r.gpu = g.blockerChip('tq.block.resources', 'GPU: need 7.5 GiB (live 3.0 + est 4.5) but limit is 6.0' + est);
+r.cpu = g.blockerChip('tq.block.resources', 'CPU: need 24.0 cores but limit is 22.0' + est);
+r.nodeRam = g.blockerChip('tq.block.resources', 'node gpu-box: need 8.0 GiB RAM, 2.0 free');
 r.retry = g.blockerChip('tq.block.backoff', 'retry backoff: 30s left after failed runs');
 """)
     )
@@ -96,6 +101,8 @@ r.retry = g.blockerChip('tq.block.backoff', 'retry backoff: 30s left after faile
     )
     assert "blocker-chip" in out["chip"] and "Cooling 82→77°C" in out["chip"]
     assert "VRAM 4.2/1.0" in out["vram"]
+    assert ">RAM 563.4<" in out["ram"] and ">VRAM 7.5<" in out["gpu"]
+    assert ">resources<" in out["cpu"] and ">RAM 8.0/2.0<" in out["nodeRam"]
     assert "Retry 30s" in out["retry"]
 
 

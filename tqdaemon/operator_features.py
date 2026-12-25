@@ -66,10 +66,11 @@ _WRITE_PREFIXES = (
     "/api/tasks/retry-batch",
     # F-382: the bulk form of per-project freeze/pause/stop-all (each is already write) and alert acks.
     "/api/projects/bulk",
+    "/api/project-steer",
     "/api/health/ack",
 )
 # Dry-run / ticket POSTs that read tokens may use too (they change nothing).
-_READ_POST_PATHS = frozenset({"/api/sse-ticket", "/api/validate"})
+_READ_POST_PATHS = frozenset({"/api/sse-ticket", "/api/validate", "/api/steering/preview"})
 
 
 _log = logging.getLogger(__name__)

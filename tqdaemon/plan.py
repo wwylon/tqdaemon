@@ -14,6 +14,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from tqdaemon import steer
+from tqdaemon._db_tasks import get_queued_window
 from tqdaemon.db import with_gpu_usage
 from tqdaemon.filters import build_filter_context, evaluate_task, node_from_system
 from tqdaemon.rows import row_get, row_resources
@@ -107,14 +109,17 @@ def build_plan(
         budget.reserve(cpu, gpu, ram)
     occ = occupancy_from_running_rows(running)
     headroom_now = budget.headroom()  # after running tasks, before any queued start
-    queued, _usage, scores = order_queued(
-        conn,
-        get_queued_tasks(conn, limit=max(limit * 4, 256), status_map=status_map, skip_projects=paused),
-        occ,
-        cfg,
-    )
+    steers = steer.load(conn)
+    n = max(limit * 4, 256)
+    if steers:
+        candidates, more = get_queued_window(conn, limit=n, skip_projects=paused, steers=steers)
+        status_map.update(more)
+    else:
+        candidates = get_queued_tasks(conn, limit=n, status_map=status_map, skip_projects=paused)
+    queued, _usage, scores = order_queued(conn, candidates, occ, cfg, steers)
     raw_limits = get_all_project_limits(conn)
-    limits = {p: with_gpu_usage(conn, p, dict(lim)) for p, lim in raw_limits.items()}
+    start_limits = steer.apply_all_limits(raw_limits, steers)
+    limits = {p: with_gpu_usage(conn, p, dict(lim)) for p, lim in start_limits.items()}
     gpu_budget = _gpu_budgets(conn, raw_limits)
     local = node_from_system(system_info)
     op_gpu = op_failed = op_wall = None
@@ -141,6 +146,8 @@ def build_plan(
         if (proj, tid) in scores:
             entry["score"] = scores[(proj, tid)]
             entry["score_text"] = format_breakdown(row["priority"], scores[(proj, tid)])
+        if proj in steers:
+            entry["steer"] = steers[proj].level
         cpu, ram, gpu = declared_resources(row)
         ctx = build_filter_context(
             occ,

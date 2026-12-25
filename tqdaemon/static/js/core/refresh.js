@@ -9,7 +9,7 @@ import { tqRefreshFitsNow } from '../components/fitsnow.js';
 import { idleText, renderNeedsYou, silentAfterSec } from '../components/needsyou.js';
 import { inputValue, dur, qrowId } from '../util/format.js';
 import { loadFailureSummary } from '../components/failsummary.js';
-import { _populateProjectChips, _populateProjectSelect, _populateWorkerSelect, _updateBrokenDepsBanner, _updateProjectChipStates, _updateTagChips } from '../components/filterbars.js';
+import { _populateProjectChips, _populateProjectSelect, _populateWorkerSelect, _updateBrokenDepsBanner, _updateProjectChipStates, _updateTagChips, syncQueueProjects } from '../components/filterbars.js';
 import { applyLogSearch as _applyLogSearch } from '../components/logpanel.js';
 import { _fetchLog } from '../components/runlogs.js';
 import { _etaRemainingSec, _gaugeStructureKey, _patchDashboardLive, _runningIdentity } from '../components/runmetrics.js';
@@ -21,6 +21,7 @@ import { _populateGroupChips, _updateGroupChips, loadGroups } from '../views/gro
 import { renderHistory } from '../views/history.js';
 import { renderQueue } from '../views/queue.js';
 import { loadResources } from '../views/resources.js';
+import { loadSteering, syncSteerChip } from '../views/steering.js';
 import { loadUsage } from '../views/usage.js';
 import { showToast } from '../components/modals.js';
 
@@ -29,6 +30,7 @@ export function _loadTabData(name) {
   if (name === 'groups') return loadGroups();
   if (name === 'resources') { tqRefreshFitsNow(true); return loadResources(); }
   if (name === 'usage') return loadUsage();
+  if (name === 'steering') return loadSteering();
 }
 
 /** Load a tab's data with the loading indicator (tqBusy). */
@@ -76,7 +78,7 @@ export function _projectSetsMembershipKey(ps) {
 
 export function _queueStructuralKey(q, tasks) {
   const parts = (tasks || []).map(t =>
-    [t.project, t.task_id, t.status, t.priority, t.run_id || '', t.enabled === false ? 0 : 1,
+    [t.project, t.task_id, t.status, t.priority, ((S.status && S.status.steer) || {})[t.project] || '', t.run_id || '', t.enabled === false ? 0 : 1,
      t.last_error_code || '', t.block_reason || '', (t.missing_deps && t.missing_deps.length) || 0,
      // F-184: unmet dep fingerprint so name/status flips refresh the dep line.
      (t.depends_on || []).join(',') + '|' + Object.entries(t.dep_status || {}).map(([k, v]) => k + '=' + v).join(',')].join(':')
@@ -446,6 +448,7 @@ export async function refresh() {
       parts.push(`limit=${_pageSize()}`);
       parts.push(`offset=${S.queuePage * _pageSize()}`);
     }
+    const narrowed = parts.some(p => /^(status|search|worker|tag|group|started_by|hide_blocked|new_failed)=/.test(p));
     parts.push(`tab=${dashTab}`);
     const _perfOn = tqPerfEnabled();
     if (_perfOn) parts.push('timing=1');
@@ -519,6 +522,7 @@ export async function refresh() {
     S.status = s;
     S.cfg = s.config || {};
     _applyMessagesBadge(s.unacked_messages);
+    syncSteerChip(s.steer);
     _updateStatusPill(s);
     _setOffline(false);
     _setHealthBanner(false);
@@ -578,6 +582,9 @@ export async function refresh() {
     if (hasQueue) {
       S.queue = Array.isArray(q) ? q : (q.tasks || []); S.queueTotal = q.total || S.queue.length;
       S.queueStatusCounts = (!Array.isArray(q) && q.status_counts) || null;
+      S.queueProjectCounts = (!Array.isArray(q) && q.project_counts) || null;
+      S.queueNarrowed = narrowed;
+      syncQueueProjects();
       // The first load does not know how many tasks the folded sections hold: load the full page once it does.
       if (dashTab === 'queue' && S.queueFolded.length && Number(q.limit) < _pageSize()) _refreshPending = true;
       S.brokenDeps = Array.isArray(q) ? [] : (q.broken_deps || []);
@@ -947,6 +954,7 @@ export function startLiveUpdates() {
     S.status = s;
     S.cfg = s.config || {};
     _applyMessagesBadge(s.unacked_messages);
+    syncSteerChip(s.steer);
     if (s.projects && _projectsFingerprint(s.projects) !== _projectsFingerprint(S.projects)) {
       S.projects = s.projects;
       _populateProjectSelect(S.projects);

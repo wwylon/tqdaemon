@@ -100,7 +100,7 @@ console.log('RESULT:' + JSON.stringify(r));
     assert out["read"]["docs"] == {"tab": "docs", "doc": "d", "section": "s"}
     assert out["read"]["set"] == {"set": "games/card"}
     assert out["read"]["projects"] == {"projects": ["cardgame", "whist"]}
-    assert out["tabs"] == 15 and out["missingNav"] == [] and out["missingPage"] == []
+    assert out["tabs"] == 16 and out["missingNav"] == [] and out["missingPage"] == []
     assert out["hasDocsJump"] == "function"
     assert out["pop"] == {
         "page": "alerts",

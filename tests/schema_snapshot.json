@@ -66,6 +66,20 @@
    "ttl_sec",
    "vram_gib"
   ],
+  "host_samples": [
+   "commit_pct",
+   "cpu_pct",
+   "cpu_perf_pct",
+   "cpu_power_w",
+   "declared_cores",
+   "disk_busy_pct",
+   "locked",
+   "ram_pct",
+   "running_tasks",
+   "temp_c",
+   "ts",
+   "user_idle_sec"
+  ],
   "master_lease": [
    "epoch",
    "expires_at",
@@ -115,6 +129,16 @@
    "new",
    "old"
   ],
+  "project_steer": [
+   "keep_tasks",
+   "level",
+   "max_tasks",
+   "project",
+   "set_at",
+   "set_by",
+   "until_empty",
+   "until_ts"
+  ],
   "project_usage": [
    "cpu_seconds",
    "gpu_seconds",
@@ -133,6 +157,7 @@
   "runs": [
    "args_json",
    "content_fingerprint",
+   "cpu_seconds",
    "env_keys_json",
    "error_category",
    "estimated_ram_gib",
@@ -141,6 +166,7 @@
    "finalize_token",
    "finished_at",
    "git_state",
+   "gpu_busy_seconds",
    "last_error_code",
    "last_log_line",
    "last_log_seq",
@@ -277,11 +303,22 @@
    "yaml_num",
    "yaml_source"
   ],
+  "usage_forecast": [
+   "cpu_seconds",
+   "gpu_seconds",
+   "hours",
+   "project",
+   "run_seconds",
+   "ts"
+  ],
   "usage_snapshot": [
    "cpu_seconds",
+   "gpu_busy_seconds",
+   "gpu_run_seconds",
    "gpu_seconds",
    "operator",
    "project",
+   "run_seconds",
    "ts"
   ],
   "workers": [
@@ -307,5 +344,5 @@
    "worker_id"
   ]
  },
- "version": 48
+ "version": 50
 }

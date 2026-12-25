@@ -165,3 +165,29 @@ r.reshown = el.style.display;
     assert out["shown"][:5] == ["flex", True, True, True, True] and out["shown"][5] == [["toast.brokenDeps", "err"]]
     assert out["once"] == 1
     assert out["dismissed"] == ["none", 7] and out["stayHidden"] == "none" and out["reshown"] == "flex"
+
+
+def test_project_list_follows_the_queue_filters():
+    out = run_js(
+        _js("""
+const sel = $('project-select'), bar = $('queue-proj-bar'), page = $('queue');
+page.classList.add('active');
+S.projects = ['a', 'b', 'c', 'solo']; S.selectedProject = 'all'; S.selectedProjects = []; S.setFilter = null;
+S.projectSets = { flat: {
+  games: { direct_projects: ['a', 'b'], subtree_projects: ['a', 'b'], subtree_count: 2 },
+  med: { direct_projects: ['c'], subtree_projects: ['c'], subtree_count: 1 },
+}, unset: { projects: ['solo'] } };
+const opts = () => (sel.innerHTML.match(/<option[^>]*>[^<]*/g) || []).map(x => x.replace(/.*>/, '').trim()).slice(2);
+const chips = () => (bar.innerHTML.match(/data-project="(a|b|c|solo)"/g) || []).length;
+S.queueProjectCounts = { a: 3, solo: 1 }; S.queueNarrowed = true; g.syncQueueProjects();
+r.running = opts(); r.chips = chips();
+S.selectedProjects = ['c']; S.selectedProject = 'c'; g.syncQueueProjects(); r.chosen = opts();
+S.selectedProjects = []; S.selectedProject = 'all'; S.queueNarrowed = false; g.syncQueueProjects(); r.all = opts();
+page.classList.remove('active'); g.syncQueueProjects(); r.otherPage = opts();
+S.queueProjectCounts = null; page.classList.add('active'); g._populateProjectSelect(S.projects); r.oldDaemon = opts();
+""")
+    )
+    assert out["running"] == ["▸ games (3)", "• a (3)", "setfilter.unsetCount", "solo (1)"] and out["chips"] == 2
+    assert "• c (0)" in out["chosen"] and "• b (0)" not in out["chosen"]
+    assert "• b (0)" in out["all"] and len(out["all"]) == 7
+    assert out["otherPage"] == out["oldDaemon"] and "▸ games (2)" in out["otherPage"] and "• b" in out["otherPage"]

@@ -34,6 +34,8 @@ Inspect queue
   tq plan [N] [--json]              Dry-run: which queued tasks would start next (approximate)
   tq fair-share                     Decayed GPU fair-share debt
   tq report [--project P] [--days N] Aggregate runs / error codes
+  tq report host [--days N] [--json] When the computer is full, slowed down or unused; cost of more tasks at once
+  tq report usage [--days N | --from D --to D] [--next 24h] [--accuracy]  CPU, GPU and time per project
   tq report --hygiene [--days N] [--older-than 30d] [--project P] [--json]
   tq hygiene …                     Alias for report --hygiene (churn, multi-use, archive proposals)
 
@@ -97,6 +99,8 @@ Projects
   tq resync <project> [--worker ID] Force allowlisted file re-sync to workers
   tq pause|resume <project>         Pause / resume scheduling
   tq freeze|unfreeze <project>      Freeze / unfreeze project
+  tq steer [<project> first|boost|normal|throttle|idle|hold] [--tasks N] [--for 2h | --until-empty] [--clear]
+                                    Which project gets free slots first; running tasks are never stopped
   tq release <project>              Drop queue-dir watch (Windows folder move)
   tq project rename <old> <new> [--dry-run] [--no-alias]  Rename a project id with its history (alias keeps the old name working)
   tq project alias [list | rm <old>]  Old project names that still resolve
@@ -620,6 +624,12 @@ def _cmd_freeze(home: Path, rest: list[str]) -> int:
     return cmd_freeze(home, rest[0]) or 0
 
 
+def _cmd_steer(home: Path, rest: list[str]) -> int:
+    from tqdaemon._cli_steer import cmd_steer
+
+    return cmd_steer(home, rest)
+
+
 def _cmd_unfreeze(home: Path, rest: list[str]) -> int:
     if not rest:
         print("Usage: tq unfreeze <project>")
@@ -930,24 +940,31 @@ def _cmd_plan(home: Path, rest: list[str]) -> int:
 def _cmd_report(home: Path, rest: list[str]) -> int:
     from tqdaemon.flagparse import FlagError, parse_flags
 
-    usage = "Usage: tq report [--hygiene] [--days N] [--older-than 30d] [--project P] [--json]"
+    usage = "Usage: tq report [host | usage] [--hygiene] [--days N] [--older-than 30d] [--project P] [--json]"
     try:
-        opts, _pos = parse_flags(
+        opts, pos = parse_flags(
             rest,
-            bools=["audit-projects", "hygiene", "json"],
-            values=["project", "days", "older-than"],
+            bools=["accuracy", "audit-projects", "hygiene", "json"],
+            values=["project", "days", "from", "next", "older-than", "to"],
         )
     except FlagError:
         print(usage)
         return 1
     project = str(opts["project"]) if opts["project"] is not None else None
-    days = 7
+    if pos == ["usage"]:
+        return cmd_report_usage(home, opts)
+    if pos not in ([], ["host"]):
+        print(usage)
+        return 1
+    days = 14 if pos else 7
     if opts["days"] is not None:
         try:
             days = int(str(opts["days"]))
         except ValueError:
             print(usage)
             return 1
+    if pos:
+        return cmd_report_host(home, days, as_json=bool(opts["json"]))
     older_than = 30.0
     if opts["older-than"] is not None:
         v = str(opts["older-than"])
@@ -2143,6 +2160,7 @@ COMMANDS: dict[str, Callable[[Path, list[str]], int]] = {
     "resume": _cmd_resume,
     "freeze": _cmd_freeze,
     "unfreeze": _cmd_unfreeze,
+    "steer": _cmd_steer,
     "release": _cmd_release,
     "relocate": _cmd_relocate,
     "patch": _cmd_patch,

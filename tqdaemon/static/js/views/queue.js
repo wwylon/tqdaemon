@@ -1,6 +1,7 @@
 // @ts-check
 // Queue tab: task table, mobile cards, search, filters, pagination, row flash and dependency jumps.
 // Helpers are imported; i18n is the page's classic script.
+import { steerTag } from './steering.js';
 import { S } from '../core/state.js';
 import { debounceSearch } from '../util/search.js';
 import { _isRestartStatus, _requeueLabel, _pageSize, tab } from '../core/nav.js';
@@ -575,7 +576,7 @@ export function _buildQueueRow(t, statusMap, shared) {
     return `<tr id="${qrowIdAttr}" data-project="${escHtml(t.project)}" data-task="${escHtml(t.task_id)}" data-status="${escHtml(t.status)}" class="${S.kbdTaskKey === _queueSelKey(t.project, t.task_id) ? 'qrow-kbd' : ''}${_isOpenInDrawer(t) ? ' qrow-open' : ''}">
       <td class="q-check">${_queueCheckHtml(t)}</td>
       ${prioCell}
-      <td class="task-cell" title="${escHtml(t.project)}/${escHtml(t.task_id)}" data-click="${tqAct([['tqOnTaskCellClick', TQ_EVENT, String(t.project), String(t.task_id)]])}"><div class="task-line">${_openBtnHtml(t)}${_taskCopyIconBtn(t.project, t.task_id)}</div><span class="proj-tag" data-style="${projStyle(t.project)}">${escHtml(t.project)}</span>${gpuBadge}${workerTag}${workerHealthChip}${logChips ? ' ' + logChips : ''}${depHtml}</td>
+      <td class="task-cell" title="${escHtml(t.project)}/${escHtml(t.task_id)}" data-click="${tqAct([['tqOnTaskCellClick', TQ_EVENT, String(t.project), String(t.task_id)]])}"><div class="task-line">${_openBtnHtml(t)}${_taskCopyIconBtn(t.project, t.task_id)}</div><span class="proj-tag" data-style="${projStyle(t.project)}">${escHtml(t.project)}</span>${steerTag(t)}${gpuBadge}${workerTag}${workerHealthChip}${logChips ? ' ' + logChips : ''}${depHtml}</td>
       <td class="q-status">${badge(t.status, t.last_error_code, t.block_reason)}${_whyHtml(t, statusMap, shared)}${
         // W3.7: progress bar + ETA in queue table
         t.status === 'running' && t.progress_pct != null

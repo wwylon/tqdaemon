@@ -13,6 +13,8 @@ from tqdaemon.backoff import backoff_left_sec as _backoff_left
 from tqdaemon.operator_quotas import operator_failed_runs_today, operator_gpu_hours_today, operator_wall_hours_today
 from tqdaemon.rows import has_col, row_resources, row_value
 from tqdaemon.sched_score import order_queued
+from tqdaemon.steer import Steers, apply_limits
+from tqdaemon.steer import load as load_steers
 
 
 class AdmitProjectCaches:
@@ -27,6 +29,7 @@ class AdmitProjectCaches:
         "svc_code",
         "set_paths",
         "_all_set_limits",
+        "_steers",
         "_set_checker",
         "_op_gpu_hours",
         "_op_failed",
@@ -42,6 +45,7 @@ class AdmitProjectCaches:
         self.svc_code: dict[str, str] = {}  # probe's block code (a cache hit must not flatten it)
         self.set_paths: dict[str, str | None] = dict(set_paths or {})
         self._all_set_limits: dict[str, dict] | None = None
+        self._steers: Steers | None = None
         self._set_checker: Any = None
         self._op_gpu_hours: dict[str, float] | None = None
         self._op_failed: dict[str, int] | None = None
@@ -71,15 +75,16 @@ class AdmitProjectCaches:
         if proj_name not in self.limits:
             if self._all_set_limits is None:
                 self._all_set_limits = get_all_set_limits(conn)
-            self.limits[proj_name] = with_gpu_usage(
+            if self._steers is None:
+                self._steers = load_steers(conn)
+            effective = get_effective_project_limits(
                 conn,
                 proj_name,
-                get_effective_project_limits(
-                    conn,
-                    proj_name,
-                    self.set_paths.get(proj_name),
-                    all_set_limits=self._all_set_limits,
-                ),
+                self.set_paths.get(proj_name),
+                all_set_limits=self._all_set_limits,
+            )
+            self.limits[proj_name] = with_gpu_usage(
+                conn, proj_name, apply_limits(effective, self._steers.get(proj_name))
             )
         return self.frozen[proj_name], self.paused[proj_name], self.limits[proj_name]
 
@@ -163,16 +168,19 @@ def load_fairshare_candidates(
     from tqdaemon.scheduler import build_task_status_map, occupancy_from_running_rows
 
     cfg = get_config(conn)
+    steers = load_steers(conn)
     skip = set(skip_projects) if skip_projects is not None else set(blocked_projects(conn))
     if limit is not None and int(limit) > 0:
         # F-234: one slim sorted scan picks the window; full rows only for the window.
-        queued, status_map = get_queued_window(conn, limit=int(limit), statuses=statuses, skip_projects=skip)
+        queued, status_map = get_queued_window(
+            conn, limit=int(limit), statuses=statuses, skip_projects=skip, steers=steers
+        )
     else:
         queued = get_queued_tasks(conn, statuses=statuses)
         status_map = build_task_status_map(conn, queued) if queued else {}
     running = get_running_tasks(conn)
     occ = occupancy_from_running_rows(running)
-    queued, usage_by_proj, _scores = order_queued(conn, queued, occ, cfg)
+    queued, usage_by_proj, _scores = order_queued(conn, queued, occ, cfg, steers)
     return queued, occ, usage_by_proj, status_map, running
 
 

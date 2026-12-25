@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from tqdaemon import steer
 from tqdaemon._fmt import fmt_duration
 from tqdaemon._time import parse_iso
 from tqdaemon.config import load_projects
@@ -288,6 +289,8 @@ def _limit_hit(conn: Any, home: Path, now: float) -> int:
     except Exception:  # noqa: BLE001 - a bad projects.yaml just means no set inheritance here
         set_paths = {}
     limits = get_all_effective_project_limits(conn, set_paths)
+    boosted = {p: s for p, s in steer.load(conn).items() if s.level in steer.LIFTED}
+    limits = steer.apply_all_limits(limits, boosted)  # a throttled project's one task is the operator's wish: no notice
     n = 0
     projects = [
         r["project"]

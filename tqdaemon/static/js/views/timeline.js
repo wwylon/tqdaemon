@@ -75,6 +75,49 @@ export function _tlNotShownHtml(list) {
   return html + '</details>';
 }
 
+const _tlH = v => Number(v || 0).toFixed(1);
+/** Expected CPU, GPU and running time per project (foldable); '' without a forecast. */
+export function _tlUsageHtml(usage, windowStart, open) {
+  if (!usage || !usage.projects || !usage.projects.length) return '';
+  const T = usage.totals;
+  const row = (name, r, done) => `<tr><td>${name}</td><td class="num">${r.tasks}</td><td class="num">${_tlH(r.run_hours)}</td>`
+    + `<td class="num">${_tlH(r.cpu_hours)}</td><td class="num">${_tlH(r.gpu_hours)}</td><td>${done}</td></tr>`;
+  const rows = usage.projects.map(r => {
+    const guess = r.uncertain ? `<span title="${escHtml(i18n.t('tl.usage.guess'))}">~</span>` : '';
+    const dot = `<span class="usage-dot" data-style="background:${projColor(r.project)}"></span>`;
+    const done = r.beyond_window ? i18n.t('tl.usage.later') : _tlAt(r.end_at, windowStart);
+    return row(dot + guess + escHtml(r.project), r, escHtml(done));
+  }).join('');
+  const head = ['usage.thProject', 'tl.usage.tasks', 'usage.thTime', 'usage.thCpuHours', 'usage.thGpuBusy', 'tl.usage.done']
+    .map((k, i) => `<th${i > 0 && i < 5 ? ' class="num"' : ''}>${escHtml(i18n.t(k))}</th>`).join('');
+  const sum = i18n.t('tl.usage.title', { cpu: _tlH(T.cpu_hours), gpu: _tlH(T.gpu_hours), time: _tlH(T.run_hours) });
+  const notes = [];
+  if (usage.projects.some(r => r.uncertain)) notes.push('~ ' + i18n.t('tl.usage.guess'));
+  if (usage.not_included) notes.push(i18n.t('tl.usage.notIncluded', { n: usage.not_included }));
+  return `<details class="tl-usage"${open ? ' open' : ''}><summary>${escHtml(sum)}</summary>`
+    + `<div class="table-responsive"><table class="usage-table"><thead><tr>${head}</tr></thead><tbody>${rows}`
+    + `${row(`<b>${escHtml(i18n.t('tl.usage.total'))}</b>`, T, '')}</tbody></table></div>`
+    + notes.map(n => `<div class="usage-note">${escHtml(n)}</div>`).join('') + '</details>';
+}
+
+/** Cores and GPU in use over the window, on the same time axis as the bars. */
+export function _tlLoadSvg(load, x0, plotW, span, top) {
+  if (!load || !load.cores || !load.cores.length) return '';
+  const strip = (values, max, y, h, cls, label, tip) => {
+    let out = `<text x="4" y="${y + h - 5}" class="tl-label">${escHtml(label)}</text>`;
+    values.forEach((v, i) => {
+      if (v <= 0) return;
+      const x = x0 + (i * load.step_sec / span) * plotW;
+      const w = Math.min(load.step_sec / span * plotW, x0 + plotW - x);
+      const bh = Math.max(1, Math.min(1, v / max) * h);
+      if (w > 0) out += `<rect class="${cls}" x="${x.toFixed(1)}" y="${(y + h - bh).toFixed(1)}" width="${w.toFixed(1)}" height="${bh.toFixed(1)}"><title>${escHtml(tip(v))}</title></rect>`;
+    });
+    return out + `<line class="tl-grid" x1="${x0}" y1="${y + h}" x2="${x0 + plotW}" y2="${y + h}"/>`;
+  };
+  return strip(load.cores, load.threads, top, 26, 'tl-load-cpu', i18n.t('tl.load.cpu', { n: load.threads }), v => i18n.t('tl.load.cpuTip', { v: v.toFixed(1), n: load.threads }))
+    + strip(load.gpu, 1, top + 32, 14, 'tl-load-gpu', i18n.t('tl.load.gpu'), v => i18n.t('tl.load.gpuTip', { v: Math.round(v * 100) }));
+}
+
 export function _renderTimeline(data, hours) {
   const host = document.getElementById('tl-scroll');
   const bunchEl = document.getElementById('tl-bunch');
@@ -86,6 +129,11 @@ export function _renderTimeline(data, hours) {
   if (!host || !data) return;
   const nsEl = document.getElementById('tl-notshown');
   if (nsEl) nsEl.innerHTML = _tlNotShownHtml(data.not_shown);
+  const usageEl = document.getElementById('tl-usage');
+  if (usageEl) {
+    const was = usageEl.querySelector && /** @type {HTMLDetailsElement | null} */ (usageEl.querySelector('details'));
+    usageEl.innerHTML = _tlUsageHtml(data.usage, data.window_start, was ? was.open : false);
+  }
   const bars = data.bars || [];
   _showPageEmpty('tl-empty', 'tl-scroll', bars.length === 0);
   if (bunchEl) {
@@ -106,7 +154,8 @@ export function _renderTimeline(data, hours) {
   const labelW = 300;
   const plotW = Math.max(720, Math.min(1400, Math.round(span / 60)));
   const endPad = 70;
-  const hdrH = 22;
+  const loadH = data.load && bars.length ? 54 : 0;
+  const hdrH = 22 + loadH;
   const rowH = 22;
   const h = hdrH + bars.length * rowH + 8;
   const ticks = _tlTicks(startMs, span);
@@ -116,12 +165,13 @@ export function _renderTimeline(data, hours) {
     const d = new Date(t);
     const midnight = d.getHours() === 0 && d.getMinutes() === 0;
     const lbl = midnight ? _tlDay(d) : _tlClock(d);
-    svg += `<line class="tl-grid" x1="${x.toFixed(1)}" y1="${hdrH - 2}" x2="${x.toFixed(1)}" y2="${h - 4}"/>`;
-    if (x - labelW > 36) svg += `<text class="tl-axis" x="${x.toFixed(1)}" y="14" text-anchor="middle">${escHtml(lbl)}</text>`;
+    svg += `<line class="tl-grid" x1="${x.toFixed(1)}" y1="20" x2="${x.toFixed(1)}" y2="${h - 4}"/>`;
+    if (x - labelW > 90) svg += `<text class="tl-axis" x="${x.toFixed(1)}" y="14" text-anchor="middle">${escHtml(lbl)}</text>`;
   });
   svg += `<text class="tl-axis tl-now" x="${labelW}" y="14" text-anchor="start">${escHtml((i18n.t('tl.axisNow')) + ' ' + _tlClock(new Date(startMs)))}</text>`;
-  svg += `<line class="tl-grid tl-nowline" x1="${labelW}" y1="${hdrH - 2}" x2="${labelW}" y2="${h - 4}"/>`;
+  svg += `<line class="tl-grid tl-nowline" x1="${labelW}" y1="20" x2="${labelW}" y2="${h - 4}"/>`;
   svg += `<line class="tl-grid" x1="${labelW}" y1="${hdrH - 2}" x2="${labelW + plotW}" y2="${hdrH - 2}"/>`;
+  svg += _tlLoadSvg(loadH ? data.load : null, labelW, plotW, span, 24);
   bars.forEach((b, i) => {
     const y = hdrH + i * rowH;
     const x = labelW + (Number(b.start_sec) / span) * plotW;
@@ -139,6 +189,7 @@ export function _renderTimeline(data, hours) {
       b.status || '',
       range,
       'est ' + dur(b.duration_sec) + ' (' + (b.estimate_source || '?') + ')',
+      b.cpu_hours != null ? i18n.t('tl.tipUsage', { cores: b.cores.toFixed(1), cpu: b.cpu_hours.toFixed(1), gpu: b.gpu_hours.toFixed(1) }) : '',
       b.priority != null ? 'prio ' + b.priority : '',
       b.clipped ? 'clipped' : '',
     ].filter(Boolean).join(' · ');

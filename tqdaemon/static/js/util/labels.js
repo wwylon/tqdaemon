@@ -79,11 +79,12 @@ export function blockerChip(code, reason) {
       label = `Cooling ${cool[1]}→${open}°C`;
     } else if (cool) label = `Cooling ${cool[1]}°C`;
     else label = 'Cooling';
-  } else if (/vram|GPU/i.test(r) && /need\s+([\d.]+)/i.test(r)) {
+  // Whole words only: every reason may end in `[est_ram=… est_vram=…]`, which names no blocker.
+  } else if (!/\bRAM:/.test(r) && /\bVRAM\b|\bGPU:/.test(r) && /need\s+([\d.]+)/i.test(r)) {
     const need = r.match(/need\s+([\d.]+)/i);
     const free = r.match(/([\d.]+)\s+free/i);
     label = need && free ? `VRAM ${need[1]}/${free[1]}` : (need ? `VRAM ${need[1]}` : 'VRAM');
-  } else if (/RAM/i.test(r) && /need\s+([\d.]+)/i.test(r)) {
+  } else if (/\bRAM\b/.test(r) && /need\s+([\d.]+)/i.test(r)) {
     const need = r.match(/need\s+([\d.]+)/i);
     const free = r.match(/([\d.]+)\s+free/i);
     label = need && free ? `RAM ${need[1]}/${free[1]}` : (need ? `RAM ${need[1]}` : 'RAM');

@@ -34,6 +34,8 @@ _PLAIN_TABLES = (
     ("operator_audit", "project"),
     ("project_usage", "project"),
     ("usage_snapshot", "project"),
+    ("usage_forecast", "project"),
+    ("project_steer", "project"),
     ("alert_rules", "project"),
     ("submit_keys", "project"),
     ("messages", "project"),  # F-319: history, acks and dedupe keys follow the project

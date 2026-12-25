@@ -9,6 +9,9 @@ export const S = {
   queueTotal: 0,
   /** @type {Record<string, number> | null} task count per status for the current view (status chips) */
   queueStatusCounts: null,
+  /** @type {Record<string, number> | null} task count per project for the queue's other filters (project picker) */
+  queueProjectCounts: null,
+  queueNarrowed: false,  // the counts above come from a filtered queue: projects without a match are left out
   historyTotal: 0,
   brokenDeps: [],
   brokenDepsBannerDismissedCount: null,
@@ -95,10 +98,14 @@ export const S = {
   schedKey: '',           // schedule tab: selected row, JSON [project, task_id]
   taskStatsRows: [],      // tasks tab rows
   tasksSearchDebounce: null,
-  usageDays: 7,
-  usageToggle: {},        // usage legend: key = proj+':gpu' | proj+':cpu' -> false when hidden
-  usageChart: null,       // cached series for hover redraw
-  usageChartType: 'line',
+  usageData: null,        // last /api/usage answer
+  usageSort: { field: 'cpu_hours', dir: -1 },
+  usageToggle: {},        // usage legend: project -> false when hidden
+  usageGraphs: null,      // last /api/usage/graphs answer (null while it loads)
+  usageMetric: 'cpu',     // cpu | gpu | time
+  usageView: 'hours',     // hours | share
+  usageAllRows: false,
+  usageChart: null,       // what the main chart shows, for the hover values
   bulkRows: {},          // queue: status by selection key for rows selected via 'select all matching'
   drawerSeries: null,     // drawer: TQ_METRIC sparkline samples of the task's latest run ({key: [[ts, v], ...]})
   drawerSeriesAt: 0,

@@ -20,7 +20,13 @@ def _fresh():
 
 def _ctx(limit: float, running: int, force: bool = False):
     return SimpleNamespace(
-        force=force, cpu_temp_max_c=0.0, pause_on_battery=False, slow_host_sec=limit, n_running=running
+        force=force,
+        cpu_temp_max_c=0.0,
+        pause_on_battery=False,
+        slow_host_sec=limit,
+        n_running=running,
+        commit_limit_pct=0.0,
+        cpu_speed_min_pct=0.0,
     )
 
 

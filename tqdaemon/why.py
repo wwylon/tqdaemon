@@ -7,6 +7,7 @@ task sits in the queue right now; it approximates one tick (see plan.py).
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from typing import Any
 
@@ -37,8 +38,7 @@ def explain_task(conn: sqlite3.Connection, project: str, task_id: str, *, system
     reasons: list[str] = out["reasons"]
     if status == "running":
         reasons.append("it is running")
-        # resource_history.cpu_pct / runs.peak_cpu_pct are already in "cores" units
-        # (ActiveRun stores psutil cpu_percent sum / host logical count).
+        # resource_history.cpu_pct / runs.peak_cpu_pct are percent of the whole computer (all threads = 100).
         run = conn.execute(
             "SELECT peak_cpu_pct FROM runs WHERE run_id = "
             "(SELECT last_run_id FROM tasks WHERE project = ? AND task_id = ?)",
@@ -55,7 +55,7 @@ def explain_task(conn: sqlite3.Connection, project: str, task_id: str, *, system
             if sample is not None and sample["cpu_pct"] is not None:
                 measured = float(sample["cpu_pct"])
         if measured is not None:
-            out["measured_cpu_cores"] = round(measured, 2)
+            out["measured_cpu_cores"] = round(measured / 100.0 * (os.cpu_count() or 1), 2)
         from tqdaemon.rows import row_resources
 
         declared = float(row_resources(row).get("cpu_cores", 0) or 0)

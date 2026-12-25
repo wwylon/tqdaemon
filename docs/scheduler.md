@@ -330,6 +330,17 @@ Settings → Limits (project page: **⚖ Limits…**). API: `GET /api/limits/tre
 `{kind: root|set|project, path, fields}`. Storage is unchanged (global keys, `set_limit_*`,
 `project_limit_*`). Task groups, tags and suites are labels inside a project and carry no limits.
 
+### Steering a project
+
+`tq steer` and the Steering page set a level per project (table `project_steer`):
+
+- **first** and **idle** are ranks before and after every other project, ahead of all points and of "GPU tasks first".
+- **boost** and **throttle** add +30 / -30 points to the score; throttle also allows one task at a time.
+- **hold** is the freeze flag, with an optional end.
+- "Tasks at once" with first or boost replaces the project's own `max_tasks` for new starts. Computer, set, CPU, RAM and VRAM limits are unchanged.
+
+Levels apply to local starts, remote claims, `tq plan` and the Timeline alike. A level never stops a running task: when a boost ends with more tasks running than the project's own limit, they finish and nothing new starts until the project is under its limit. There is no MCP tool for levels, so that agents do not raise their own project; every change is in the audit log with who made it.
+
 ### Run window and thermal guard
 
 A task with `run_window` is admitted only inside its local-time windows (`tq.block.window`, with the time until
@@ -687,3 +698,28 @@ While the daemon is shutting down (signal received, runs being handed over or st
 ## Daily GPU-hour budget (`max_gpu_hours_day`)
 
 A project limit alongside `max_tasks` / `max_gpu_vram_gib` (Config page, `/api/project-limits`; 0 = unlimited). Once the project's GPU tasks (tasks declaring `gpu_vram_gib` > 0) have used that many wall-clock hours since **UTC midnight** — finished runs plus the elapsed time of running ones, clipped at midnight — further GPU tasks stay queued with `block_reason` "project max_gpu_hours_day=… reached". CPU-only tasks and already-running tasks are unaffected, and `force_run` bypasses. The budget resets at 00:00 UTC. It applies to both local admission and remote worker claims. `tq plan` simulates it: a project whose budget is spent shows its GPU tasks as blocked, `--json` carries a `gpu_budget` map (`limit_hours`, `used_hours`, `remaining_hours`), and the text output prints one "GPU budget" line per budgeted project. It does not charge hours for tasks the plan itself would start.
+
+## What the computer reports
+
+Every 10 seconds the sampler thread reads what the host says about itself, and once a minute the daemon stores the average in `host_samples` (60 days, this computer only). Nothing here changes scheduling unless you turn on one of the limits below.
+
+| Signal | Windows | Linux / macOS |
+|---|---|---|
+| CPU load | yes | yes |
+| CPU speed and package power | yes (power: where Windows has an energy meter) | no |
+| Memory commit (RAM + page file promised to programs) | yes | no |
+| CPU temperature | only on PCs that report a thermal zone | Linux sensors |
+| Busiest disk | yes | Linux |
+| Presence: seconds since the last key or mouse input, session locked | yes | no |
+
+Presence never includes program names or window titles, and `/api/health` leaves it out.
+
+**CPU speed** is compared with the best speed this machine kept up while it was busy (95th percentile of the stored busy minutes, at least 30). A power limit that is always active is therefore part of the "best": the figure shows slowdowns *beyond* the usual.
+
+**Read it with `tq report host`** after a week or two. The two tables at the end answer "how many tasks at once?": how much longer tasks take next to others, and how much work gets done per minute by declared cores. They are estimates from finished runs of similar tasks.
+
+**Limits (off by default, local machine only, a forced start ignores them, and with nothing running one task may always start):**
+
+- `commit_limit_pct` (try 90): Windows refuses new memory when commit reaches 100 %, even with RAM free.
+- `cpu_speed_min_pct` (try 70): no new starts while the CPU is full and slower than this share of its best.
+- `cpu_capacity_mode: weighted`: the CPU limit counts a performance core as 1, its second thread as 0.25, an efficient core as 0.55 and a low-power core as 0. A 6 + 8 + 2 core laptop with 22 threads then has about 12 cores to give out instead of 22. A task that declares more than that still runs, alone.

@@ -18,6 +18,11 @@ from tqdaemon.failure_summary import failure_summary
 from tqdaemon.log_issues import extract_error_excerpt
 from tqdaemon.logio import tail_log_lines
 from tqdaemon.rows import has_col, row_get
+from tqdaemon.run_series import run_series
+from tqdaemon.steer_view import build_steering, levels_now
+from tqdaemon.timeline_forecast import cached_forecast
+from tqdaemon.usage_graphs import build_usage_graphs
+from tqdaemon.usage_report import parse_period
 from tqdaemon.web.responses import format_server_timing
 from tqdaemon.worker_accept import diagnose_worker_accept
 
@@ -505,6 +510,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             "status_counts": counts,
             "project_states": project_states(self._rconn()),
             "alert_firing": count_system_alert_firing(self._rconn()),
+            "steer": levels_now(self._rconn()),
             "unacked_messages": _count_open_messages(self._rconn()),  # live Messages tab badge
             "sse": _sse_stats(),  # live-stream slots in use (the UI warns when they run out)
             "health": health,
@@ -589,7 +595,11 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         if tab in ("queue", "dashboard"):
             q = self._get_queue(timings=phases, slim=True)
             payload["queue"] = {
-                **{k: q[k] for k in ("total", "status_counts", "limit", "offset", "error", "message") if k in q},
+                **{
+                    k: q[k]
+                    for k in ("total", "status_counts", "project_counts", "limit", "offset", "error", "message")
+                    if k in q
+                },
                 "tasks": [_queue_row_dict(t) for t in q.get("tasks", [])],
             }
             _t = time.perf_counter()
@@ -965,15 +975,30 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
                 pass
         return {"events": events, "count": len(events)}
 
-    def _get_usage(self) -> dict[str, Any]:
-        """R10: Return CPU/GPU usage time series from usage_snapshot table."""
+    def _get_usage(self, build: Any = None) -> dict[str, Any]:
+        """CPU, GPU and running time per project: ``days`` back from now, or the dates ``from``..``to``."""
         qs = self._query()
         project_filter = qs.get("project", [None])[0]
         try:
             days = _qs_int(qs, "days", 7, 1, 366)  # F-149
         except ValueError:
             days = 7
-        return _get_usage_response(self._rconn(), project=project_filter, days=days)
+        first, last = (qs.get("from") or [""])[0], (qs.get("to") or [""])[0]
+        try:
+            start, end = parse_period(days=days, first=first, last=last)
+        except ValueError as exc:
+            return {"error": f"from/to must be dates (YYYY-MM-DD): {exc}"}
+        if build:
+            return build(self._rconn(), int(start), end, project=project_filter)
+        return _get_usage_response(self._rconn(), project=project_filter, cutoff_ts=int(start), end_ts=end)
+
+    def _get_usage_route(self, build: Any = None) -> None:
+        data = self._get_usage(build)
+        self._json(data, status=400 if "error" in data else 200)
+
+    def _get_usage_graphs_route(self) -> None:
+        """GET /api/usage/graphs - the period before, the busy hours of the week, what is expected, past forecasts."""
+        self._get_usage_route(build_usage_graphs)
 
     def _serve_run_detail(self, run_id: int) -> None:
         """GET /api/runs/<id> — one run with spec snapshot and metrics."""
@@ -984,6 +1009,14 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             self._error("run not found", 404)
             return
         self._json(d)
+
+    def _serve_run_series(self, run_id: int) -> None:
+        """GET /api/runs/<id>/series - every TQ_METRIC value of the run's log, thinned for a chart."""
+        data = run_series(self._rconn(), run_id)
+        if data is None:
+            self._error("run not found", 404)
+            return
+        self._json(data)
 
     def _serve_run_diff(self) -> None:
         """GET /api/runs/diff?a=&b= — differences between two runs."""
@@ -1667,8 +1700,6 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             hours = _qs_int(qs, "hours", 24, 1, 24 * 366)
         except (TypeError, ValueError):
             hours = 24
-        from tqdaemon.timeline_forecast import cached_forecast
-
         self._json(
             cached_forecast(
                 self._rconn(),
@@ -1677,6 +1708,11 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
                 limit=300,
             )
         )
+
+    def _get_steering_route(self) -> None:
+        """GET /api/steering - projects with their level, work, share of the last day and when their queue is done."""
+        paths = {name: p.set_path for name, p in self._projects_ref().items()}
+        self._json(build_steering(self._rconn(), paths))
 
     def _get_schedules_route(self) -> None:
         self._json({"schedules": list_schedules(self._rconn(), project=self._qs_project())})

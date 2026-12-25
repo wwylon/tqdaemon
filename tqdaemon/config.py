@@ -84,6 +84,9 @@ VALID_CONFIG_KEYS = {
     "preempt_checkpoint_wait_sec": (int, 0, 7200),
     "gpu_temp_max_c": (int, 0, 110),
     "cpu_temp_max_c": (int, 0, 110),
+    "commit_limit_pct": (int, 0, 100),
+    "cpu_speed_min_pct": (int, 0, 100),
+    "cpu_capacity_mode": (str, 1, 32),
     "pause_on_battery": (int, 0, 1),
     "slow_host_sec": (float, 0.0, 60.0),
     "sample_off_tick": (int, 0, 1),
@@ -179,6 +182,7 @@ _ENUM_CONFIG: dict[str, frozenset[str]] = {
     "limit_decrease_policy": frozenset({"ignore", "evict", "block"}),
     "frozen_action": frozenset({"log", "stop", "restart"}),
     "placement_mode": frozenset({"binpack", "first_fit"}),
+    "cpu_capacity_mode": frozenset({"logical", "weighted"}),
     "task_cpu_priority": frozenset({"normal", "below_normal", "idle"}),
     "daemon_cpu_priority": frozenset({"normal", "above_normal"}),
 }

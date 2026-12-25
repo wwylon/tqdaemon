@@ -3,7 +3,7 @@
 // log <pre> scroll-state capture used around re-renders. Other helpers (tqSyncHeaderMark, _syncUrl, setQueueFilter, ...)
 // are app.js / other-module globals resolved at call time.
 import { S } from './state.js';
-import { _updateTagChips } from '../components/filterbars.js';
+import { _updateTagChips, syncQueueProjects } from '../components/filterbars.js';
 import { tqCloseShortcuts, tqSyncHeaderMark } from '../components/shortcuts.js';
 import { tqLoadTabBusy } from './refresh.js';
 import { _syncUrl, setProject } from './url.js';
@@ -63,6 +63,7 @@ export function tqToggleNavMore(on) {
  * @param {string} name @param {Element | null} [btn] the button of the page, when it is not in the menu
  */
 export function tqSyncNav(name, btn) {
+  syncQueueProjects();  // only the Queue page narrows the project list
   document.querySelectorAll('nav button').forEach(b => {
     b.classList.remove('active');
     b.classList.remove('on');

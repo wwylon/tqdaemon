@@ -198,3 +198,24 @@ r.vram = [g.limitBarHtml('V', 1, 6, 100, 0), g.limitBarHtml('V', 1, 6, 80, 95)].
     assert out["seen"] == [True, False] and out["after"] == ""  # reload once, then no status filter
     assert out["failed"] == "status=failed"
     assert out["vram"] == [0, 2]  # no hard mark while the hard stop has no effect
+
+
+def test_project_counts_follow_every_filter_but_the_project(tmp_path: Path) -> None:
+    db = open_db(tmp_path / "q.db")
+    for project, task, status in (
+        ("a", "x", "running"),
+        ("a", "y", "queued"),
+        ("b", "x", "queued"),
+        ("c", "z", "failed"),
+    ):
+        add_task(db, project, task, status=status)
+    db.commit()
+
+    def counts(**kw: object) -> dict[str, int]:
+        return _get_queue_response(db, **kw)["project_counts"]  # type: ignore[arg-type]
+
+    assert counts() == {"a": 2, "b": 1, "c": 1}
+    assert counts(status="running") == {"a": 1}
+    assert counts(status="queued", project="a") == {"a": 1, "b": 1}  # another project can still be picked
+    assert counts(search="x", projects=["c"]) == {"a": 1, "b": 1}
+    assert counts(status="queued", worker="master") == {"a": 1, "b": 1}

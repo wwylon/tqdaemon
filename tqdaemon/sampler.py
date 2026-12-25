@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from tqdaemon import resources, tick_profile
+from tqdaemon import host_signals, resources, tick_profile
 
 _log = logging.getLogger(__name__)
 
@@ -68,6 +68,7 @@ class RunSampler(threading.Thread):
             resources.refresh_working_sets()
         except Exception:  # noqa: BLE001 - host RAM falls back to physical used
             _log.debug("working-set walk failed", exc_info=True)
+        host_signals.collect()
         self.last_pass_at = self._clock()
         tick_profile.record("sampler_pass", self.last_pass_at - t0)
 

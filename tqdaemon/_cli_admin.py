@@ -10,10 +10,11 @@ import sys
 import time
 from datetime import UTC
 from pathlib import Path
+from typing import Any
 
 import psutil
 
-from tqdaemon import stop_request
+from tqdaemon import host_signals, stop_request, usage_forecast, usage_report
 from tqdaemon._cli_helpers import (
     _check_ownership_or_print,
     _daemon_running,
@@ -31,9 +32,11 @@ from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.config import limit_notes
 from tqdaemon.db import open_ro
 from tqdaemon.health_baseline import last_baseline
+from tqdaemon.host_report import build_host_report, format_host_report
 from tqdaemon.lock_diag import describe_locked, locked_projects
 from tqdaemon.rows import has_col, row_get
 from tqdaemon.spec_blocks import list_blocks
+from tqdaemon.timeline_forecast import forecast_timeline
 
 DAEMON_LOG_ROTATE_BYTES = 20 * 1024 * 1024
 
@@ -723,6 +726,65 @@ def cmd_my_tasks(home: Path, operator: str | None, project: str | None) -> int:
     return 0
 
 
+def cmd_report_host(home: Path, days: int, *, as_json: bool = False) -> int:
+    """``tq report host``: load, slowdowns and presence from the daemon's minute samples (read-only)."""
+    db = _db(home)
+    if not db.exists():
+        print("No queue DB.")
+        return 1
+    conn = open_ro(db, timeout=10.0)
+    try:
+        rep = build_host_report(conn, host_signals.topology(), days=days, now=time.time())
+    except sqlite3.OperationalError as exc:
+        print(f"No host samples: {exc}. Restart the daemon on this version first (tq restart).", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    if as_json:
+        emit_json(rep, indent=2)
+    else:
+        print("\n".join(format_host_report(rep)))
+    return 0
+
+
+def cmd_report_usage(home: Path, opts: dict) -> int:
+    """``tq report usage``: hours used per project, or expected (``--next``), or how good that forecast was."""
+    db = _db(home)
+    if not db.exists():
+        print("No queue DB.")
+        return 1
+    conn = open_ro(db, timeout=10.0)
+    try:
+        days = int(opts["days"]) if opts.get("days") else None
+        if opts.get("accuracy"):
+            data: Any = usage_forecast.build_accuracy(conn, days=days or 14)
+            lines = usage_forecast.format_accuracy(data)
+        elif opts.get("next"):
+            hours = int(str(opts["next"]).removesuffix("h"))
+            data = forecast_timeline(conn, hours=max(1, min(hours, 168)), project=opts.get("project"))
+            lines = usage_forecast.format_usage_forecast(data)
+            data = {k: data[k] for k in ("hours", "window_start", "window_end", "usage")}
+        else:
+            start, end = usage_report.parse_period(days=days, first=opts.get("from"), last=opts.get("to"))
+            data = usage_report.build_usage_report(conn, start, end, project=opts.get("project"))
+            lines = usage_report.format_usage_report(data)
+    except ValueError as exc:
+        print(
+            f"{exc}\nUsage: tq report usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] [--next 24h] [--accuracy]"
+        )
+        return 1
+    except sqlite3.OperationalError as exc:
+        print(f"No usage data: {exc}. Restart the daemon on this version first (tq restart).", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    if opts.get("json"):
+        emit_json(data, indent=2)
+    else:
+        print("\n".join(lines))
+    return 0
+
+
 def cmd_report(home: Path, project: str | None, days: int) -> None:
     from tqdaemon.db import open_db
     from tqdaemon.reports import build_report
@@ -1125,13 +1187,30 @@ def _doctor_version(
         print("WARNING:           database schema differs from this code; restart the daemon (`tq restart`)")
 
 
+def _print_host_signals(host: dict) -> None:
+    if not host.get("cores"):
+        return
+    print(f"cpu_cores:         {host['cores']}")
+    named = (
+        ("cpu_power_w", "power {:.0f} W"),
+        ("speed_pct", "speed {:.0f}% of the best when busy"),
+        ("commit_pct", "memory committed {:.0f}%"),
+        ("temp_c", "{:.0f} °C"),
+        ("disk_busy_pct", "busiest disk {:.0f}%"),
+    )
+    known = [text.format(host[key]) for key, text in named if host.get(key) is not None]
+    print(f"host_signals:      {', '.join(known) or 'none yet'}")
+
+
 def _doctor_daemon_cost(home: Path) -> None:
     """The daemon's own CPU and slowest tick phases (``/api/health`` key ``daemon``): is it the daemon or the host?"""
     from tqdaemon.master_client import api_request
 
-    d = (api_request(home, "GET", "/api/health", timeout=3.0) or {}).get("daemon")
+    health = api_request(home, "GET", "/api/health", timeout=3.0) or {}
+    d = health.get("daemon")
     if not isinstance(d, dict):
         return
+    _print_host_signals(health.get("host_signals") or {})
     cpu, avg = d.get("cpu_pct_one_core"), d.get("cpu_pct_avg_one_core")
     print(f"daemon_cpu:        {cpu if cpu is not None else '?'}% of one core now, {avg}% average")
     phases = d.get("tick_phases") or {}

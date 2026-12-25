@@ -16,7 +16,8 @@ def test_drain_cpu_seconds_from_cpu_times() -> None:
     run = ActiveRun.__new__(ActiveRun)
     run.accumulated_cpu_seconds = 0.0
     run._flushed_cpu_seconds = 0.0
-    run._prev_cpu_times_total = None
+    run._cpu_seen = {}
+    run._cpu_scan_at = None
     run._psutil_procs = {}
 
     class _T:
@@ -32,6 +33,9 @@ def test_drain_cpu_seconds_from_cpu_times() -> None:
 
         def cpu_times(self):
             return _T(self._u, self._s)
+
+        def create_time(self):
+            return 1.0
 
     procs1 = [_P(1, 1.0, 0.5)]
     run._get_psutil_proc = lambda pid: procs1[0]  # type: ignore

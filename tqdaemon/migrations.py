@@ -17,7 +17,7 @@ from typing import Any
 
 from tqdaemon.jsonutil import json_list
 
-SCHEMA_VERSION = 48
+SCHEMA_VERSION = 50
 
 # Queue status ordering (running first ... disabled last); shared by the web queue sort and the
 # matching expression index so SQLite can use the index (the expression must match exactly).
@@ -58,6 +58,9 @@ _CORE_CONFIG_KEYS = (
     "preempt_checkpoint_wait_sec",
     "gpu_temp_max_c",
     "cpu_temp_max_c",
+    "commit_limit_pct",
+    "cpu_speed_min_pct",
+    "cpu_capacity_mode",
     "pause_on_battery",
     "slow_host_sec",
     "sample_off_tick",
@@ -203,6 +206,8 @@ CREATE TABLE IF NOT EXISTS runs (
     peak_private_gib REAL,
     peak_vram_gib   REAL,
     peak_cpu_pct    REAL,
+    cpu_seconds     REAL,
+    gpu_busy_seconds REAL,
     worker_id       TEXT,
     last_error_code TEXT,
     lease_expires_at TEXT,
@@ -242,6 +247,23 @@ CREATE TABLE IF NOT EXISTS resource_history (
     gpu_util_pct REAL
 );
 
+-- Schema 49: one row a minute of what the host reports (tqdaemon.host_signals); no program names.
+CREATE TABLE IF NOT EXISTS host_samples (
+    ts             INTEGER NOT NULL,
+    cpu_pct        REAL,
+    cpu_perf_pct   REAL,
+    cpu_power_w    REAL,
+    commit_pct     REAL,
+    ram_pct        REAL,
+    temp_c         REAL,
+    disk_busy_pct  REAL,
+    user_idle_sec  REAL,
+    locked         INTEGER,
+    running_tasks  INTEGER NOT NULL DEFAULT 0,
+    declared_cores REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_host_samples_ts ON host_samples(ts);
+
 CREATE INDEX IF NOT EXISTS idx_resource_history_run_ts ON resource_history(run_id, ts);
 CREATE INDEX IF NOT EXISTS idx_resource_history_ts ON resource_history(ts);
 CREATE INDEX IF NOT EXISTS idx_tasks_yaml_source ON tasks(yaml_source);
@@ -267,8 +289,32 @@ CREATE TABLE IF NOT EXISTS usage_snapshot (
     project     TEXT NOT NULL,
     operator    TEXT,
     cpu_seconds REAL NOT NULL DEFAULT 0,
-    gpu_seconds REAL NOT NULL DEFAULT 0,
+    gpu_seconds REAL NOT NULL DEFAULT 0,  -- VRAM GiB x seconds
+    gpu_busy_seconds REAL,  -- GPU utilisation x seconds; NULL = not recorded (before schema 50)
+    run_seconds REAL,  -- running time, kept here because runs are deleted with their task
+    gpu_run_seconds REAL,
     PRIMARY KEY (ts, project, operator)
+);
+
+CREATE TABLE IF NOT EXISTS usage_forecast (
+    ts          INTEGER NOT NULL,
+    project     TEXT NOT NULL,
+    hours       INTEGER NOT NULL,
+    run_seconds REAL NOT NULL,
+    cpu_seconds REAL NOT NULL,
+    gpu_seconds REAL NOT NULL,
+    PRIMARY KEY (ts, project)
+);
+
+CREATE TABLE IF NOT EXISTS project_steer (
+    project     TEXT PRIMARY KEY,
+    level       TEXT NOT NULL,  -- first | boost | normal | throttle | idle | hold (see steer.py)
+    max_tasks   INTEGER NOT NULL DEFAULT 0,
+    keep_tasks  INTEGER NOT NULL DEFAULT 0,  -- running tasks the stop-the-excess check leaves alone
+    until_ts    REAL,
+    until_empty INTEGER NOT NULL DEFAULT 0,
+    set_by      TEXT,
+    set_at      REAL NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_snapshot_ts ON usage_snapshot(ts);
@@ -460,6 +506,9 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "preempt_checkpoint_wait_sec": 900,
     "gpu_temp_max_c": 0,
     "cpu_temp_max_c": 0,
+    "commit_limit_pct": 0,
+    "cpu_speed_min_pct": 0,
+    "cpu_capacity_mode": "logical",
     "pause_on_battery": 0,
     "slow_host_sec": 2.0,
     # Process / GPU / host-RAM sampling on its own thread: a slow host cannot stall the scheduler tick.
@@ -696,6 +745,54 @@ def ensure_wal(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA journal_size_limit = 67108864")
 
 
+def _add_measured_usage(conn: sqlite3.Connection, run_columns: list[str]) -> None:
+    """Schema 50: CPU and GPU time per run, GPU-busy time per hour; filled from the 7 days of samples there are."""
+    snap_cols = {row["name"] for row in conn.execute("PRAGMA table_info(usage_snapshot)").fetchall()}
+    fill = "cpu_seconds" not in run_columns
+    _ensure_col(conn, run_columns, "runs", "cpu_seconds", "REAL")
+    _ensure_col(conn, run_columns, "runs", "gpu_busy_seconds", "REAL")
+    for name in ("gpu_busy_seconds", "run_seconds", "gpu_run_seconds"):
+        _ensure_col(conn, snap_cols, "usage_snapshot", name, "REAL")
+    if not fill:
+        return
+    # A sample stands for the time to the next one, at most two minutes (gaps: daemon down, computer asleep).
+    conn.execute(
+        "CREATE TEMP TABLE _measured AS SELECT run_id, ts, cpu_pct * dt / 100.0 * ? AS cpu_s, "
+        "COALESCE(gpu_util_pct, 0) * dt / 100.0 AS gpu_s FROM (SELECT *, "
+        "MIN(120, COALESCE(LEAD(ts) OVER (PARTITION BY run_id ORDER BY ts) - ts, 0)) AS dt FROM resource_history)",
+        (os.cpu_count() or 1,),
+    )
+    conn.execute(
+        "UPDATE runs SET cpu_seconds = m.c, gpu_busy_seconds = m.g FROM "
+        "(SELECT run_id, SUM(cpu_s) AS c, SUM(gpu_s) AS g FROM _measured GROUP BY run_id) AS m "
+        "WHERE runs.run_id = m.run_id"
+    )
+    # One row per hour and project may exist per operator: put the whole hour on one of them.
+    conn.execute(
+        "UPDATE usage_snapshot SET gpu_busy_seconds = m.g FROM (SELECT r.project, h.ts / 3600 * 3600 AS hour, "
+        "SUM(h.gpu_s) AS g FROM _measured h JOIN runs r USING (run_id) GROUP BY 1, 2) AS m "
+        "WHERE usage_snapshot.project = m.project AND usage_snapshot.ts = m.hour AND usage_snapshot.rowid = "
+        "(SELECT MIN(u.rowid) FROM usage_snapshot u WHERE u.project = m.project AND u.ts = m.hour)"
+    )
+    conn.execute("DROP TABLE _measured")
+    # Running time of the runs that still exist.
+    seconds: dict[tuple[str, int], list[float]] = {}
+    for project, start, end, vram in conn.execute(
+        "SELECT project, unixepoch(started_at), unixepoch(finished_at), peak_vram_gib FROM runs "
+        "WHERE unixepoch(finished_at) > unixepoch(started_at) AND worker_id IS NULL"
+    ).fetchall():
+        for hour in range(start // 3600 * 3600, end, 3600):
+            part = min(end, hour + 3600) - max(start, hour)
+            got = seconds.setdefault((project, hour), [0.0, 0.0])
+            got[0] += part
+            got[1] += part if (vram or 0) > 0.1 else 0.0
+    conn.executemany(
+        "UPDATE usage_snapshot SET run_seconds = ?, gpu_run_seconds = ? WHERE rowid = "
+        "(SELECT MIN(rowid) FROM usage_snapshot WHERE project = ? AND ts = ?)",
+        [(run, gpu, project, hour) for (project, hour), (run, gpu) in seconds.items()],
+    )
+
+
 def _ensure_col(conn: sqlite3.Connection, existing: Any, table: str, name: str, definition: str) -> None:
     """``ALTER TABLE ... ADD COLUMN`` when ``name`` is not in ``existing`` (the table's column names)."""
     if name not in existing:
@@ -779,6 +876,7 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
         # Resource history — GPU util samples (nullable for older rows)
         rh_cols = {row["name"] for row in conn.execute("PRAGMA table_info(resource_history)").fetchall()}
         _ensure_col(conn, rh_cols, "resource_history", "gpu_util_pct", "REAL")
+        _add_measured_usage(conn, columns)
 
         cursor = conn.execute("PRAGMA table_info(tasks)")
         task_columns = [row["name"] for row in cursor.fetchall()]

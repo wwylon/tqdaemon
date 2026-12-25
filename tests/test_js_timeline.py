@@ -178,3 +178,33 @@ console.log('RESULT:' + JSON.stringify(r));
     assert "c/t&lt;x&gt;" in h and "tl.ns.waitsOn" in h
     assert h.index("r/a") < h.index("c/t&lt;x&gt;")  # paused group before dead dependency
     assert out["after"] == ""
+
+
+def test_usage_forecast_table_load_strip_and_tooltip():
+    data = json.loads(json.dumps(DATA))
+    data["bars"] = data["bars"][:1]
+    data["bars"][0] |= {"cores": 3.04, "cpu_hours": 1.0, "gpu_hours": 0.5}
+    row = {"tasks": 2, "run_hours": 1.5, "cpu_hours": 4.0, "gpu_hours": 0.5}
+    data["usage"] = {
+        "projects": [
+            {"project": "p<1>", "uncertain": True, "beyond_window": False, "end_at": "2026-01-01T10:40:00", **row},
+            {"project": "q", "uncertain": False, "beyond_window": True, "end_at": "2026-01-01T11:40:00", **row},
+        ],
+        "totals": row,
+        "not_included": 3,
+    }
+    data["load"] = {"step_sec": 1800, "threads": 22, "cores": [11, 0], "gpu": [0, 0.5]}
+    out = run_js(
+        EV
+        + f"""
+const {{ g, doc }} = await setup({{ app: true, routes: {{ '/api/timeline': {json.dumps(data)} }} }});
+await g.flush();
+await g._loadTimelineNow();
+console.log('RESULT:' + JSON.stringify({{ usage: doc.getElementById('tl-usage').innerHTML, svg: doc.getElementById('tl-scroll').innerHTML }}));
+"""
+    )
+    assert "p&lt;1&gt;" in out["usage"] and "~" in out["usage"] and "tl.usage.later" in out["usage"]
+    assert '<td class="num">4.0</td>' in out["usage"] and out["usage"].count("usage-note") == 2
+    assert out["svg"].count("tl-load-cpu") == 1 and out["svg"].count("tl-load-gpu") == 1  # empty steps draw nothing
+    assert 'height="13.0"' in out["svg"]  # 11 of 22 threads = half of the 26 px strip
+    assert "tl.tipUsage" in out["svg"]

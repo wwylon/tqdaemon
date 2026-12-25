@@ -8,6 +8,8 @@ import threading
 import time
 from typing import Any
 
+from tqdaemon import host_signals
+
 _log = logging.getLogger(__name__)
 
 _hw_cache: dict = {"ts": 0.0, "data": None}
@@ -234,6 +236,12 @@ def _get_hardware_data() -> dict:
             pass
     except ImportError:
         pass
+
+    result["cpu_cores_real"] = host_signals.topology().capacity()
+    signals = host_signals.latest() or {}  # filled by the daemon's sampler thread
+    result["host"] = {k: signals.get(k) for k in ("cpu_power_w", "speed_pct", "commit_pct", "disk_busy_pct")}
+    if result["cpu_temp_c"] is None and signals.get("temp_c") is not None:
+        result["cpu_temp_c"] = round(signals["temp_c"], 1)
 
     try:
         result["cpu_model"] = platform.processor() or None

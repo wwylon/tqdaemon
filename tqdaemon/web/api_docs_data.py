@@ -133,7 +133,24 @@ ENDPOINTS: list[dict[str, Any]] = [
         "Which GPUs fit a task now",
         params={"vram_gib": "GPU VRAM needed", "ram_gib": "Host RAM needed"},
     ),
-    _e("GET", "/api/usage", "Historical resource-usage time series"),
+    _e("GET", "/api/runs/<run_id>/series", "Every TQ_METRIC value of the run (from its log), thinned for a chart"),
+    _e(
+        "GET",
+        "/api/usage/graphs",
+        "Same period parameters as /api/usage: the period before, use per hour of the week, expected hours, past forecasts",
+    ),
+    _e("GET", "/api/steering", "Projects with their level, waiting work, share of the last day and queue end"),
+    _e(
+        "GET",
+        "/api/usage",
+        "CPU core-hours, GPU hours and running time per project (`summary`, `totals`) and as a series (`by_project`)",
+        params={
+            "days": "Days back from now (default 7)",
+            "from": "First day, YYYY-MM-DD (local time; instead of days)",
+            "to": "Last day, included (default today)",
+            "project": "Limit to project",
+        },
+    ),
     _e(
         "GET",
         "/api/runs/<run_id>",
@@ -281,6 +298,19 @@ ENDPOINTS: list[dict[str, Any]] = [
         "Fan-out freeze/unfreeze/pause/resume/stop-all across an explicit project list",
         body="JSON {projects: [name…], action}",
     ),
+    _e(
+        "POST",
+        "/api/project-steer",
+        "Set project levels (first, boost, normal, throttle, idle, hold); never stops a running task",
+        body="JSON {changes: [{project, level, max_tasks?, until_ts?, until_empty?}]}",
+    ),
+    _e("POST", "/api/project-steer/clear", "All steered projects back to normal"),
+    _e(
+        "POST",
+        "/api/steering/preview",
+        "When each queue would be done with these changes; stores nothing",
+        body="JSON {changes: [...]} as for /api/project-steer",
+    ),
     _e("POST", "/api/project/freeze/<project>", "Freeze a project (no new tasks dispatched)"),
     _e("POST", "/api/project/unfreeze/<project>", "Unfreeze a project"),
     _e(
@@ -394,7 +424,7 @@ ENDPOINTS: list[dict[str, Any]] = [
     _e(
         "GET",
         "/api/timeline",
-        "Forward forecast Gantt (queued/running + cron); not_shown lists queued tasks with no bar and why",
+        "Forward forecast Gantt (queued/running + cron); not_shown lists queued tasks with no bar and why; usage = predicted CPU, GPU and time per project, load = cores and GPU in use over the window",
         params={"project": "Filter by project", "hours": "Forward window hours"},
     ),
     _e(

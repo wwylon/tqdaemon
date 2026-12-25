@@ -14,6 +14,11 @@ from tqdaemon.dt_utils import iso_utc
 from tqdaemon.fsutil import atomic_write_text
 from tqdaemon.mutations import approve_task_row
 from tqdaemon.operator_features import rotate_token
+from tqdaemon.steer import SteerError
+from tqdaemon.steer import validate as validate_level
+from tqdaemon.steer_ops import clear as clear_levels
+from tqdaemon.steer_ops import set_levels
+from tqdaemon.steer_view import preview
 from tqdaemon.yaml_history import save_previous
 
 # Broad shared namespace so method bodies keep working with minimal churn.
@@ -319,6 +324,62 @@ class WriteRoutes:
             ",".join(sorted(parsed)),
         )
         self._json({"ok": True, "set": path, "limits": dict(parsed)})
+
+    def _steer_changes(self) -> list[dict[str, Any]] | None:
+        """The checked ``changes`` of a steering request; None when an error was sent."""
+        data = self._read_json()
+        if data is None:
+            return None
+        rows = data.get("changes")
+        if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+            self._error("body.changes must be a list of {project, level}")
+            return None
+        known = self._projects_ref()
+        out = []
+        for r in rows:
+            name, until = str(r.get("project") or ""), r.get("until_ts")
+            if name not in known:
+                self._error(f"unknown project: {name}", 404)
+                return None
+            try:
+                out.append(
+                    {
+                        "project": name,
+                        "level": str(r.get("level") or ""),
+                        "max_tasks": int(r.get("max_tasks") or 0),
+                        "until_ts": None if until is None else float(until),
+                        "until_empty": bool(r.get("until_empty")),
+                    }
+                )
+                validate_level(**{k: v for k, v in out[-1].items() if k != "project"})
+            except (TypeError, ValueError) as exc:
+                self._error(f"{name}: {exc}")
+                return None
+        return out
+
+    def _post_project_steer(self) -> None:
+        """POST /api/project-steer body ``{changes: [{project, level, max_tasks?, until_ts?, until_empty?}]}``."""
+        rows = self._steer_changes()
+        if rows is None:
+            return
+        actor = (self.headers.get("X-TQ-Operator") or "").strip() or "web"
+        try:
+            set_levels(self._wconn(), rows, actor=actor)
+        except SteerError as exc:
+            self._error(str(exc))
+            return
+        self._json({"ok": True, "projects": [r["project"] for r in rows]})
+
+    def _post_project_steer_clear(self) -> None:
+        """POST /api/project-steer/clear - every steered project back to normal (freezes made elsewhere stay)."""
+        actor = (self.headers.get("X-TQ-Operator") or "").strip() or "web"
+        self._json({"ok": True, "projects": clear_levels(self._wconn(), actor=actor)})
+
+    def _post_steering_preview(self) -> None:
+        """POST /api/steering/preview - when queues would be done with these changes; nothing is stored."""
+        rows = self._steer_changes()
+        if rows is not None:
+            self._json(preview(self._rconn(), rows))
 
     def _post_projects_bulk(self) -> None:
         """POST /api/projects/bulk body ``{projects: [...], action}`` — fan-out freeze/pause/stop."""

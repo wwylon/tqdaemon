@@ -64,8 +64,11 @@ builds and tests with `submit_task` and `wait_for_task`. Details: [MCP setup](#b
 | [Clone a task and tweak it](docs/features.md#clone-a-task-and-tweak-it-since-0180) | Copy a task from the drawer or CLI, override RAM, VRAM or priority, and queue the copy. |
 | [Browse and restore checkpoints](docs/features.md#browse-and-restore-checkpoints-since-0180) | List checkpoint files for a project in the task drawer and restore one over another path. |
 | [A queue page sorted by what needs you](docs/features.md#a-queue-page-sorted-by-what-needs-you-since-0190) | Running, waiting, interrupted, failed and finished tasks in their own foldable sections, with the reason for waiting and a button that fixes it. |
+| [Put one project first](docs/features.md#put-one-project-first-since-0200) | Boost, slow down or hold a whole project for a while, see beforehand when each queue would be done, and never stop a running task. |
+| [Usage and forecast per project](docs/features.md#usage-and-forecast-per-project-since-0200) | CPU, GPU and running time per project over any period, compared with the time before, plus what the queue will need next. |
+| [Every metric value of a run in one chart](docs/features.md#every-metric-value-of-a-run-in-one-chart-since-0200) | Click a curve to see all values a run printed, compare earlier runs, zoom, smooth and follow it live. |
 
-**New in 0.19.0:** A queue page sorted by what needs you; Tells you when the daemon is down. Everything it can do: [docs/features.md](docs/features.md).
+**New in 0.20.0:** Put one project first; Usage and forecast per project; Every metric value of a run in one chart; What the computer itself was doing. Everything it can do: [docs/features.md](docs/features.md).
 
 <!-- features:end -->
 

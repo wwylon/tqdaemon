@@ -253,6 +253,14 @@ export function renderHardware(hw) {
   if (hw.cpu_physical_cores != null) {
     html += chip(i18n.t('hardware.chip.cores'), i18n.t('res.coresPhysicalLogical', {p: hw.cpu_physical_cores, l: hw.cpu_logical_cores}));
   }
+  if (hw.cpu_cores_real != null && hw.cpu_cores_real < hw.cpu_logical_cores) {
+    html += chip(i18n.t('hardware.chip.realCores'), String(hw.cpu_cores_real));
+  }
+  const host = hw.host || {};
+  if (host.cpu_power_w != null) html += chip(i18n.t('hardware.chip.power'), `${host.cpu_power_w.toFixed(0)} W`);
+  if (host.speed_pct != null) html += chip(i18n.t('hardware.chip.speed'), `${host.speed_pct.toFixed(0)}%`);
+  if (host.commit_pct != null) html += chip(i18n.t('hardware.chip.commit'), `${host.commit_pct.toFixed(0)}%`);
+  if (host.disk_busy_pct != null) html += chip(i18n.t('hardware.chip.diskBusy'), `${host.disk_busy_pct.toFixed(0)}%`);
   if (hw.cpu_freq_mhz != null) {
     const freqMax = hw.cpu_freq_max_mhz ? ` / ${hw.cpu_freq_max_mhz}` : '';
     html += chip(i18n.t('hardware.chip.freq'), `${hw.cpu_freq_mhz}${freqMax} MHz`);

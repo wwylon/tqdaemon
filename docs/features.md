@@ -347,3 +347,19 @@ Running, waiting, interrupted, failed and finished tasks in their own foldable s
 ### Tells you when the daemon is down *(since 0.19.0)*
 
 tq list, why, metrics and wait warn that the daemon stopped instead of showing old states as live. [Details](operators/cli.md).
+
+### Put one project first *(since 0.20.0)*
+
+Boost, slow down or hold a whole project for a while, see beforehand when each queue would be done, and never stop a running task. [Details](operators/web-ui.md).
+
+### Usage and forecast per project *(since 0.20.0)*
+
+CPU, GPU and running time per project over any period, compared with the time before, plus what the queue will need next. [Details](operators/web-ui.md).
+
+### Every metric value of a run in one chart *(since 0.20.0)*
+
+Click a curve to see all values a run printed, compare earlier runs, zoom, smooth and follow it live. [Details](operators/web-ui.md).
+
+### What the computer itself was doing *(since 0.20.0)*
+
+tq report host shows when heat, power or memory held tasks back and how many cores are really worth using. [Details](operators/cli.md).

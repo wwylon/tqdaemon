@@ -41,7 +41,7 @@ from tqdaemon.log_issues import (
     note_progress,
     record_metric_samples,
 )
-from tqdaemon.platform_proc import spawn_with_guard, terminate_guarded
+from tqdaemon.platform_proc import job_cpu_seconds, spawn_with_guard, terminate_guarded
 from tqdaemon.reap import kill_process_tree
 from tqdaemon.resources import (
     parse_json_list,
@@ -58,6 +58,8 @@ _TQ_METRIC_RE = re.compile(r"^TQ_METRIC\s+(\{.+\})\s*$")
 TQ_CHECKPOINT_LINE = "TQ_CHECKPOINT"  # printed by the clients after a checkpoint write
 # W4.6: cpu_count never changes — cache it once at import time.
 _CPU_COUNT: int = psutil.cpu_count(logical=True) or 1
+_CPU_NEW_SLACK_SEC = 1.0  # clock rounding between a process start and our scan
+_CPU_SEEN_KEEP_SEC = 600.0  # a process missed for less than this continues where it was
 
 
 def build_process_children_map() -> dict[int, list[int]]:
@@ -194,7 +196,9 @@ class ActiveRun:
         # F-066: cumulative process CPU time (user+system) for usage accounting
         self.accumulated_cpu_seconds: float = 0.0
         self._flushed_cpu_seconds: float = 0.0
-        self._prev_cpu_times_total: float | None = None
+        self._cpu_seen: dict[tuple[int, float], tuple[float, float]] = {}  # (pid, born) -> (CPU s, last seen)
+        self._cpu_scan_at: float | None = None
+        self._job_cpu_base: float | None = 0.0  # added to the job's own total; None: taken from the next reading
         self.stop_reason: str | None = None  # stop_requested | wall_clock_cap | ram_hard
         self._pid_create_time: float | None = None
         self._stop_in_progress: bool = False
@@ -274,6 +278,7 @@ class ActiveRun:
             run_id=run.run_id,
         )
         run._guard_handle = getattr(run.proc, "_guard", None)
+        run._job_cpu_base = None  # what it used under the previous daemon is already recorded
         try:
             started = datetime.fromisoformat(str(run_row["started_at"]).replace("Z", "+00:00"))
             run.started_at = time.monotonic() - max(0.0, time.time() - started.timestamp())
@@ -332,27 +337,55 @@ class ActiveRun:
         slope_per_sec = (n * sxy - sx * sy) / denom
         return slope_per_sec * 3600.0  # convert to GiB/hour
 
-    def _total_cpu_times(self, processes: list) -> float:
-        total = 0.0
+    def _read_job_cpu(self) -> bool:
+        """Take the CPU total Windows keeps for the run's job; False where there is none (POSIX, adopted runs).
+
+        Exact: it includes processes that started and ended between two samples. Sampling alone missed a quarter
+        of the CPU time of a task that replaces its workers every few seconds.
+        """
+        total = job_cpu_seconds(getattr(self, "_guard_handle", None))
+        if not total:  # 0: the process could not be put into the job
+            return False
+        if self._job_cpu_base is None:
+            self._job_cpu_base = self.accumulated_cpu_seconds - total
+        # An absolute value, so the sampler and the reaper thread may both read it.
+        self.accumulated_cpu_seconds = max(self.accumulated_cpu_seconds, self._job_cpu_base + total)
+        return True
+
+    def _accumulate_cpu_times(self, processes: list, now: float | None = None) -> None:
+        """Advance ``accumulated_cpu_seconds`` by what the run used since the last scan.
+
+        From the job's own total, else per process, not as one sum: a process missed by one scan and seen again used to add its whole life once
+        more (144 core-hours in one hour on 22 threads). A process that is new to us but older than the last scan is
+        only a starting point - it was missed before, or a reused parent pid brought a stranger in.
+        """
+        if self._read_job_cpu():
+            return
+        wall = time.time() if now is None else now
+        last_scan, self._cpu_scan_at = self._cpu_scan_at, wall
+        used = 0.0
         for p in processes:
             try:
-                t = self._get_psutil_proc(p.pid).cpu_times()
-                total += float(t.user) + float(t.system)
+                proc = self._get_psutil_proc(p.pid)
+                born = float(proc.create_time())
+                t = proc.cpu_times()
             except (psutil.NoSuchProcess, psutil.AccessDenied):
-                pass
-        return total
-
-    def _accumulate_cpu_times(self, processes: list) -> None:
-        """F-066: advance accumulated_cpu_seconds from cpu_times() deltas."""
-        total = self._total_cpu_times(processes)
-        if self._prev_cpu_times_total is not None:
-            delta = total - self._prev_cpu_times_total
-            if delta > 0:
-                self.accumulated_cpu_seconds += delta
-        self._prev_cpu_times_total = total
+                continue
+            total = float(t.user) + float(t.system)
+            seen = self._cpu_seen.get((p.pid, born))
+            if seen is not None:
+                used += max(0.0, total - seen[0])
+            elif last_scan is not None and born >= last_scan - _CPU_NEW_SLACK_SEC:
+                used += total
+            self._cpu_seen[(p.pid, born)] = (total, wall)
+        if last_scan is not None:
+            self.accumulated_cpu_seconds += min(used, _CPU_COUNT * max(0.0, wall - last_scan + _CPU_NEW_SLACK_SEC))
+        for key in [k for k, (_, at) in self._cpu_seen.items() if wall - at > _CPU_SEEN_KEEP_SEC]:
+            del self._cpu_seen[key]
 
     def drain_cpu_seconds(self) -> float:
         """Return CPU-seconds since last drain and mark them flushed."""
+        self._read_job_cpu()  # up to now, also for a run that has just ended
         delta = max(0.0, self.accumulated_cpu_seconds - self._flushed_cpu_seconds)
         self._flushed_cpu_seconds = self.accumulated_cpu_seconds
         return delta
@@ -626,6 +659,7 @@ class ActiveRun:
         # A step after spawn raised: do not leave the child running unsupervised.
         if self.proc is not None:
             try:
+                self._read_job_cpu()  # last chance: the job is about to be closed
                 guard = getattr(self, "_guard_handle", None)
                 if guard is not None:
                     terminate_guarded(self.proc, guard, graceful_sec=1.0)
@@ -917,6 +951,7 @@ class ActiveRun:
     def _terminate(self) -> None:
         """Request exit of the whole process tree (not only the wrapper PID)."""
         if self.proc and self.proc.poll() is None:
+            self._read_job_cpu()  # last chance: the job is about to be closed
             guard = getattr(self, "_guard_handle", None)
             graceful = min(5.0, float(self.graceful_stop_sec))
             if guard is not None:
@@ -1131,6 +1166,7 @@ class ActiveRun:
         self.stop_reason = "killed"
         proc = self.proc
         if self._stop_in_progress and proc is not None and proc.poll() is None:
+            self._read_job_cpu()  # last chance: the job is about to be closed
             guard = getattr(self, "_guard_handle", None)
             if guard is not None:
                 terminate_guarded(proc, guard, graceful_sec=0.0)
@@ -1184,6 +1220,7 @@ class ActiveRun:
             try:
                 # Prefer Job Object / process-group terminate so grandchildren survive a
                 # wrapper that already exited (psutil parent links are gone then).
+                self._read_job_cpu()  # last chance: the job is about to be closed
                 guard = getattr(self, "_guard_handle", None)
                 self._guard_handle = None
                 if self.proc is not None and getattr(self.proc, "_guard", None) is not None:

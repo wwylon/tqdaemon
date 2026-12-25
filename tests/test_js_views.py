@@ -168,35 +168,67 @@ def test_alerts_view_orders_rows_and_patch_sends_flag():
     ]
 
 
-def test_usage_view_range_type_toggle_and_summary():
+def test_usage_view_period_sort_metric_toggle_and_summary():
     out = _run(rf"""
-    const ctx = new Proxy({{}}, {{ get: (t, k) => (k in t ? t[k] : () => {{}}), set: (t, k, v) => (t[k] = v, true) }});
-    const canvas = {{ style: {{}}, offsetWidth: 600, getContext: () => ctx, getBoundingClientRect: () => ({{ left: 0 }}) }};
-    const btns = {{}};
-    for (const id of ['usage-range-1d', 'usage-range-7d', 'usage-range-30d', 'usage-type-line', 'usage-type-area', 'usage-type-bar'])
-      btns[id] = {{ style: {{}} }};
-    Object.assign(els, btns, {{ 'usage-canvas': canvas, 'usage-empty': {{ style: {{}} }}, 'usage-legend': {{ innerHTML: '' }},
-      'usage-summary-table': {{ innerHTML: '' }}, 'usage-project-select': null }});
+    Object.assign(els, {{ 'usage-chart': {{ innerHTML: '' }}, 'usage-projects': {{ innerHTML: '' }}, 'usage-week': {{}}, 'usage-forecast': {{}},
+      'usage-summary-table': {{ innerHTML: '' }}, 'usage-totals': {{ innerHTML: '' }}, 'usage-error': {{ hidden: true }},
+      'usage-dates': {{ hidden: true }}, 'usage-period': {{ value: 'custom' }}, 'usage-from': {{ value: '2026-12-01' }},
+      'usage-to': {{ value: '2026-12-03' }} }});
     const urls = [];
-    const pts = [{{ ts: 1, gpu_hours: 1.5, cpu_hours: 2 }}, {{ ts: 2, gpu_hours: 0.5, cpu_hours: 1 }}];
-    globalThis.fetch = async u => (urls.push(u), {{ ok: true, json: async () => ({{ by_project: {{ 'p<x>': pts }},
-      gpu_today: {{ 'p<x>': {{ used_hours: 1, limit_hours: 4, remaining_hours: 3 }} }} }}) }});
+    const row = (project, cpu, busy, runs) => ({{ project, runs, cpu_approx: project === 'b', cpu_hours: cpu, cpu_share_pct: 1,
+      gpu_run_hours: 0, gpu_busy_hours: busy, run_hours: 3, lost_hours: 0, vram_gib_hours: 0 }});
+    const data = {{ bucket: 'hour', from: 0, to: 14400, gpu_busy_since: 5, summary: [row('p<x>', 2, 1, 5), row('b', 9, null, 1)],
+      totals: {{ ...row('', 11, 1, 6), remote_hours: 2 }},
+      by_project: {{ 'p<x>': [{{ ts: 0, cpu_hours: 2, run_hours: 1 }}, {{ ts: 10800, cpu_hours: 1 }}], b: [{{ ts: 0, cpu_hours: 9 }}] }},
+      gpu_today: {{ 'p<x>': {{ used_hours: 5, limit_hours: 4, remaining_hours: 0 }} }} }};
+    const none = Array.from({{ length: 7 }}, () => Array(24).fill(null));
+    const graphs = {{ before: {{ from: 0, to: 0, totals: {{ cpu_hours: 10, gpu_run_hours: 0, run_hours: 6 }}, projects: {{ b: {{ cpu_hours: 18, gpu_run_hours: 0, run_hours: 3 }} }} }},
+      week: {{ from: 0, to: 1, cpu: [[1, 2, 3, 4, 5, ...Array(19).fill(9)], ...none.slice(1)], gpu: none }},
+      ahead: {{ hours: 24, by_project: {{ b: [{{ ts: 14400, cpu_hours: 4, gpu_run_hours: 0, run_hours: 1 }}] }} }},
+      forecast_days: [{{ ts: 0, predicted: {{ cpu_hours: 5, gpu_hours: 0, run_hours: 1 }}, actual: {{ cpu_hours: 10, gpu_hours: 0, run_hours: 1 }} }}] }};
+    globalThis.fetch = async u => (urls.push(u), {{ ok: true, json: async () => (u.includes('graphs') ? graphs : data) }});
     const m = await import({_imp("views/usage.js")});
     const {{ S }} = await import({_imp("core/state.js")});
-    m.setUsageRange(30);
-    await new Promise(r => setTimeout(r, 20));
-    m.setUsageType('bar');
-    m.tqToggleUsageSeries('p<x>:gpu');
-    const off = S.usageToggle['p<x>:gpu'];
-    await new Promise(r => setTimeout(r, 20));
-    console.log(JSON.stringify({{ urls, w30: btns['usage-range-30d'].style.fontWeight, w7: btns['usage-range-7d'].style.fontWeight,
-      type: S.usageChartType, barW: btns['usage-type-bar'].style.fontWeight, off,
-      sum: els['usage-summary-table'].innerHTML, legend: els['usage-legend'].innerHTML, chart: !!S.usageChart }}));""")
-    assert out["urls"][0] == "/api/usage?days=30" and len(out["urls"]) == 2
-    assert out["w30"] == "700" and out["w7"] == "400" and out["type"] == "bar" and out["barW"] == "700"
-    assert out["off"] is False and out["chart"]
-    assert "p&lt;x&gt;" in out["sum"] and "2.00" in out["sum"] and "1.00 / 4" in out["sum"]
-    assert "tqToggleUsageSeries" in out["legend"]
+    await m.loadUsage();
+    const first = els['usage-summary-table'].innerHTML, dates = els['usage-dates'].hidden;
+    const times = S.usageChart.cols.map(c => c.ts), names = S.usageChart.series.map(s => s.name);
+    const chart = els['usage-chart'].innerHTML, rows = els['usage-projects'].innerHTML, at = S.usageChart.now;
+    const week = els['usage-week'].innerHTML, real = els['usage-forecast'].innerHTML;
+    m.setUsageView('share');
+    const share = els['usage-chart'].innerHTML;
+    m.setUsageSort('gpu_busy_hours');
+    const byBusy = els['usage-summary-table'].innerHTML;
+    m.setUsageSort('gpu_busy_hours');
+    const byBusyUp = els['usage-summary-table'].innerHTML;
+    m.tqToggleUsageSeries('b');
+    m.setUsageMetric('time');
+    const timeNames = S.usageChart.series.map(s => s.name);
+    globalThis.fetch = async () => ({{ ok: false, status: 400, json: async () => ({{ error: 'bad <date>' }}) }});
+    await m.loadUsage();
+    const now = new Date(2026, 11, 5, 9);
+    const many = Object.fromEntries(Array.from({{ length: 11 }}, (_, i) => ['p' + i, [{{ ts: 0, cpu_hours: i + 1 }}]]));
+    const folded = m.usageSeries(many, 'cpu_hours', 8);
+    console.log(JSON.stringify({{ urls, first, dates, times, names, byBusy, byBusyUp, timeNames, off: S.usageToggle.b,
+      chart, rows, at, week, real, share, legend: els['usage-chart'].innerHTML, totals: els['usage-totals'].innerHTML, err: els['usage-error'],
+      q: ['today', '30', 'custom'].map(p => m.usagePeriodQuery(p, '', '', now)),
+      folded: folded.map(s => s.values.get(0)) }}));""")
+    period = "from=2026-12-01&to=2026-12-03"
+    assert out["urls"] == [f"/api/usage?{period}", f"/api/usage/graphs?{period}"] and out["dates"] is False
+    assert out["first"].index(">b<") < out["first"].index("p&lt;x&gt;") and "≈" in out["first"]
+    assert "5.00 / 4" in out["first"] and "usage-over" in out["first"]
+    for html in (out["byBusy"], out["byBusyUp"]):  # "not recorded" is last in both directions
+        assert html.index("p&lt;x&gt;") < html.index(">b<")
+    assert out["times"][:5] == [0, 3600, 7200, 10800, 14400] and out["names"] == ["b", "p<x>"]  # empty hours are drawn
+    assert len(out["times"]) == 28 and out["at"] == 4  # 24 expected hours after "now"
+    assert out["chart"].count("stroke-dasharray") == 1 and "usage-now" in out["chart"] and "100%" in out["share"]
+    assert "▼ 50%" in out["rows"] and "usage.new" in out["rows"] and "p&lt;x&gt;" in out["rows"]
+    assert out["week"].count("<title>") == 24 and "usage.quiet" in out["week"]
+    assert "usage.usualError" in out["real"] and "usage-guess" in out["real"]
+    assert out["timeNames"] == ["p<x>", "b"] and out["off"] is False and "tqToggleUsageSeries" in out["legend"]
+    assert "11.0" in out["totals"] and out["totals"].count("usage-note") == 3 and "▲ 10%" in out["totals"]
+    assert out["err"] == {"hidden": False, "textContent": "bad <date>"}
+    assert out["q"] == ["from=2026-12-05", "days=30", "days=7"]
+    assert out["folded"] == [11, 10, 9, 8, 7, 6, 5, 4, 6]
 
 
 _HISTORY_STUBS = r"""

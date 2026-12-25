@@ -17,7 +17,7 @@ from pathlib import Path
 
 from tqdaemon._cli_helpers import _daemon_running
 from tqdaemon.config import MASTER_LEASE_TTL_SEC, db_path
-from tqdaemon.db import latest_daemon_event, master_holder_process_dead, open_db
+from tqdaemon.db import latest_daemon_event, master_holder_process_dead, open_ro
 
 
 @dataclass(frozen=True)
@@ -56,7 +56,8 @@ def daemon_down(home: Path) -> DaemonDown | None:
     if (os.environ.get("TQ_MASTER") or "").strip() or not db_path(home).is_file():
         return None
     try:
-        conn = open_db(db_path(home), migrate=False)
+        # Not open_db: it refuses a newer schema, and a `tq wait` that outlives an update still runs the old code.
+        conn = open_ro(db_path(home))
         try:
             row = conn.execute("SELECT holder, expires_at FROM master_lease WHERE singleton=1").fetchone()
             expires_at = int(row["expires_at"] or 0) if row else 0

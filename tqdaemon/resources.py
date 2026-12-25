@@ -19,7 +19,7 @@ from typing import Any
 
 import psutil
 
-from tqdaemon import _win_procmem
+from tqdaemon import _win_procmem, host_signals
 from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.rows import has_col
 from tqdaemon.win_console import hide_console_check_output_kwargs
@@ -1223,6 +1223,7 @@ def sort_queued_fairshare(
     *,
     gpu_first: bool = False,
     bonus_by_key: dict[tuple[str, str], float] | None = None,
+    rank_by_proj: dict[str, int] | None = None,
 ) -> list[Any]:
     """GPU rank first (see ``gpu_first``), then higher priority, then decayed GPU usage (lower = higher priority),
     then fewer currently running GPU tasks, then age.
@@ -1231,6 +1232,8 @@ def sort_queued_fairshare(
     GPU is not left idle behind CPU-only work; priority still orders each of the two groups.
     Callers enable it only while no GPU task runs (see ``gpu_first_active``).
 
+    ``rank_by_proj``: steering ranks (-1 first, 1 only when idle) that go before everything else.
+
     ``bonus_by_key``: automatic adjustments added to the effective priority (``sched_score``).
 
     E4: Effective priority includes a starvation-prevention age term so
@@ -1238,6 +1241,7 @@ def sort_queued_fairshare(
     """
     usage = usage_by_proj or {}
     bonus = bonus_by_key or {}
+    rank = rank_by_proj or {}
     from datetime import datetime
 
     now_utc = datetime.now(UTC)
@@ -1262,6 +1266,7 @@ def sort_queued_fairshare(
         eff_priority = base_priority + age_bonus + (bonus.get((r["project"], r["task_id"]), 0.0) if bonus else 0.0)
         gpu_rank = 0 if (gpu_first and task_requires_gpu(r["resources"] if has_col(r, "resources") else None)) else 1
         return (
+            rank.get(r["project"], 0),
             gpu_rank,
             -eff_priority,
             usage.get(r["project"], 0.0) * fairshare_weight,
@@ -1336,6 +1341,14 @@ class ResourceBudget:
         self.gpu_probe_stale: bool = bool(system.get("gpu_probe_stale"))
         self.gpu_last_good_age_sec: float = float(system.get("gpu_last_good_age_sec") or 0.0)
 
+        # weighted: count what the cores are worth instead of hardware threads (host_signals.Topology).
+        self.cpu_weighted: bool = cfg.get("cpu_capacity_mode") == "weighted"
+        self.cpu_scale: float = 1.0
+        if self.cpu_weighted:
+            topo = host_signals.topology()
+            # Load is measured in threads; Windows leaves the low-power ones idle even when the CPU is full.
+            self.cpu_scale = topo.capacity() / max(1.0, self.cpu_total - topo.low_power)
+            self.cpu_total = topo.capacity()
         self.cpu_limit: float = self.cpu_total * cfg.get("cpu_limit_pct", 50) / 100.0
         self.gpu_limit: float = self.gpu_total * cfg.get("gpu_limit_pct", 100) / 100.0
         vram_cap = float(cfg.get("gpu_vram_limit_gib", 0) or 0)
@@ -1352,7 +1365,7 @@ class ResourceBudget:
         # GPU users).
         # F-137 / G2: CPU gate is max(EMA, sum(declared)). Seeding EMA then also
         # adding every running task's declared cores double-counted and under-admitted.
-        self.cpu_ema: float = float(system.get("cpu_used_cores_ema", 0.0))
+        self.cpu_ema: float = float(system.get("cpu_used_cores_ema", 0.0)) * self.cpu_scale
         self.cpu_declared: float = 0.0
         self.cpu_reserved: float = self.cpu_ema
         self.gpu_live: float = round(sum(float(g.get("vram_used_gib", 0.0)) for g in self.gpus), 2)
@@ -1418,6 +1431,9 @@ class ResourceBudget:
             return False, f"resource measurement unavailable: {self.measurement_failed}"
         # F-137: gate on max(EMA, declared+candidate), not EMA+declared+candidate.
         cpu_need = max(self.cpu_ema, self.cpu_declared + cpu_cores)
+        if self.cpu_weighted and self.cpu_declared <= 0:
+            # YAMLs declare threads, so one task may ask for more than the weighted total: it may always run alone.
+            cpu_need = min(cpu_need, self.cpu_limit)
         if cpu_need > self.cpu_limit:
             return False, (f"CPU: need {cpu_need:.1f} cores but limit is {self.cpu_limit:.1f}")
         if gpu_vram_gib > 0 and self.gpu_total > 0 and gpu_vram_gib > self.gpu_total:

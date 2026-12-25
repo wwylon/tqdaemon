@@ -76,7 +76,7 @@ def test_queue_tabs_drawer_and_every_page_render_without_page_errors(ui_url, pag
         ("history", ("history", "tasks")),
         ("timeline", ("timeline", "deps", "groups", "schedule")),
         ("messages", ("messages", "alerts")),
-        ("machine", ("resources", "workers", "usage")),
+        ("machine", ("resources", "workers", "usage", "steering")),
         ("more", ("audit", "api", "docs")),
     ):
         page.locator(f'#side-nav button[data-nav="{section}"]').click()

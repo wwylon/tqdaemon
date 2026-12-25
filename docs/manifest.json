@@ -46,6 +46,9 @@
     "page-usage": {
       "path": "help/page-usage.md"
     },
+    "page-steering": {
+      "path": "help/page-steering.md"
+    },
     "page-tasks": {
       "path": "help/page-tasks.md"
     },

@@ -12,7 +12,9 @@ import { loadMessages, tqAckMessage, tqAckMessageKind, tqToggleMessageGroup, gro
 import { loadApiTokens, tqCreateToken, tqRevokeToken, tqRotateToken, tqCopyOnceToken } from './views/tokens.js';
 import { loadSchedules, tqSelectSchedule, tqNewSchedule, tqSchedRun, tqSchedPause, tqSchedResume } from './views/schedule.js';
 import { loadAlerts, tqPatchSystemAlert, tqPatchTaskToasts, tqRequestNotifPermission } from './views/alerts.js';
-import { loadUsage, setUsageRange, setUsageType, tqToggleUsageSeries } from './views/usage.js';
+import { tqOpenMetricChart, tqOpenPeakRamChart, tqMetricPick, tqMetricAxis, tqMetricSmooth, tqMetricLog, tqMetricWhole, tqMetricClose, tqMetricCompare } from './components/metricchart.js';
+import { loadSteering, tqSteerLevel, tqSteerTasks, tqSteerEnd, tqSteerCustomEnd, tqSteerSearch, tqSteerShowAll, tqSteerPick, tqSteerPickSet, tqSteerPickNone, tqSteerSelected, tqSteerDiscard, tqSteerApply, tqSteerReset, tqOpenSteering } from './views/steering.js';
+import { loadUsage, setUsageMetric, setUsageSort, setUsageView, tqToggleUsageSeries, tqUsageAllRows, tqUsageProject } from './views/usage.js';
 import { onHistorySearchInput, clearHistorySearch, setHistoryFilter, sortHistory, loadMoreHistory, loadPrevHistory, renderHistory, toggleHistoryPageHist, toggleHistoryCardHist, searchAllLogs, tqExportHistory, openLogSearchRun } from './views/history.js';
 import { foldedTotal, tqLoadQueueFolds, tqToggleQueueGroup, inGroupOrder, syncQueueColspans, queueGroupOf, sharedWait, _queueActions, onQueueSearchInput, _syncQueueSearchClear, _resetQueueSearchForFilter, clearQueueSearch, setQueueFilter, setQueueProject, sortQueue, renderQueue, goQueuePage, _depMeta, _depTagsHtml, _queueDepHtml, blockerActionHtml, tqShowVramHolders, _queueSelKey, _progressPct, _lastRunProgressHtml, _flashQueueRow, _reapplyQueueFlash, gotoQueueDep, gotoQueueProject } from './views/queue.js';
 import { renderGauges, renderWorkers } from './views/machine.js';
@@ -27,7 +29,7 @@ import { tqAppendLogText, tqCloseLog, tqClearLogView, tqOpenLogPanel, tqLoadStat
 import { _loadTaskRunHistoryHtml, _renderTaskRunHistoryHtml, toggleCardLog, _panelKey, _sseAppend, _ansiToHtml, _fetchLog, copyTaskName, copyLogTail, _resolveLogPanel, openLogIssue, _trackLogSse } from './components/runlogs.js';
 import { _etaRemainingSec, fmtCpu, _runningIdentity, _gaugeStructureKey, _gpuBadgeHtml, _logChipsHtml, _usageHtml, _computeGaugeModel, _patchDashboardLive, _updateRunningTimes } from './components/runmetrics.js';
 import { badge, _waitKind, friendlyErrorText, blockerChip, waitReasonHtml, res, _taskCopyIconBtn, _updateSortTh } from './util/labels.js';
-import { _populateProjectSelect, _populateWorkerSelect, onProjectChange, onWorkerChange, _populateProjectChips, tqToggleProjectBar, tqFilterProjectChips, _updateProjectChipStates, isAllProjectsScope, _updateTagChips, _toggleTagBar, toggleTagFilter, _updateBrokenDepsBanner, dismissBrokenDepsBanner } from './components/filterbars.js';
+import { _populateProjectSelect, _populateWorkerSelect, onProjectChange, onWorkerChange, _populateProjectChips, tqToggleProjectBar, tqFilterProjectChips, _updateProjectChipStates, isAllProjectsScope, syncQueueProjects, _updateTagChips, _toggleTagBar, toggleTagFilter, _updateBrokenDepsBanner, dismissBrokenDepsBanner } from './components/filterbars.js';
 import { projectsInSetFilter, _populateSetBar, tqToggleSetNode, setProjectSet, _updateSetBulkBar, tqSetBulk, _renderCfgProjectSets, tqAssignProjectSet, tqRenameProjectSet, tqAddSetNode, tqRemoveSetNode } from './components/setfilter.js';
 import { onTasksSearchInput, clearTasksSearch, _renderTaskStatsTable, loadTaskStats } from './views/taskstats.js';
 import { openMobTaskPicker, closeMobTaskPicker, renderMobTaskList, mobForceTask } from './components/mobpicker.js';
@@ -71,7 +73,7 @@ const _exports = {
   _loadTaskRunHistoryHtml, _renderTaskRunHistoryHtml, toggleCardLog, _panelKey, _sseAppend, _ansiToHtml, _fetchLog, copyTaskName, copyLogTail, _resolveLogPanel, openLogIssue,
   _etaRemainingSec, fmtCpu, _runningIdentity, _gaugeStructureKey, _gpuBadgeHtml, _logChipsHtml, _usageHtml, _computeGaugeModel, _patchDashboardLive, _updateRunningTimes,
   badge, _waitKind, friendlyErrorText, blockerChip, waitReasonHtml, res, _taskCopyIconBtn, _updateSortTh,
-  _populateProjectSelect, _populateWorkerSelect, onProjectChange, onWorkerChange, _populateProjectChips, tqToggleProjectBar, tqFilterProjectChips, _updateProjectChipStates, isAllProjectsScope, _updateTagChips, _toggleTagBar, toggleTagFilter, _updateBrokenDepsBanner, dismissBrokenDepsBanner,
+  _populateProjectSelect, _populateWorkerSelect, onProjectChange, onWorkerChange, _populateProjectChips, tqToggleProjectBar, tqFilterProjectChips, _updateProjectChipStates, isAllProjectsScope, syncQueueProjects, _updateTagChips, _toggleTagBar, toggleTagFilter, _updateBrokenDepsBanner, dismissBrokenDepsBanner,
   projectsInSetFilter, _populateSetBar, tqToggleSetNode, setProjectSet, _updateSetBulkBar, tqSetBulk, _renderCfgProjectSets, tqAssignProjectSet, tqRenameProjectSet, tqAddSetNode, tqRemoveSetNode,
   onTasksSearchInput, clearTasksSearch, _renderTaskStatsTable, loadTaskStats,
   openMobTaskPicker, closeMobTaskPicker, renderMobTaskList, mobForceTask,
@@ -97,7 +99,9 @@ const _exports = {
   toggleHistoryLog, toggleHistoryCardLog, tailHistoryCardLog, tailHistoryLog,
   onHistorySearchInput, clearHistorySearch, setHistoryFilter, sortHistory, loadMoreHistory, loadPrevHistory, renderHistory,
   toggleHistoryPageHist, toggleHistoryCardHist, searchAllLogs, tqExportHistory, openLogSearchRun,
-  loadUsage, setUsageRange, setUsageType, tqToggleUsageSeries,
+  tqOpenMetricChart, tqOpenPeakRamChart, tqMetricPick, tqMetricAxis, tqMetricSmooth, tqMetricLog, tqMetricWhole, tqMetricClose, tqMetricCompare,
+  loadSteering, tqSteerLevel, tqSteerTasks, tqSteerEnd, tqSteerCustomEnd, tqSteerSearch, tqSteerShowAll, tqSteerPick, tqSteerPickSet, tqSteerPickNone, tqSteerSelected, tqSteerDiscard, tqSteerApply, tqSteerReset, tqOpenSteering,
+  loadUsage, setUsageMetric, setUsageSort, setUsageView, tqToggleUsageSeries, tqUsageAllRows, tqUsageProject,
   loadAudit, tqRollbackConfig, tqExportAudit,
   loadMessages, tqAckMessage, tqAckMessageKind, tqToggleMessageGroup, groupMessages, messageRowHtml, tqAckAllMessages, tqToggleMessagesAll, loadSubscriptions, tqSaveSubscription,
   loadApiTokens, tqCreateToken, tqRevokeToken, tqRotateToken, tqCopyOnceToken,
@@ -181,8 +185,35 @@ const _ACTION_ONLY = new Set([
   'searchAllLogs',
   'tqExportHistory',
   'openLogSearchRun',
-  'setUsageRange',
-  'setUsageType',
+  'tqOpenMetricChart',
+  'tqOpenPeakRamChart',
+  'tqMetricPick',
+  'tqMetricAxis',
+  'tqMetricSmooth',
+  'tqMetricLog',
+  'tqMetricWhole',
+  'tqMetricClose',
+  'tqMetricCompare',
+  'loadSteering',
+  'tqSteerLevel',
+  'tqSteerTasks',
+  'tqSteerEnd',
+  'tqSteerCustomEnd',
+  'tqSteerSearch',
+  'tqSteerShowAll',
+  'tqSteerPick',
+  'tqSteerPickSet',
+  'tqSteerPickNone',
+  'tqSteerSelected',
+  'tqSteerDiscard',
+  'tqSteerApply',
+  'tqSteerReset',
+  'tqOpenSteering',
+  'setUsageMetric',
+  'setUsageSort',
+  'setUsageView',
+  'tqUsageAllRows',
+  'tqUsageProject',
   'tqToggleUsageSeries',
   'tqRollbackConfig',
   'tqCreateToken',

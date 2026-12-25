@@ -11,6 +11,52 @@ import { refresh } from '../core/refresh.js';
 import { _syncProjSelect, _syncUrl, setProject } from '../core/url.js';
 import { _resetQueueSearchForFilter } from '../views/queue.js';
 
+/** Tasks per project for the queue's other filters; null = not on the Queue page (or an older daemon): the full list. */
+function _queueCounts() {
+  const page = document.getElementById('queue');
+  return S.queueProjectCounts && page && page.classList.contains('active') ? S.queueProjectCounts : null;
+}
+
+/** Projects with a task that matches the queue's filters; the chosen ones always stay. */
+function _matchingProjects(projects) {
+  const counts = _queueCounts();
+  if (!counts || !S.queueNarrowed) return projects;
+  const chosen = _selectedSet();
+  return projects.filter(p => counts[p] > 0 || chosen.has(p));
+}
+
+/** " (53)" behind a project or a set (sum of its projects) on the Queue page. @param {string[]} projects */
+function _countLabel(projects) {
+  const counts = _queueCounts();
+  return counts ? ` (${projects.reduce((n, p) => n + (counts[p] || 0), 0)})` : '';
+}
+
+let _queueProjectsKey = '';
+let _projectSelectOpen = false;
+
+/** Rebuild the project list and chips when the queue's filters (or the page) change what belongs in them. */
+export function syncQueueProjects() {
+  if (_projectSelectOpen || !Array.isArray(S.projects) || !S.projects.length) return;
+  const counts = _queueCounts();
+  const key = counts ? JSON.stringify([S.queueNarrowed, counts, [..._selectedSet()]]) : '';
+  if (key === _queueProjectsKey) return;
+  _queueProjectsKey = key;
+  _populateProjectSelect(S.projects);
+  _populateProjectChips(S.projects);
+}
+
+/** While the list is open it must not change under the pointer. @param {HTMLElement} sel */
+function _watchProjectSelect(sel) {
+  if (sel.dataset.watched) return;
+  sel.dataset.watched = '1';
+  // No rebuild here: the choice is read from the list right after (the refresh that follows rebuilds it).
+  const closed = () => { _projectSelectOpen = false; };
+  sel.addEventListener('mousedown', () => { _projectSelectOpen = true; });
+  sel.addEventListener('change', closed);
+  sel.addEventListener('blur', () => { closed(); syncQueueProjects(); });
+  sel.addEventListener('keydown', e => { if (e.key === 'Escape' || e.key === 'Enter') closed(); });
+}
+
 export function _populateProjectSelect(projects) {
   const sel = document.getElementById('project-select');
   const list = Array.isArray(projects) ? projects : [];
@@ -21,9 +67,10 @@ export function _populateProjectSelect(projects) {
     try { localStorage.setItem('tq_project', 'all'); } catch(e) {}
     if (!S.applyingUrl) _syncUrl({ replace: true });
   }
+  _watchProjectSelect(sel);
   sel.innerHTML = `<option value="">${i18n.t('filter.all')}</option>` +
     `<option value="active" data-i18n="filter.active">${i18n.t('filter.active')}</option>` +
-    _groupedProjectOptionsHtml(list);
+    _groupedProjectOptionsHtml(_matchingProjects(list));
   _syncProjSelect();
 }
 
@@ -37,7 +84,7 @@ function _groupedProjectOptionsHtml(projects) {
   if (!paths.length) {
     if (!projects.length) return '';
     return `<optgroup label="${escHtml(i18n.t('filter.projectsGroup'))}">` +
-      projects.map(p => `<option value="${escHtml(p)}">${escHtml(p)}</option>`).join('') +
+      projects.map(p => `<option value="${escHtml(p)}">${escHtml(p)}${_countLabel([p])}</option>`).join('') +
       '</optgroup>';
   }
 
@@ -45,13 +92,15 @@ function _groupedProjectOptionsHtml(projects) {
   for (const p of paths) {
     const depth = p.split('/').length - 1;
     const name = p.split('/').pop();
-    const n = (flat[p] && flat[p].subtree_count) || 0;
-    opts.push(`<option value="set:${escHtml(p)}">${'  '.repeat(depth)}▸ ${escHtml(name)} (${n})</option>`);
+    const members = (flat[p] && flat[p].subtree_projects) || [];
+    if (_queueCounts() && S.queueNarrowed && S.setFilter !== p && !members.some(m => known.has(m))) continue;
+    const label = _countLabel(members) || ` (${(flat[p] && flat[p].subtree_count) || 0})`;
+    opts.push(`<option value="set:${escHtml(p)}">${'  '.repeat(depth)}▸ ${escHtml(name)}${label}</option>`);
     const direct = ((flat[p] && flat[p].direct_projects) || []).slice().sort();
     for (const proj of direct) {
       if (!known.has(proj)) continue;
       seen.add(proj);
-      opts.push(`<option value="${escHtml(proj)}">${'  '.repeat(depth + 1)}• ${escHtml(proj)}</option>`);
+      opts.push(`<option value="${escHtml(proj)}">${'  '.repeat(depth + 1)}• ${escHtml(proj)}${_countLabel([proj])}</option>`);
     }
   }
 
@@ -63,7 +112,7 @@ function _groupedProjectOptionsHtml(projects) {
     if (!sp) continue;
     seen.add(proj);
     const depth = String(sp).split('/').length;
-    opts.push(`<option value="${escHtml(proj)}">${'  '.repeat(depth)}• ${escHtml(proj)}</option>`);
+    opts.push(`<option value="${escHtml(proj)}">${'  '.repeat(depth)}• ${escHtml(proj)}${_countLabel([proj])}</option>`);
   }
 
   let html = `<optgroup label="${escHtml(i18n.t('filter.setsGroup'))}">${opts.join('')}</optgroup>`;
@@ -74,8 +123,8 @@ function _groupedProjectOptionsHtml(projects) {
   const unsetFinal = [...new Set(unset)].sort();
   if (unsetFinal.length) {
     html += `<optgroup label="${escHtml(i18n.t('limits.noSet'))}">`
-      + `<option value="set:__unset__">${escHtml(i18n.t('setfilter.unsetCount', { n: unsetFinal.length }))}</option>`
-      + unsetFinal.map(p => `<option value="${escHtml(p)}">${escHtml(p)}</option>`).join('')
+      + `<option value="set:__unset__">${escHtml(i18n.t('setfilter.unsetCount', { n: _countLabel(unsetFinal).slice(2, -1) || unsetFinal.length }))}</option>`
+      + unsetFinal.map(p => `<option value="${escHtml(p)}">${escHtml(p)}${_countLabel([p])}</option>`).join('')
       + '</optgroup>';
   }
   return html;
@@ -139,10 +188,10 @@ export function _populateProjectChips(projects) {
   const inMine = list => (S.mineOnly && S.operator && Array.isArray(S.myProjects))
     ? list.filter(p => S.myProjects.includes(p)) : list;
   const runProjects = inMine(projectsInSetFilter(projects));
-  _projectBar('queue', visibleProjects, { mineChip, selected, allActive, states: true });
+  _projectBar('queue', _matchingProjects(visibleProjects), { mineChip, selected, allActive, states: true });
   _projectBar('history', runProjects, { mineChip, selected, allActive });
   _projectBar('groups', runProjects, { mineChip, selected, allActive });
-  _chipKey = _collapsedKey(visibleProjects, selected);
+  _chipKey = _collapsedKey(_matchingProjects(visibleProjects), selected);
   _updateSetBulkBar();
 }
 
@@ -176,7 +225,7 @@ function _projectBar(view, projects, { mineChip, selected, allActive, states = f
   const hidden = projects.length - shown.length;
   const chip = p => {
     const froz = states && !!(S.cfg && S.cfg[`project_frozen_${p}`]);
-    return `<button class="filter-chip${selected.has(p) ? ' active' : ''}${froz ? ' chip-frozen' : ''}${states ? _projStateClass(p) : ''}" data-project="${escHtml(p)}" data-click="${tqAct([['toggleProjectChip', String(p)]])}">${froz ? '❄ ' : ''}${escHtml(p)}</button>`;
+    return `<button class="filter-chip${selected.has(p) ? ' active' : ''}${froz ? ' chip-frozen' : ''}${states ? _projStateClass(p) : ''}" data-project="${escHtml(p)}" data-click="${tqAct([['toggleProjectChip', String(p)]])}">${froz ? '❄ ' : ''}${escHtml(p)}${states ? _countLabel([p]) : ''}</button>`;
   };
   const more = hidden > 0 || (S.projBarExpanded && projects.length > PROJ_CHIP_CAP)
     ? `<button class="filter-chip chip-more" data-click="${tqAct([['tqToggleProjectBar']])}" aria-expanded="${S.projBarExpanded ? 'true' : 'false'}">${escHtml(hidden > 0 ? i18n.t('filter.moreProjects', { n: hidden }) : i18n.t('filter.fewerProjects'))}</button>` : '';
@@ -217,7 +266,7 @@ function _projStateClass(p) {
 export function _updateProjectChipStates() {
   const states = (S.status && S.status.project_states) || {};
   if (S.projects && S.projects.length > PROJ_CHIP_CAP && !S.projBarExpanded
-      && _collapsedKey(_visibleProjects(S.projects), _selectedSet()) !== _chipKey) {
+      && _collapsedKey(_matchingProjects(_visibleProjects(S.projects)), _selectedSet()) !== _chipKey) {
     _populateProjectChips(S.projects);  // a project started, failed or recovered: the short list changes
     return;
   }

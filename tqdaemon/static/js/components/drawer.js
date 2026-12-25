@@ -151,7 +151,10 @@ export function tqOpenDrawer(project, taskId) {
     8000, true
   ).then(data => {
     if (data && data.task && S.drawerTask && S.drawerTask.task_id === taskId) {
+      const knewRun = !!S.drawerTask.run_id;
       S.drawerTask = Object.assign({}, S.drawerTask, data.task, { project, task_id: taskId });
+      if (!knewRun && data.task.last_run_id) S.drawerTask.run_id = data.task.last_run_id;
+      if (!knewRun && S.drawerTask.run_id) { tqDrawerLoadSeries(true); tqDrawerLoadPrevSeries(); }  // not in the open list
       // Kept apart from drawerTask: the live sync swaps in the slim queue row, which has no metadata.
       S.drawerMeta = { key: taskKey(project, taskId), metadata: data.task.metadata || {}, hosts: data.link_hosts || [],
         errorExcerpt: data.task.error_excerpt || '' };
@@ -343,7 +346,7 @@ export function tqPaintDrawerBody() {
         S.drawerPeakRam.flags && S.drawerPeakRam.flags.length
           ? ` <span class="anomaly-badge" title="${escHtml(i18n.t('drawer.peakRamAnomaly'))}" data-style="font-size:10px;color:#f59e0b">⚠</span>`
           : ''
-      }</div><div class="tq-metric-row">${metricSparkSvg(S.drawerPeakRam.points, 160, 28)}<span class="tq-metric-val">${escHtml(
+      }</div><div class="tq-metric-row"><button type="button" class="tq-spark-btn" title="${escHtml(i18n.t('metricChart.open'))}" aria-label="${escHtml(i18n.t('metricChart.open'))}: ${escHtml(i18n.t('drawer.peakRamRuns'))}" data-click="${tqAct([['tqOpenPeakRamChart']])}">${metricSparkSvg(S.drawerPeakRam.points, 160, 28)}</button><span class="tq-metric-val">${escHtml(
         (() => { const last = S.drawerPeakRam.points[S.drawerPeakRam.points.length - 1]; return last ? Number(last[1]).toFixed(1) + ' GiB' : ''; })()
       )}</span></div></div>` : ''}
       ${S.drawerSeries ? `<div class="tq-info-card wide"><div class="k" data-style="display:flex;align-items:center;gap:6px">${escHtml(i18n.t('drawer.metrics'))}<button type="button" class="cfg-btn" data-style="font-size:10px;padding:1px 6px" title="${escHtml(i18n.t('drawer.metricsHelpTitle'))}" data-click="${tqAct([['tqOpenGuide', 'web-ui', 'tq-metric']])}">?</button></div>${
@@ -354,7 +357,7 @@ export function tqPaintDrawerBody() {
           const prevLast = prevPts && prevPts.length ? prevPts[prevPts.length - 1][1] : null;
           const prevTxt = prevLast == null ? ''
             : `<span class="tq-metric-prev" title="${escHtml(i18n.t('drawer.metricPrevTitle', {n: S.drawerPrevSeries.runId}))}">${escHtml(i18n.t('drawer.metricPrev', {v: num(prevLast)}))}</span>`;
-          return `<div class="tq-metric-row"><span class="tq-metric-key">${escHtml(k)}</span>${metricSparkSvg(pts, 120, 24, prevPts)}<span class="tq-metric-val">${escHtml(num(last))}</span>${prevTxt}</div>`;
+          return `<div class="tq-metric-row"><span class="tq-metric-key">${escHtml(k)}</span><button type="button" class="tq-spark-btn" title="${escHtml(i18n.t('metricChart.open'))}" aria-label="${escHtml(i18n.t('metricChart.open'))}: ${escHtml(k)}" data-click="${tqAct([['tqOpenMetricChart', k]])}">${metricSparkSvg(pts, 120, 24, prevPts)}</button><span class="tq-metric-val">${escHtml(num(last))}</span>${prevTxt}</div>`;
         }).join('')}</div>` : ''}
     </div>`;
     if (_prioTyping !== null) {

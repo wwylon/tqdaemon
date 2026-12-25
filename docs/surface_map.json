@@ -7,7 +7,7 @@
     },
     "admit": {
       "mcp": ["queue_overview", "inspect_task"],
-      "cli": ["plan", "why", "limits", "start-now", "force", "priority", "pause", "resume", "freeze", "unfreeze", "set", "locks", "fair-share", "deps", "lease", "gpu"]
+      "cli": ["plan", "why", "limits", "start-now", "force", "priority", "pause", "resume", "freeze", "unfreeze", "steer", "set", "locks", "fair-share", "deps", "lease", "gpu"]
     },
     "run": {
       "mcp": ["retry_task", "patch_task", "stop_task", "hold_task", "approve_task", "maintain"],

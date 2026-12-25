@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from tqdaemon import steer
 from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon._db_tasks import get_task
 from tqdaemon.config import cfg_bool
@@ -424,8 +425,25 @@ def _claim_next_remote_task(
             return False
         return True
 
+    from tqdaemon.admit_context import AdmitProjectCaches, build_admit_context
+    from tqdaemon.project_limits import get_effective_project_limits, set_paths_from_projects
+
+    try:
+        _set_paths = set_paths_from_projects(projects_ref())
+    except Exception:  # noqa: BLE001
+        _set_paths = {}
+    _admit_caches = AdmitProjectCaches(set_paths=_set_paths)
+    # As in the local admit: a boosted project held by a task limit must not reserve memory.
+    _by_proj = occ.get("n_running_by_proj") or {}
+    _checker = _admit_caches.set_checker(rdb)
+    _capped = steer.capped_lifted(
+        steer.load(rdb),
+        lambda p: get_effective_project_limits(rdb, p, _set_paths.get(p)),
+        _by_proj,
+        lambda p: _checker.check(p, _by_proj, {}, {}, {}, cpu=0, ram=0, gpu=0),
+    )
     hold = refresh_remote_reservation(
-        queued,
+        [r for r in queued if r["project"] not in _capped],
         peer_nodes_raw,
         resources_for=_resources_for,
         eligible=_hard_eligible,
@@ -439,14 +457,6 @@ def _claim_next_remote_task(
     node = apply_hold_to_node(node, hold=hold)
     peer_nodes = [apply_hold_to_node(n, hold=hold) for n in peer_nodes_raw]
 
-    from tqdaemon.admit_context import AdmitProjectCaches, build_admit_context
-    from tqdaemon.project_limits import set_paths_from_projects
-
-    try:
-        _set_paths = set_paths_from_projects(projects_ref())
-    except Exception:  # noqa: BLE001
-        _set_paths = {}
-    _admit_caches = AdmitProjectCaches(set_paths=_set_paths)
     # Seed from precheck; miss still probes (F-138) inside build_admit_context.
     _admit_caches.svc.update(_svc_cache)
 

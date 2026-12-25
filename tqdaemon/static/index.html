@@ -132,6 +132,7 @@
   </select>
   <span id="over-limit-warn" data-style="display:none;color:#fbbf24;background:#451a03;padding:2px 8px;border-radius:10px;cursor:pointer" data-click='[["openCfg"]]' data-i18n="header.overTaskLimit" data-i18n-title="header.overTaskLimitTitle" title="Running tasks exceed max_running_tasks. Click to configure limit_decrease_policy.">⚠ over task limit — click to configure</span>
   <span class="spacer"></span>
+  <button type="button" id="steer-chip" class="steer-chip" hidden data-click='[["tqOpenSteering",""]]'></button>
   <button type="button" id="health-pill" class="health-pill" hidden data-click='[["tqHealthClick"]]'></button>
   <button type="button" id="health-ack" class="health-ack" hidden data-click='[["tqHealthAck"]]' data-i18n="health.ack" data-i18n-title="health.ackTitle" title="Mark current failures as seen">Acknowledge</button>
   <div class="status-counts" id="status-counts">
@@ -194,6 +195,7 @@
   <button type="button" data-tab="resources" data-group="machine" data-click='[["tab","resources",{"$":"this"}]]' hidden><span class="side-label" data-i18n="nav.resources">Resources</span></button>
   <button type="button" data-tab="workers" data-group="machine" data-click='[["tab","workers",{"$":"this"}]]' hidden><span class="side-label" data-i18n="nav.workers">Workers</span></button>
   <button type="button" data-tab="usage" data-group="machine" data-click='[["tab","usage",{"$":"this"}]]' hidden><span class="side-label" data-i18n="nav.usage">Usage</span></button>
+  <button type="button" data-tab="steering" data-group="machine" data-click='[["tab","steering",{"$":"this"}]]' hidden><span class="side-label" data-i18n="nav.steering">Steering</span></button>
   <button type="button" data-tab="audit" data-group="more" data-click='[["tab","audit",{"$":"this"}]]' hidden><span class="side-label" data-i18n="nav.audit">Audit</span></button>
   <button type="button" data-tab="api" data-group="more" data-click='[["tab","api",{"$":"this"}]]' hidden><span class="side-label" data-i18n="nav.api">API</span></button>
   <button type="button" data-tab="docs" data-group="more" data-click='[["tab","docs",{"$":"this"}]]' hidden><span class="side-label" data-i18n="nav.docs">Docs</span></button>
@@ -229,6 +231,7 @@
     <span class="spacer" data-style="flex:1"></span>
     <button id="proj-pause-btn" class="cfg-btn" data-click='[["toggleProjectPause"]]' data-style="display:none;font-size:11px" data-i18n="btn.pauseProject" data-i18n-title="btn.pauseProjectTitle" title="Queued tasks wait; running tasks continue">⏸ Pause project</button>
     <button id="proj-freeze-btn" class="cfg-btn" data-click='[["toggleProjectFreeze"]]' data-style="display:none;font-size:11px" title="Block new starts for this project" data-i18n="btn.freeze" data-i18n-title="btn.freezeTitle">❄ Block project</button>
+    <button id="proj-steer-btn" class="cfg-btn" data-click='[["tqOpenSteering"]]' data-style="display:none;font-size:11px" data-i18n="steer.open" title="Boost, slow down or hold this project" data-i18n-title="steer.openTitle">⇅ Steer…</button>
     <button id="proj-limits-btn" class="cfg-btn" data-click='[["tqOpenProjectLimits"]]' data-style="display:none;font-size:11px" data-i18n="btn.projectLimits" title="Caps for this project (Settings → Limits)" data-i18n-title="btn.projectLimitsTitle">⚖ Limits…</button>
     <button id="proj-archive-btn" class="cfg-btn" data-click='[["tqArchiveProject"]]' data-style="display:none;font-size:11px" data-i18n="btn.projectArchive" title="Archive old finished tasks of this project" data-i18n-title="btn.projectArchiveTitle">🗄 Archive…</button>
     <button id="proj-rename-btn" class="cfg-btn" data-click='[["tqRenameProject"]]' data-style="display:none;font-size:11px" data-i18n="btn.projectRename" title="Rename this project id (history, limits and references move with it)" data-i18n-title="btn.projectRenameTitle">✏ Rename…</button>
@@ -488,39 +491,74 @@
   </div>
 </div>
 
-<!-- Usage page (R10 + W9.7) -->
+<!-- Steering page: which project gets free slots first (views/steering.js) -->
+<div id="steering" class="page">
+  <div class="card-header steer-head">
+    <div><h2 data-i18n="nav.steering">Steering</h2><p data-i18n="steer.intro">Decide which project gets the computer next. Running tasks are never stopped.</p></div>
+    <span class="spacer"></span>
+    <input type="search" id="steering-search" data-input='[["tqSteerSearch",{"$":"this"}]]' placeholder="Find a project" data-i18n-placeholder="filter.findProject" aria-label="Find a project" data-i18n-aria-label="filter.findProject">
+    <button type="button" class="cfg-btn" id="steering-all" data-click='[["tqSteerShowAll"]]'></button>
+    <button type="button" class="cfg-btn" data-click='[["tqSteerReset"]]' data-i18n="steer.reset">All back to normal</button>
+  </div>
+  <div id="steering-body"><div class="empty" data-i18n="status.loading">Loading…</div></div>
+</div>
+
+<!-- Usage page: CPU, GPU and running time per project -->
 <div id="usage" class="page">
-  <!-- W9.7: summary table per project -->
   <div class="card" data-style="margin-bottom:16px">
     <div class="card-header">
-      <h2 data-i18n="usage.summary">Usage Summary</h2>
-      <span data-style="flex:1"></span>
-      <button class="cfg-btn" id="usage-range-1d" data-click='[["setUsageRange",1]]'>1d</button>
-      <button class="cfg-btn" id="usage-range-7d" data-click='[["setUsageRange",7]]' data-style="margin-left:4px">7d</button>
-      <button class="cfg-btn" id="usage-range-30d" data-click='[["setUsageRange",30]]' data-style="margin-left:4px">30d</button>
-      <span data-style="display:inline-block;width:1px;background:var(--border);height:16px;margin:0 8px;vertical-align:middle"></span>
-      <button class="cfg-btn" id="usage-type-line" data-click='[["setUsageType","line"]]' data-style="margin-left:0" data-i18n="usage.typeLine">Line</button>
-      <button class="cfg-btn" id="usage-type-area" data-click='[["setUsageType","area"]]' data-style="margin-left:4px" data-i18n="usage.typeArea">Area</button>
-      <button class="cfg-btn" id="usage-type-bar" data-click='[["setUsageType","bar"]]' data-style="margin-left:4px" data-i18n="usage.typeBar">Bar</button>
-    </div>
-    <div id="usage-summary-table" data-style="overflow-x:auto">
-      <div class="empty" data-i18n="status.loading">Loading…</div>
-    </div>
-  </div>
-  <div class="card">
-    <div class="card-header">
-      <h2 data-i18n="usage.gpuCpuOverTime">GPU/CPU Over Time</h2>
-      <select id="usage-project-select" data-change='[["loadUsage"]]'
-        data-style="background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:4px 8px;border-radius:6px;margin-left:8px">
+      <h2 data-i18n="nav.usage">Usage</h2>
+      <div class="seg" role="group" aria-label="Measure" data-i18n-aria-label="usage.metric">
+        <button type="button" class="seg-opt" data-usage-metric="cpu" data-click='[["setUsageMetric","cpu"]]' data-i18n="usage.short.cpu">CPU</button>
+        <button type="button" class="seg-opt" data-usage-metric="gpu" data-click='[["setUsageMetric","gpu"]]' data-i18n="usage.short.gpu">GPU</button>
+        <button type="button" class="seg-opt" data-usage-metric="time" data-click='[["setUsageMetric","time"]]' data-i18n="usage.short.time">Time</button>
+      </div>
+      <select id="usage-period" aria-label="Period" data-i18n-aria-label="usage.period" data-change='[["loadUsage"]]' data-style="background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:4px 8px;border-radius:6px;margin-left:8px">
+        <option value="today" data-i18n="usage.today">Today</option>
+        <option value="1" data-i18n="usage.last24h">Last 24 hours</option>
+        <option value="7" selected data-i18n="usage.last7d">Last 7 days</option>
+        <option value="30" data-i18n="usage.last30d">Last 30 days</option>
+        <option value="90" data-i18n="usage.last90d">Last 90 days</option>
+        <option value="custom" data-i18n="usage.custom">From – to</option>
+      </select>
+      <span id="usage-dates" class="usage-dates" hidden>
+        <input type="date" id="usage-from" aria-label="First day" data-i18n-aria-label="usage.from" data-change='[["loadUsage"]]'>
+        <span>–</span>
+        <input type="date" id="usage-to" aria-label="Last day" data-i18n-aria-label="usage.to" data-change='[["loadUsage"]]'>
+      </span>
+      <select id="usage-project-select" aria-label="Project" data-i18n-aria-label="usage.thProject" data-change='[["loadUsage"]]' data-style="background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:4px 8px;border-radius:6px;margin-left:8px">
         <option value="" data-i18n="usage.allProjects">All projects</option>
       </select>
+      <span class="spacer"></span>
+      <button class="cfg-btn" data-click='[["loadUsage"]]' data-i18n="btn.refresh">Refresh</button>
     </div>
-    <div data-style="position:relative">
-      <canvas id="usage-canvas" height="220" data-style="width:100%;display:block;cursor:crosshair"></canvas>
-      <div id="usage-tooltip" data-style="display:none;position:absolute;background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:11px;color:var(--text);pointer-events:none;white-space:nowrap;z-index:10"></div>
+    <div id="usage-error" class="usage-note usage-over" role="alert" hidden></div>
+    <div id="usage-totals" class="usage-totals"></div>
+  </div>
+  <div class="card" data-style="margin-bottom:16px">
+    <div class="card-header">
+      <h2 data-i18n="usage.overTime">Over time</h2>
+      <span class="spacer"></span>
+      <div class="seg" role="group" aria-label="View" data-i18n-aria-label="usage.view">
+        <button type="button" class="seg-opt" data-usage-view="hours" data-click='[["setUsageView","hours"]]' data-i18n="usage.hours">Hours</button>
+        <button type="button" class="seg-opt" data-usage-view="share" data-click='[["setUsageView","share"]]' data-i18n="usage.share">Share of each project</button>
+      </div>
     </div>
-    <div id="usage-legend" data-style="margin-top:10px;font-size:12px;color:var(--text2)"></div>
-    <div id="usage-empty" class="empty" data-style="display:none" data-i18n="usage.noDataYet">No usage data yet. Data is recorded hourly while tasks run.</div>
+    <div class="usage-plot"><div id="usage-chart"><div class="empty" data-i18n="status.loading">Loading…</div></div><div id="usage-tooltip" class="usage-tooltip"></div></div>
+  </div>
+  <div class="card" data-style="margin-bottom:16px">
+    <div class="card-header"><h2 data-i18n="usage.eachProject">Each project over time</h2><span class="usage-hint" data-i18n="usage.eachHint">Same scale in every column. Click a name to see only that project.</span></div>
+    <div id="usage-projects"></div>
+  </div>
+  <div class="usage-pair">
+    <div class="card"><div class="card-header"><h2 data-i18n="usage.week">When the computer is busy</h2></div><div id="usage-week"></div></div>
+    <div class="card"><div class="card-header"><h2 data-i18n="usage.forecastReal">Forecast against reality</h2></div><div id="usage-forecast"></div></div>
+  </div>
+  <div class="card">
+    <div class="card-header"><h2 data-i18n="usage.summary">Usage per project</h2></div>
+    <div id="usage-summary-table" class="table-responsive">
+      <div class="empty" data-i18n="status.loading">Loading…</div>
+    </div>
   </div>
 </div>
 
@@ -576,6 +614,7 @@
       <button class="cfg-btn" data-click='[["tqTimelineBusy"]]' data-i18n="btn.refresh">Refresh</button>
     </div>
     <div id="tl-empty" class="empty" hidden data-i18n="tl.empty">No queued or scheduled work in this window.</div>
+    <div id="tl-usage"></div>
     <div id="tl-scroll" class="tl-scroll"></div>
     <div id="tl-notshown"></div>
   </div>

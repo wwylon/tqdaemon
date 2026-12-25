@@ -6,6 +6,29 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-25
+
+### Changed
+- `/api/usage`: the field `gpu_hours` (video memory in GiB × hours) is now called `vram_gib_hours`; `gpu_run_hours` and `gpu_busy_hours` are real hours.
+
+### Added
+- Usage page: CPU core-hours, GPU hours and running time per project for today, 1 to 90 days or your own dates, with totals and sorting. Graphs show the hours or the share of each project over time with the expected hours after "now", small graphs and the change against the period before for every project, the busy hours of the week, and forecasts next to what happened (`GET /api/usage/graphs`). `tq report usage` prints the numbers.
+- Timeline: predicted CPU, GPU and running time per project for the tasks to come, and a strip with the expected load. `tq report usage --next 24h` prints it; `--accuracy` compares the daily forecasts with what happened. Schema 50.
+- Steering (Machine → Steering, `tq steer`, `POST /api/project-steer`): put a project First, Boost, Throttle, Only when idle or Hold, until you end it, for a time, or until its queue is empty; First and Boost can allow more tasks at once than the project's own limit. Running tasks are never stopped by it. The page shows the effect on the forecast before you apply it.
+- Task details: click a metric curve for a big chart with every value of the run, earlier runs, zoom, smoothing and log scale (`GET /api/runs/<id>/series`).
+- Web queue: the project list follows the other filters. With "running" chosen it holds only projects with a running task, each with its number of tasks ("render-farm (53)"); the chosen project always stays in the list. `/api/queue` returns `project_counts`.
+- The daemon records once a minute what the computer reports: CPU load, speed and power, memory commit, disk load and whether somebody is at the keyboard (only seconds since the last input and "locked"; no program names; kept 60 days on this computer, and not in the health API). Schema 49. Most of it is Windows only.
+- `tq report host` shows when the CPU is full or slowed down by heat or power, how close Windows came to refusing memory, when you are usually away, how much longer tasks take next to others, and from how many cores on running more brings no more work.
+- `tq doctor` and the hardware panel show CPU power, speed against the best seen, memory commit and what the cores are really worth (performance, efficient and low-power cores).
+- Limits, all off by default: `commit_limit_pct` and `cpu_speed_min_pct` hold new starts while memory is almost all promised or the CPU is full and slowed down; `cpu_capacity_mode: weighted` counts hyper-threads and efficient cores as less than a full core.
+
+### Fixed
+- Web queue: a task waiting for RAM or CPU was labelled "VRAM".
+- CPU time of a run was counted twice when one of its processes was missed for a moment (up to 144 core-hours in one hour on 22 threads); it also counted against the project in fair-share scheduling. On Windows the exact total of the job is used now, which includes short-lived processes that sampling missed (about a quarter of the CPU time of a task that replaces its workers every few seconds).
+- Running time of a project no longer disappears from its statistics when a task is removed (recorded per hour from this version on).
+- `tq why` showed percent of the whole computer as "cores".
+- `tq wait` keeps waiting when tqdaemon is updated meanwhile; an update that changed the database made it exit 1 ("failed") although the task was still queued.
+
 ## [0.19.0] - 2026-12-23
 
 ### Added

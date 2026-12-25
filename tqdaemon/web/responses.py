@@ -28,8 +28,10 @@ from tqdaemon.db import (
 from tqdaemon.eta import build_eta
 from tqdaemon.jsonutil import json_list
 from tqdaemon.migrations import STATUS_RANK_SQL
+from tqdaemon.project_colors import load_project_colors
 from tqdaemon.resources import task_requires_gpu
 from tqdaemon.rows import has_col, row_get
+from tqdaemon.usage_report import build_usage_report
 from tqdaemon.win_console import hide_console_check_output_kwargs
 
 
@@ -562,6 +564,13 @@ def _queue_status_counts(conn: sqlite3.Connection, *, join: str = "", **filters:
     return {str(r[0]): int(r[1]) for r in conn.execute(sql, params).fetchall()}
 
 
+def _queue_project_counts(conn: sqlite3.Connection, *, join: str = "", **filters: Any) -> dict[str, int]:
+    """Task count per project for the queue view's filters minus the project/set scope (project picker)."""
+    where_sql, params = _queue_where_clause(conn, **filters)
+    sql = f"SELECT t.project, COUNT(*) AS n FROM tasks t {join} {where_sql} GROUP BY t.project"  # noqa: S608
+    return {str(r[0]): int(r[1]) for r in conn.execute(sql, params).fetchall()}
+
+
 def _hydrate_page(conn: sqlite3.Connection, rows: list, task_cols: str, lr_cols: str, lr_join: str) -> list:
     """Full rows (task columns + last run) for an already sorted page of (project, task_id) rows, same order."""
     keys = [(r["project"], r["task_id"]) for r in rows]
@@ -706,6 +715,19 @@ def _get_queue_response(
         hide_blocked=hide_blocked,
         join=_lr_join if worker else "",
     )
+    project_counts = _queue_project_counts(
+        conn,
+        status=status,
+        search=search,
+        worker=worker,
+        tag=tag,
+        group=group,
+        started_by=started_by,
+        hide_blocked=hide_blocked,
+        new_failed=new_failed,
+        ack_at=ack_at,
+        join=_lr_join if worker else "",
+    )
 
     use_deps_sort = sort == "deps"
     use_order_sort = sort == "order"
@@ -715,6 +737,7 @@ def _get_queue_response(
             "tasks": [],
             "total": total,
             "status_counts": status_counts,
+            "project_counts": project_counts,
             "limit": limit,
             "offset": offset,
             "error": "project_required_for_sort",
@@ -894,6 +917,7 @@ def _get_queue_response(
         "tasks": result,
         "total": total,
         "status_counts": status_counts,
+        "project_counts": project_counts,
         "limit": limit,
         "offset": offset,
         "broken_deps": broken,
@@ -1035,37 +1059,14 @@ def _get_usage_response(
     project: str | None = None,
     days: int = 7,
     cutoff_ts: int | None = None,
+    end_ts: float | None = None,
 ) -> dict[str, Any]:
-    """W5.3: Pure data layer for /api/usage — testable outside make_handler."""
+    """Data for /api/usage: :func:`build_usage_report` plus today's use of the GPU budget."""
     import time as _time
 
-    if cutoff_ts is None:
-        cutoff_ts = int(_time.time()) - days * 86400
-    if project:
-        rows = conn.execute(
-            "SELECT ts, project, operator, cpu_seconds, gpu_seconds "
-            "FROM usage_snapshot WHERE ts >= ? AND project = ? ORDER BY ts",
-            (cutoff_ts, project),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT ts, project, operator, cpu_seconds, gpu_seconds FROM usage_snapshot WHERE ts >= ? ORDER BY ts",
-            (cutoff_ts,),
-        ).fetchall()
-    by_project: dict[str, list[dict]] = {}
-    projects_seen: set[str] = set()
-    for row in rows:
-        proj = row["project"]
-        projects_seen.add(proj)
-        if proj not in by_project:
-            by_project[proj] = []
-        by_project[proj].append(
-            {
-                "ts": row["ts"],
-                "cpu_hours": round(float(row["cpu_seconds"]) / 3600.0, 4),
-                "gpu_hours": round(float(row["gpu_seconds"]) / 3600.0, 4),
-            }
-        )
+    end = _time.time() if end_ts is None else end_ts
+    report = build_usage_report(conn, end - days * 86400 if cutoff_ts is None else cutoff_ts, end, project=project)
+    projects_seen = set(report["by_project"])
     from tqdaemon.db import get_all_project_limits, gpu_hours_today  # late-bound: tests patch tqdaemon.db
 
     limits = get_all_project_limits(conn)
@@ -1081,7 +1082,12 @@ def _get_usage_response(
                 "limit_hours": cap,
                 "remaining_hours": round(max(cap - used, 0.0), 3) if cap > 0 else None,
             }
-    return {"by_project": by_project, "projects": sorted(projects_seen), "gpu_today": gpu_today}
+    return {
+        **report,
+        "projects": sorted(projects_seen),
+        "gpu_today": gpu_today,
+        "project_colors": load_project_colors(get_config(conn)),
+    }
 
 
 _DEPS_MODES = frozenset({"active", "attention", "all"})

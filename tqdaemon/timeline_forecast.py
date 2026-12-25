@@ -17,22 +17,29 @@ from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Any
 
+from tqdaemon import steer
 from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon._db_runs import gpu_hours_today
 from tqdaemon._db_tasks import bulk_prior_run_seconds, get_queued_tasks, get_running_tasks
+from tqdaemon.config import load_projects
 from tqdaemon.cron import cron_matches
 from tqdaemon.db import (
     blocked_projects,
     get_all_project_limits,
     get_config,
+    is_project_paused,
 )
 from tqdaemon.dt_utils import iso_utc as _iso
 from tqdaemon.dt_utils import now_utc as _now
 from tqdaemon.dt_utils import parse_utc as _parse_ts
 from tqdaemon.estimate import estimate_task_resources, prefetch_exact_peaks
 from tqdaemon.filters import exclusive_drain_target
+from tqdaemon.messages import home_of_conn
+from tqdaemon.project_limits import get_all_set_limits, set_paths_from_projects
 from tqdaemon.sched_score import order_queued
 from tqdaemon.scheduler import occupancy_from_running_rows
+from tqdaemon.set_caps import SetCapChecker
+from tqdaemon.usage_forecast import add_usage
 
 _UNKNOWN_SEC = 900.0  # 15 min placeholder
 _SIMILAR_RATIO = 0.6
@@ -282,6 +289,7 @@ def _load_candidates(
     hours: int,
     now: datetime,
     index: dict[str, Any],
+    frozen_as: dict[str, bool] | None = None,
 ) -> tuple[list[_Cand], set[tuple[str, str]], dict[str, Any]]:
     """Return (candidates, already-completed keys, extra).
 
@@ -324,6 +332,12 @@ def _load_candidates(
         str(r[0])[len("project_frozen_") :]
         for r in conn.execute("SELECT key FROM config WHERE key GLOB 'project_frozen_*'").fetchall()
     }
+    for proj, held in (frozen_as or {}).items():  # what if this project was put on hold / released
+        (frozen.add if held else frozen.discard)(proj)
+        if held:
+            blocked.add(proj)
+        elif not is_project_paused(conn, proj):
+            blocked.discard(proj)
 
     live_rows = list(conn.execute(sql, args).fetchall())
     # Cron arrivals within the forward window
@@ -504,6 +518,19 @@ def _deps_ok(cand: _Cand, completed: set[tuple[str, str]]) -> bool:
     return True
 
 
+def _set_checker(conn: sqlite3.Connection) -> SetCapChecker | None:
+    """Totals of project sets, as the scheduler applies them (None: no set has a limit)."""
+    limits = get_all_set_limits(conn)
+    home = home_of_conn(conn) if limits else None
+    if not limits or home is None:
+        return None
+    try:
+        paths = set_paths_from_projects(load_projects(home))
+    except (OSError, ValueError):
+        return None
+    return SetCapChecker(limits, paths, gpu_hours_today=lambda p: gpu_hours_today(conn, p))
+
+
 def _global_task_cap(cfg: dict[str, Any]) -> int:
     caps = []
     for key in ("max_running_tasks", "max_concurrent_tasks"):
@@ -519,8 +546,13 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
     hours: int = 24,
     project: str | None = None,
     now: datetime | None = None,
+    steers: steer.Steers | None = None,
+    frozen_as: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
-    """Project future runs onto ``[now, now+hours]`` with multi-lane packing."""
+    """Project future runs onto ``[now, now+hours]`` with multi-lane packing.
+
+    ``steers`` / ``frozen_as``: project levels and holds to assume instead of the stored ones (steering preview).
+    """
     hours = max(1, min(int(hours), 168))
     t0 = _now(now)
     span = float(hours * 3600)
@@ -533,16 +565,24 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
         hours=hours,
         now=t0,
         index=index,
+        frozen_as=frozen_as,
     )
 
     cfg = get_config(conn)
     g_max_tasks = _global_task_cap(cfg)
     g_max_cpu = float(cfg.get("max_cpu_cores") or 0)
     g_max_ram = float(cfg.get("max_ram_gib") or 0)
-    all_plim = get_all_project_limits(conn)
+    own_limits = get_all_project_limits(conn)
+    t0_ts = t0.timestamp()
+    levels = steer.load_all(conn) if steers is None else steers
+    # A level can end inside the window: the order and the limits change there.
+    level_ends = [ts - t0_ts for ts in steer.ends_later(levels, t0_ts, span)]
+    active_levels = steer.active_at(levels, t0_ts)
+    all_plim = steer.apply_all_limits(own_limits, active_levels)
+    set_caps = _set_checker(conn)
     gpu_day_used: dict[str, float] = {
         p: float(gpu_hours_today(conn, p))
-        for p, lim in all_plim.items()
+        for p, lim in own_limits.items()
         if float((lim or {}).get("max_gpu_hours_day", 0) or 0) > 0
     }
 
@@ -557,19 +597,22 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
     queued_rows = get_queued_tasks(conn)
     if project:
         queued_rows = [r for r in queued_rows if (r["project"] or "") == project]
-    fair_rank = {
-        (str(r["project"]), str(r["task_id"])): i for i, r in enumerate(order_queued(conn, queued_rows, occ, cfg)[0])
-    }
-    pending.sort(
-        key=lambda c: (
-            c.arrive_sec,
-            fair_rank.get((c.project, c.task_id), 10**9),
-            -c.priority,
-            c.enqueued_at or "",
-            c.project,
-            c.task_id,
+
+    def _sort_pending() -> None:
+        ordered = order_queued(conn, queued_rows, occ, cfg, active_levels)[0]
+        fair_rank = {(str(r["project"]), str(r["task_id"])): i for i, r in enumerate(ordered)}
+        pending.sort(
+            key=lambda c: (
+                c.arrive_sec,
+                fair_rank.get((c.project, c.task_id), 10**9),
+                -c.priority,
+                c.enqueued_at or "",
+                c.project,
+                c.task_id,
+            )
         )
-    )
+
+    _sort_pending()
     # Lazy arrival heap: cron (arrive_sec > 0) only; stale entries skipped after pop.
     arrive_heap: list[tuple[float, tuple[str, str]]] = [
         (c.arrive_sec, (c.project, c.task_id)) for c in pending if c.arrive_sec > 1e-9
@@ -664,6 +707,8 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
                 "estimate_source": cand.estimate_source,
                 "kind": cand.kind,
                 "priority": cand.priority,
+                "cpu_declared": cand.cpu,
+                "vram_gib": round(cand.gpu, 2),
                 "clipped": bool(act.end_sec > span),
                 "start_at": _iso(t0 + timedelta(seconds=clip_s)),
                 "end_at": _iso(t0 + timedelta(seconds=act.end_sec)),
@@ -738,7 +783,19 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
         p_gpu = float(plim.get("max_gpu_vram_gib", 0) or 0)
         if p_gpu > 0 and gpu_by_proj.get(cand.project, 0.0) + cand.gpu > p_gpu:
             return False
-        return True
+        return not (
+            set_caps
+            and set_caps.check(
+                cand.project,
+                n_by_proj,
+                cpu_by_proj,
+                ram_by_proj,
+                gpu_by_proj,
+                cpu=cand.cpu,
+                ram=cand.ram,
+                gpu=cand.gpu,
+            )
+        )
 
     # Seed currently running at t=0
     for cand in running_now:
@@ -749,6 +806,12 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
     steps = 0
     while steps < max_steps:
         steps += 1
+        if level_ends and t >= level_ends[0] - 1e-9:
+            while level_ends and t >= level_ends[0] - 1e-9:
+                level_ends.pop(0)
+            active_levels = steer.active_at(levels, t0_ts + t + 1e-3)
+            all_plim = steer.apply_all_limits(own_limits, active_levels)
+            _sort_pending()
         still: list[_Cand] = []
         drain = _drain_at(t)
         for idx, cand in enumerate(pending):
@@ -784,7 +847,7 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
             next_arrive = at
             break
 
-        candidates_t = [x for x in (next_finish, next_arrive) if x is not None]
+        candidates_t = [x for x in (next_finish, next_arrive, *level_ends[:1]) if x is not None]
         if not candidates_t:
             break
         t_next = min(candidates_t)
@@ -820,7 +883,7 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
             {"project": cand.project, "task_id": cand.task_id, **_not_shown_reason(cand, completed, extra["status"])}
         )
     not_shown.sort(key=lambda x: (x["reason"], x["project"], x["task_id"]))
-    return {
+    data = {
         "hours": hours,
         "window_start": _iso(t0),
         "window_end": _iso(window_end),
@@ -830,6 +893,7 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
         "bars": bars,
         "not_shown": not_shown,
     }
+    return add_usage(conn, data)
 
 
 def forecast_order_map(
@@ -876,7 +940,8 @@ def _state_token(conn: sqlite3.Connection, project: str | None) -> tuple:
             ).fetchall()
         )
     )
-    return (tuple(tuple(r) for r in rows), last_run, blocked)
+    levels = tuple(sorted((p, s.level, s.max_tasks, s.until_ts) for p, s in steer.load(conn).items()))
+    return (tuple(tuple(r) for r in rows), last_run, blocked, levels)
 
 
 def cached_forecast(

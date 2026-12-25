@@ -64,6 +64,7 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 | `tq tail <project/task_id> [--last N]` | Follow log, or dump last N lines and exit (no hang on completed) |
 | `tq pause <project>` / `tq resume <project>` | Pause / unpause scheduling for a project (soft) |
 | `tq freeze <project>` / `tq unfreeze <project>` | **Block new starts** for one project only (`tq.block.frozen`); running continue |
+| `tq steer [<project> first\|boost\|normal\|throttle\|idle\|hold] [--tasks N] [--for 2h \| --until-empty] [--clear]` | Put a project first or last for a while; without arguments it lists the levels, `--clear` ends them all. Never stops running tasks. See [How the scheduler works](../scheduler.md#steering-a-project). Agents have no MCP tool for it, and every change is in the audit log |
 | `tq release <project>` | Drop the daemon's queue-dir file watch so the project folder can be renamed on Windows (F-240) |
 | `tq project rename <old> <new> [--dry-run] [--no-alias]` | Rename a project **id** with its history: tasks, runs, usage, limits/colour/freeze settings, tokens and workers scoped to it, `depends_on` in other projects, the `projects.yaml` key, the log folder and the archive file move in one step (backups printed; refused while a task of the project runs; `--dry-run` previews). The old name stays an alias so old YAMLs, CLI keys, MCP and API calls keep working. Undo: rename back |
 | `tq project alias [list \| rm <old>]` | Old project names that still resolve to a renamed project |
@@ -81,6 +82,10 @@ Exit codes: `0` ok, `1` error, `2` usage (unknown flags or extra args are reject
 | `tq gpu run --vram GiB [--ttl SEC] [--priority N] -- <command>` | Acquire a lease, run the command (env `TQ_GPU_LEASE_ID`), release it on exit; the command's exit code is passed through |
 | `tq plan [N]` | Dry-run: which queued tasks would start next, and why others are blocked (approximate) |
 | `tq report [--project P] [--days N]` | Aggregate runs / error codes, plus hours of work lost after the last checkpoint, by cause |
+| `tq report host [--days N] [--json]` | What the computer did (default 14 days): CPU full or slowed down, memory commit, hours somebody is there, how much longer tasks take next to others, and where more cores at once stop helping. See [scheduler.md](../scheduler.md#what-the-computer-reports) |
+| `tq report usage [--days N \| --from D [--to D]] [--project P] [--json]` | CPU core-hours, GPU hours and running time per project (default 7 days; dates are local, both included) |
+| `tq report usage --next 24h` | The same, predicted for the tasks on the Timeline (at most 168 h) |
+| `tq report usage --accuracy [--days N]` | The kept daily 24 h forecasts next to what really happened |
 | `tq diagnose <project/task_id>` | Deep bundle (runs, log tail, worker, metrics). For a failed run it includes `error_excerpt`, the lines that name the likely cause; each run records the project's git state (`git_state`) |
 | `tq metrics <project/task_id> [--json] [--samples N]` | Same run metrics as the UI (CPU/RAM/VRAM/GPU avg, `requires_gpu`, log warn/err counts) |
 | `tq mcp` | Stdio MCP for agents — **setup** (Cursor/Claude) + tools in [`docs/mcp.md`](../mcp.md); opt-in YAML `notify_url` in [`docs/task_standards.md`](../task_standards.md) |

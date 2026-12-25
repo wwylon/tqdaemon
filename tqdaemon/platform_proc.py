@@ -39,6 +39,18 @@ if sys.platform == "win32":
             ("SchedulingClass", wintypes.DWORD),
         ]
 
+    class JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_int64),
+            ("TotalKernelTime", ctypes.c_int64),
+            ("ThisPeriodTotalUserTime", ctypes.c_int64),
+            ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+            ("TotalPageFaultCount", wintypes.DWORD),
+            ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD),
+            ("TotalTerminatedProcesses", wintypes.DWORD),
+        ]
+
     class IO_COUNTERS(ctypes.Structure):
         _fields_ = [
             ("ReadOperationCount", ctypes.c_uint64),
@@ -178,6 +190,18 @@ def open_run_job(run_id: int | None) -> Any:
     rights = _JOB_OBJECT_TERMINATE | _JOB_OBJECT_QUERY | _JOB_OBJECT_ASSIGN_PROCESS
     handle = _kernel32.OpenJobObjectW(rights, False, name)
     return handle or None
+
+
+def job_cpu_seconds(guard: Any) -> float | None:
+    """CPU-seconds of every process the job ever held, ended ones included (Windows); None where not known."""
+    if guard is None or sys.platform != "win32":
+        return None
+    info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+    try:
+        ok = _kernel32.QueryInformationJobObject(guard, 1, ctypes.byref(info), ctypes.sizeof(info), None)
+    except (ctypes.ArgumentError, OSError):
+        return None
+    return (info.TotalUserTime + info.TotalKernelTime) / 1e7 if ok else None
 
 
 def terminate_job(guard: Any) -> None:

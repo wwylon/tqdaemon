@@ -8,9 +8,9 @@ import { _syncTasksSearchClear } from '../views/taskstats.js';
 import { _updateSortTh } from '../util/labels.js';
 
 const _KEY = 'tq_view_filters';
-const _FIELDS = ['history-search', 'tasks-search', 'tl-hours', 'worker-select', 'usage-project-select',
+const _FIELDS = ['history-search', 'tasks-search', 'tl-hours', 'worker-select', 'usage-project-select', 'usage-period', 'usage-from', 'usage-to',
   'messages-info', 'messages-all', 'deps-all-projects', 'deps-show-files'];
-const _STATE = ['historyStatusFilter', 'historySort', 'globalWorkerFilter', 'dagFocus', 'usageDays', 'usageChartType', 'usageToggle'];
+const _STATE = ['historyStatusFilter', 'historySort', 'globalWorkerFilter', 'dagFocus', 'usageSort', 'usageMetric', 'usageView', 'usageToggle'];
 
 /** @returns {HTMLInputElement[]} */
 function _inputs() {
@@ -58,13 +58,5 @@ export function tqRestoreViewFilters(urlHasSort) {
   _updateSortTh('h', S.historySort.field, S.historySort.dir);
   document.querySelectorAll('#history-filter-bar .filter-chip').forEach(b => {
     b.classList.toggle('active', (b.getAttribute('data-click') || '').includes(`"setHistoryFilter","${S.historyStatusFilter}"`));
-  });
-  ['1d', '7d', '30d'].forEach(k => {
-    const b = document.getElementById('usage-range-' + k);
-    if (b) b.style.fontWeight = parseInt(k) === S.usageDays ? '700' : '400';
-  });
-  ['line', 'area', 'bar'].forEach(k => {
-    const b = document.getElementById('usage-type-' + k);
-    if (b) b.style.fontWeight = k === S.usageChartType ? '700' : '';
   });
 }

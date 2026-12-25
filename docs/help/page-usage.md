@@ -8,7 +8,12 @@ guide_anchors:
   web-ui: page-usage
 ---
 
-**Usage** charts resource history over 1d / 7d / 30d with line, area, or bar views. Filter by project to see overnight patterns.
+**Usage** shows CPU core-hours, GPU hours and running time per project for the period you choose, compared with the same length of time before.
+
+- **Over time**: hours, or the share of each project. The pale dashed parts after "Now" are expected from the queue.
+- **Each project over time**: small graphs on a common scale; click a name to see only that project.
+- **When the computer is busy**: average use by weekday and hour.
+- **Forecast against reality**: one forecast a day is kept and compared 24 hours later.
 
 Correlate with `tq report` and MCP `report` for aggregate error codes and run counts over the same window.
 

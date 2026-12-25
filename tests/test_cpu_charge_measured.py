@@ -9,6 +9,7 @@ from tqdaemon import scheduler
 
 class _Budget:
     gpu_live = 0.0
+    cpu_scale = 1.0
 
     def __init__(self) -> None:
         self.cpu: list[float] = []

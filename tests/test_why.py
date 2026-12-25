@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from tests.helpers.master_worker import http_request, make_handler_env, seed_queued_task
@@ -54,13 +55,13 @@ def test_running_why_includes_measured_cpu_from_peak(tmp_path: Path) -> None:
     seed_queued_task(db, project="p", task_id="run", dispatch="local")
     db.execute(
         "INSERT INTO runs (project, task_id, status, started_at, peak_cpu_pct) "
-        "VALUES ('p', 'run', 'running', '2026-01-01T00:00:00', 2.5)"
+        "VALUES ('p', 'run', 'running', '2026-01-01T00:00:00', 25)"
     )
     run_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
     db.execute("UPDATE tasks SET status='running', last_run_id=? WHERE task_id='run'", (run_id,))
     db.commit()
     info = explain_task(db, "p", "run", system=SYSTEM)
-    assert info["measured_cpu_cores"] == 2.5
+    assert info["measured_cpu_cores"] == round(0.25 * os.cpu_count(), 2)  # stored as percent of the computer
     assert info["plan"]["need"]["cpu_cores"] > 0
 
 

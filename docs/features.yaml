@@ -437,3 +437,34 @@ features:
     since: "0.19.0"
     pitch: "tq list, why, metrics and wait warn that the daemon stopped instead of showing old states as live."
     doc: docs/operators/cli.md
+
+  - id: project-steering
+    group: Operations
+    title: Put one project first
+    since: "0.20.0"
+    headline: true
+    pitch: "Boost, slow down or hold a whole project for a while, see beforehand when each queue would be done, and never stop a running task."
+    doc: docs/operators/web-ui.md
+
+  - id: usage-graphs
+    group: Operations
+    title: Usage and forecast per project
+    since: "0.20.0"
+    headline: true
+    pitch: "CPU, GPU and running time per project over any period, compared with the time before, plus what the queue will need next."
+    doc: docs/operators/web-ui.md
+
+  - id: metric-chart
+    group: Operations
+    title: Every metric value of a run in one chart
+    since: "0.20.0"
+    headline: true
+    pitch: "Click a curve to see all values a run printed, compare earlier runs, zoom, smooth and follow it live."
+    doc: docs/operators/web-ui.md
+
+  - id: host-report
+    group: Operations
+    title: What the computer itself was doing
+    since: "0.20.0"
+    pitch: "tq report host shows when heat, power or memory held tasks back and how many cores are really worth using."
+    doc: docs/operators/cli.md

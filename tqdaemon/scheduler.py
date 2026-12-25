@@ -25,6 +25,7 @@ from typing import Any
 
 from tqdaemon import config as tqconfig
 from tqdaemon import errors as tqerr
+from tqdaemon import steer
 from tqdaemon._db_runs import FORCE_RUN, START_NOW, get_last_run_for_task, get_last_runs_for_tasks
 from tqdaemon._db_tasks import (
     count_online_workers,
@@ -1020,6 +1021,7 @@ def _enforce_excess_running(
 
     paths = set_paths or {}
     all_sets = get_all_set_limits(conn)
+    keep = steer.keep_running(conn) if conn is not None else {}  # tasks a boost let start finish, also after it ended
     seen: set[str] = set()
     running_after = dict(n_running_by_proj)  # minus stops already requested below
     for row in running_tasks_snapshot:
@@ -1029,6 +1031,8 @@ def _enforce_excess_running(
         seen.add(pn)
         pm = get_effective_project_limits(conn, pn, paths.get(pn), all_set_limits=all_sets).get("max_tasks", 0)
         count = n_running_by_proj.get(pn, 0)
+        if pm > 0:
+            pm = max(pm, keep.get(pn, 0))
         if pm <= 0 or count <= pm:
             continue
         running_after[pn] = count - _stop_excess(
@@ -1469,7 +1473,7 @@ def _seed_budget_from_running(
             # demo-svc request: a task that declares 1 core but runs `cl /MP` is charged what it
             # actually uses (current_cpu_pct is host-percent over the last sample window).
             pct = getattr(run, "cpu_pct_ema", 0.0) or getattr(run, "current_cpu_pct", 0.0) or 0.0
-            measured = float(pct) / 100.0 * _host_cpu_count()
+            measured = float(pct) / 100.0 * _host_cpu_count() * budget.cpu_scale
             cpu_charge = max(cpu_charge, measured)
         budget.reserve(cpu_charge, unsettled_vram, unsettled_ram)
     # R1 (gpu-admit-hold) + C3: the declared VRAM of running local tasks is held for the whole run, also
@@ -2042,12 +2046,17 @@ def _local_admit_queued_body(req: AdmitRequest, *, _pending_blocks: list, _exhau
 
     # Wave B5: batch block_reason writes.
     occ = _OccupancyState.from_snapshot(_occ_raw)
-    from tqdaemon.project_limits import get_all_effective_project_limits, set_paths_from_projects
+    from tqdaemon.project_limits import (
+        get_all_effective_project_limits,
+        get_effective_project_limits,
+        set_paths_from_projects,
+    )
 
     _set_paths = set_paths_from_projects(projects)
     # T-205: per-project minimum slots (needs all queued rows, not just the window).
     # Effective limits include inherited set defaults.
-    _all_limits = get_all_effective_project_limits(conn, _set_paths)
+    _steers = steer.load(conn)
+    _all_limits = steer.apply_all_limits(get_all_effective_project_limits(conn, _set_paths), _steers)
     _set_checker = build_set_checker(conn, _set_paths)
     _queued_by_proj: dict[str, int] = {}
     if any(float(v.get("min_tasks", 0) or 0) > 0 for v in _all_limits.values()):
@@ -2061,7 +2070,9 @@ def _local_admit_queued_body(req: AdmitRequest, *, _pending_blocks: list, _exhau
     if any(_force_mode(r) == START_NOW for r in queued):
         queued = sorted(queued, key=lambda r: _force_mode(r) != START_NOW)
     if _cand_window > 0 and len(queued) > _cand_window:
-        queued = queued[:_cand_window]
+        # "Only when idle" projects sort last: keep a few, or a long blocked queue would hide them for good.
+        _idle = [r for r in queued[_cand_window:] if getattr(_steers.get(r["project"]), "level", "") == "idle"][:16]
+        queued = queued[:_cand_window] + _idle
     # T-204: scavengers go last so they only see capacity normal work left idle.
     _scav_keys = {(r["project"], r["task_id"]) for r in queued if _row_get(r, "task_class", "normal") == "scavenger"}
     if _scav_keys:
@@ -2146,9 +2157,17 @@ def _local_admit_queued_body(req: AdmitRequest, *, _pending_blocks: list, _exhau
     # the reserved headroom is visible to every candidate in the loop. The
     # reservation_state dict is maintained across ticks (passed in by run_daemon)
     # so we can detect and expire a task that has been waiting too long.
+    # A boosted project held by a task limit cannot use memory now: its next task must not reserve any.
+    _capped = steer.capped_lifted(
+        _steers,
+        lambda p: get_effective_project_limits(conn, p, _set_paths.get(p)),
+        occ.n_running_by_proj,
+        lambda p: _set_checker.check(p, occ.n_running_by_proj, {}, {}, {}, cpu=0, ram=0, gpu=0),
+    )
+    _may_hold = [r for r in queued if r["project"] not in _capped] if _capped else queued
     _top, _p6_hold_key, _p6_hold_ram, _p6_hold_vram = _p6_reserve_top(
         conn,
-        queued,
+        _may_hold,
         _dep_lookup,
         _res_max_ticks,
         reservation_state,
@@ -2198,8 +2217,8 @@ def _local_admit_queued_body(req: AdmitRequest, *, _pending_blocks: list, _exhau
         # P6 already picked the top when reservations are on (None there means "no runnable top");
         # only scan again when reservations are disabled.
         _top
-        if (_top is not None or (_res_max_ticks > 0 and queued))
-        else pick_reservation_top(conn, queued, _dep_lookup),
+        if (_top is not None or (_res_max_ticks > 0 and _may_hold))
+        else pick_reservation_top(conn, _may_hold, _dep_lookup),
         occ.n_running,
         occ.n_running_by_proj,
     )

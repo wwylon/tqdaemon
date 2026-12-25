@@ -16,7 +16,7 @@ from typing import Any
 import psutil
 
 from tqdaemon import errors as tqerr
-from tqdaemon import host_load
+from tqdaemon import host_load, host_signals
 from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon.cron import parse_windows, window_wait_min
 from tqdaemon.db import (
@@ -30,6 +30,7 @@ from tqdaemon.resources import (
     remote_worker_gpu_fits,
 )
 from tqdaemon.rows import row_value
+from tqdaemon.set_caps import SetCapChecker
 
 MASTER_NODE_ID = "master-local"
 
@@ -186,6 +187,8 @@ class FilterContext(Occupancy):
     backoff_left_sec: float = 0.0  # retry_backoff_sec still to wait (tqdaemon.backoff)
     gpu_temp_max_c: float = 0.0  # thermal guard: GPU tasks wait while a GPU is this hot (0 = off)
     cpu_temp_max_c: float = 0.0
+    commit_limit_pct: float = 0.0  # host_signals.hold_reason (0 = off)
+    cpu_speed_min_pct: float = 0.0
     pool_limits: dict[str, int] = field(default_factory=dict)
     pause_on_battery: bool = False
     slow_host_sec: float = 0.0  # host_load: no new starts while the daemon's self-check is this slow (0 = off)
@@ -248,6 +251,8 @@ def build_filter_context(
         g_max_ram=float(config.get("max_ram_gib") or 0),
         gpu_temp_max_c=float(config.get("gpu_temp_max_c") or 0),
         cpu_temp_max_c=float(config.get("cpu_temp_max_c") or 0),
+        commit_limit_pct=float(config.get("commit_limit_pct") or 0),
+        cpu_speed_min_pct=float(config.get("cpu_speed_min_pct") or 0),
         running_pools=occupancy.get("running_pools") or {},
         pool_limits=pool_limits(config.get("pools") or ""),
         pause_on_battery=bool(int(config.get("pause_on_battery") or 0)),
@@ -695,6 +700,8 @@ def host_block_reason(cpu_temp_max_c: float, pause_on_battery: bool) -> str | No
         temps = [
             t.current for name in ("coretemp", "k10temp", "cpu_thermal", "zenpower") for t in sensors.get(name, [])
         ]
+        zone = (host_signals.latest() or {}).get("temp_c")  # Windows: only some machines report one
+        temps += [zone] if zone is not None else []
         if temps and max(temps) >= cpu_temp_max_c:
             return f"CPU at {max(temps):.0f} °C (limit cpu_temp_max_c={cpu_temp_max_c:.0f})"
     return None
@@ -706,7 +713,9 @@ def filter_host(node: Node, ctx: FilterContext) -> FilterResult:
         return FilterResult.accept()
     reason = host_block_reason(ctx.cpu_temp_max_c, ctx.pause_on_battery)
     if reason is None and ctx.n_running > 0:  # with nothing running, always let one task start
-        reason = host_load.slow_reason(ctx.slow_host_sec)
+        reason = host_load.slow_reason(ctx.slow_host_sec) or host_signals.hold_reason(
+            ctx.commit_limit_pct, ctx.cpu_speed_min_pct
+        )
     return FilterResult.reject(reason, tqerr.BLOCK_HOST) if reason else FilterResult.accept()
 
 
@@ -899,7 +908,6 @@ def build_set_checker(conn: sqlite3.Connection, set_paths: dict[str, str | None]
     """One SetCapChecker per tick/claim (empty -> falsy, so callers skip the work)."""
     from tqdaemon.db import gpu_hours_today
     from tqdaemon.project_limits import get_all_set_limits
-    from tqdaemon.set_caps import SetCapChecker
 
     return SetCapChecker(get_all_set_limits(conn), set_paths, gpu_hours_today=lambda p: gpu_hours_today(conn, p))
 

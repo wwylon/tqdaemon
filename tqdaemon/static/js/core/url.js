@@ -19,7 +19,7 @@ import { _updateGroupChips, loadGroups } from '../views/groups.js';
 import { _resetQueueSearchForFilter, _syncQueueSearchClear } from '../views/queue.js';
 import { loadTimeline } from '../views/timeline.js';
 
-export const UI_TABS = ['queue','history','workers','groups','deps','resources','usage','tasks','timeline','schedule','alerts','messages','audit','api','docs'];
+export const UI_TABS = ['queue','history','workers','groups','deps','resources','usage','steering','tasks','timeline','schedule','alerts','messages','audit','api','docs'];
 
 export function _lsGet(k) {
   try { return localStorage.getItem(k); } catch (e) { return null; }
@@ -175,6 +175,8 @@ export function _applyUiVars(state) {
   const pb = document.getElementById('proj-pause-btn');
   if (pb) pb.style.display = isSpecific ? '' : 'none';
   if (fb) fb.style.display = isSpecific ? '' : 'none';
+  const steerBtn = document.getElementById('proj-steer-btn');
+  if (steerBtn) steerBtn.style.display = isSpecific ? '' : 'none';
   const lb = document.getElementById('proj-limits-btn');
   if (lb) lb.style.display = isSpecific ? '' : 'none';
   const ab = document.getElementById('proj-archive-btn');
@@ -241,6 +243,8 @@ export function setProject(val, opts) {
   const pb = document.getElementById('proj-pause-btn');
   if (pb) pb.style.display = isSpecific ? '' : 'none';
   if (fb) fb.style.display = isSpecific ? '' : 'none';
+  const steerBtn = document.getElementById('proj-steer-btn');
+  if (steerBtn) steerBtn.style.display = isSpecific ? '' : 'none';
   const lb = document.getElementById('proj-limits-btn');
   if (lb) lb.style.display = isSpecific ? '' : 'none';
   const ab = document.getElementById('proj-archive-btn');
@@ -292,6 +296,8 @@ export function toggleProjectChip(name) {
   const pb = document.getElementById('proj-pause-btn');
   if (pb) pb.style.display = isSpecific ? '' : 'none';
   if (fb) fb.style.display = isSpecific ? '' : 'none';
+  const steerBtn = document.getElementById('proj-steer-btn');
+  if (steerBtn) steerBtn.style.display = isSpecific ? '' : 'none';
   const lb = document.getElementById('proj-limits-btn');
   if (lb) lb.style.display = isSpecific ? '' : 'none';
   const ab = document.getElementById('proj-archive-btn');
@@ -339,7 +345,16 @@ export function _syncProjSelect() {
     sel.value = 'set:' + S.setFilter;
     if (sel.value) return;
   }
-  sel.value = S.queueActiveOnly ? 'active' : (S.selectedProject === 'all' ? '' : S.selectedProject);
+  const want = S.queueActiveOnly ? 'active' : (S.selectedProject === 'all' ? '' : S.selectedProject);
+  sel.value = want;
+  if (want && sel.value !== want) {
+    // Picked elsewhere while the queue's filters leave it out of the list: the choice stays visible.
+    const o = document.createElement('option');
+    o.value = want;
+    o.textContent = want;
+    sel.appendChild(o);
+    sel.value = want;
+  }
 }
 
 export function setProjectAndWait(project, opts) {

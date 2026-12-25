@@ -310,9 +310,14 @@ def _get_flag(conn: sqlite3.Connection, key: str) -> bool:
     return row is not None and _flag_value(row["value"])
 
 
-def set_project_frozen(conn: sqlite3.Connection, project: str, frozen: bool) -> None:
-    """W6.1: Freeze/unfreeze a project. Frozen projects are completely skipped by the scheduler."""
+def set_project_frozen(conn: sqlite3.Connection, project: str, frozen: bool, *, keep_steer: bool = False) -> None:
+    """W6.1: Freeze/unfreeze a project. Frozen projects are completely skipped by the scheduler.
+
+    Freezing or unfreezing by hand also drops the end time of a steering "hold" (``keep_steer``: steer.py itself)."""
     _set_flag(conn, _freeze_key(project), frozen)
+    if not keep_steer:
+        conn.execute("DELETE FROM project_steer WHERE project = ? AND level = 'hold'", (project,))
+        conn.commit()
     if frozen:
         from tqdaemon.messages import emit_for_conn
 

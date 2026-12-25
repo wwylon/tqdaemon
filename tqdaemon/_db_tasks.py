@@ -10,7 +10,7 @@ import json
 import logging
 import sqlite3
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,7 @@ from tqdaemon.models import (  # noqa: F401
 )
 from tqdaemon.project_limits import get_all_project_limits
 from tqdaemon.rows import has_col, row_resources
+from tqdaemon.steer import LIFTED_WINDOW, Steers, not_lifted_sql
 
 SUBMIT_CHANNELS = frozenset({"cli", "mcp", "web", "api", "yaml", "daemon"})
 
@@ -514,6 +515,32 @@ def get_queued_tasks(
     return conn.execute(sql, tuple(statuses)).fetchall()
 
 
+def _lifted_window(
+    conn: sqlite3.Connection, projects: list[str], statuses: tuple[str, ...], scan: int, status_of: Callable[..., Any]
+) -> tuple[list[sqlite3.Row], dict[tuple[str, str], str]]:
+    """The best runnable tasks of each boosted project ("Start now" ones first), a few each."""
+    each = max(4, LIFTED_WINDOW // len(projects))
+    marks = ",".join("?" for _ in statuses)
+    out: list[sqlite3.Row] = []
+    status_map: dict[tuple[str, str], str] = {}
+    for project in projects:
+        rows = conn.execute(
+            "SELECT rowid AS rid, project, task_id, depends_on, depends_on_any FROM tasks "  # noqa: S608
+            f"WHERE project = ? AND status IN ({marks}) AND enabled = 1 "
+            "ORDER BY (force_run = 2) DESC, priority DESC, enqueued_at ASC LIMIT ?",
+            (project, *statuses, max(each, int(scan))),
+        ).fetchall()
+        status_map.update(status_of(conn, rows[: each * 4]) if rows else {})
+        n = 0
+        for row in rows:
+            if unmet_dependency_label(conn, project, row["task_id"], status_map=status_map, row=row) is None:
+                out.append(row)
+                n += 1
+                if n >= each:
+                    break
+    return out, status_map
+
+
 def get_queued_window(
     conn: sqlite3.Connection,
     *,
@@ -521,6 +548,7 @@ def get_queued_window(
     statuses: tuple[str, ...] = (STATUS_QUEUED, STATUS_STOPPED),
     skip_projects: set[str] | frozenset[str] | None = None,
     extra_scan: int = 5000,
+    steers: Steers | None = None,
 ) -> tuple[list[sqlite3.Row], dict[tuple[str, str], str]]:
     """The admit candidate window and its dependency status map, from one sorted scan (F-234).
 
@@ -530,16 +558,21 @@ def get_queued_window(
     skipped). The sort runs on a slim projection; full admit rows are loaded only for
     the chosen window (sorting every queued row with all its columns, twice, dominated
     the admit pass on large queues).
+
+    ``steers``: lifted projects are read on their own (a bounded number of runnable tasks each), so neither a low
+    task priority nor a long queue behind their own limit decides whether they or the others are seen at all.
     """
     from tqdaemon.rows import admit_task_select_sql
     from tqdaemon.scheduler import build_task_status_map
 
     n = max(1, int(limit))
     marks = ",".join("?" for _ in statuses)
+    where, order, where_params, order_params = not_lifted_sql(steers or {})
     slim = conn.execute(
         "SELECT rowid AS rid, project, task_id, depends_on, depends_on_any FROM tasks "  # noqa: S608
-        f"WHERE status IN ({marks}) AND enabled = 1 ORDER BY priority DESC, enqueued_at ASC LIMIT ?",
-        (*statuses, n + max(0, int(extra_scan))),
+        f"WHERE status IN ({marks}) AND enabled = 1{where} "
+        f"ORDER BY {order}priority DESC, enqueued_at ASC LIMIT ?",
+        (*statuses, *where_params, *order_params, n + max(0, int(extra_scan))),
     ).fetchall()
     head = slim[:n]
     status_map = build_task_status_map(conn, head) if head else {}
@@ -555,6 +588,10 @@ def get_queued_window(
                 extra += 1
                 if extra >= n:
                     break
+    if where:
+        up, more = _lifted_window(conn, where_params, statuses, extra_scan, build_task_status_map)
+        picked = up + picked
+        status_map.update(more)
     base = admit_task_select_sql(conn)
     full: dict[tuple[str, str], sqlite3.Row] = {}
     rids = [int(r["rid"]) for r in picked]

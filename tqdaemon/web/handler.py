@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
+from tqdaemon import host_signals
 from tqdaemon import tick_profile as _tick_profile
 from tqdaemon._caches import bounds_maxsize, put_bounded
 from tqdaemon.sse_ticket import is_stream_path, redeem_ticket
@@ -958,6 +959,7 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
             **h._get_health(),
             "sse": _sse_stats_now(),
             "daemon": {**_tick_profile.snapshot(), "yaml_cache": yaml_cache_stats()},
+            "host_signals": host_signals.public(),
         }
     ),
     "/api/dashboard": lambda h: h._get_dashboard_route(),
@@ -1000,7 +1002,9 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/metrics": lambda h: h._serve_metrics(),
     "/api/hardware": lambda h: h._json(_get_hardware_data()),
     "/api/fits": lambda h: h._serve_fits(),
-    "/api/usage": lambda h: h._json(h._get_usage()),
+    "/api/steering": lambda h: h._get_steering_route(),
+    "/api/usage": lambda h: h._get_usage_route(),
+    "/api/usage/graphs": lambda h: h._get_usage_graphs_route(),
     "/api/task-stats": lambda h: h._get_task_stats_route(),
     "/api/agent-usage": lambda h: h._get_agent_usage_route(),
     "/api/timeline": lambda h: h._get_timeline_route(),
@@ -1126,6 +1130,7 @@ _GET_PREFIX: tuple[_GetRoute, ...] = (
     ("/api/logs/", "", None, lambda h, rest, path: _logs_route(h, rest, path)),
     ("/api/runs/", "", str.isdigit, lambda h, rest, path: h._serve_run_detail(int(rest))),
     ("/api/runs/", "/history", None, lambda h, rest, path: _int_or_400(h, rest, h._serve_run_history)),
+    ("/api/runs/", "/series", None, lambda h, rest, path: _int_or_400(h, rest, h._serve_run_series)),
     ("/api/tasks/", "/yaml-history", None, lambda h, rest, path: _split2_or(h, rest, h._serve_yaml_history)),
     ("/api/tasks/", "/yaml", None, lambda h, rest, path: _split2_or(h, rest, h._serve_task_yaml)),
     ("/api/tasks/", "/log-search", None, lambda h, rest, path: _split2_or(h, rest, h._serve_log_search)),
@@ -1166,6 +1171,9 @@ _POST_EXACT: dict[str, Callable[[Any], None]] = {
     "/api/project-sets/node": lambda h: h._post_set_node(),
     "/api/set-limits": lambda h: h._post_set_limits(),
     "/api/limits/node": lambda h: h._post_limit_node(),
+    "/api/project-steer": lambda h: h._post_project_steer(),
+    "/api/project-steer/clear": lambda h: h._post_project_steer_clear(),
+    "/api/steering/preview": lambda h: h._post_steering_preview(),
     "/api/projects/bulk": lambda h: h._post_projects_bulk(),
     "/api/worker/register": lambda h: h._worker_register(),
     "/api/worker/heartbeat": lambda h: h._worker_heartbeat(),
