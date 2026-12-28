@@ -8,6 +8,7 @@ import { S } from '../core/state.js';
 import { latest, fetchJson as _fetchJson } from '../core/api.js';
 import { _isRestartStatus, _requeueLabel } from '../core/nav.js';
 import { escHtml, dur, fmt, qrowId, taskKey, etaText } from '../util/format.js';
+import { gpuPowerText } from './runmetrics.js';
 import { showToast, openModal, openCloneTaskModal, showResourceModal } from './modals.js';
 import { _depMeta, _depTagsHtml, _progressPct, _lastRunProgressHtml, syncQueueColspans } from '../views/queue.js';
 import { act as tqAct } from '../core/actions.js';
@@ -157,7 +158,7 @@ export function tqOpenDrawer(project, taskId) {
       if (!knewRun && S.drawerTask.run_id) { tqDrawerLoadSeries(true); tqDrawerLoadPrevSeries(); }  // not in the open list
       // Kept apart from drawerTask: the live sync swaps in the slim queue row, which has no metadata.
       S.drawerMeta = { key: taskKey(project, taskId), metadata: data.task.metadata || {}, hosts: data.link_hosts || [],
-        errorExcerpt: data.task.error_excerpt || '' };
+        errorExcerpt: data.task.error_excerpt || '', gpuPower: data.task.gpu_power || null };
       if (S.drawerTab === 'history') tqDrawerLoadHistory();
       tqPaintDrawerHead();
       tqPaintDrawerBody();
@@ -293,6 +294,15 @@ export function tqDrawerErrorCardHtml(t) {
   return `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('drawer.errorExcerpt'))}</div><div class="v tq-audit-err">${escHtml(m.errorExcerpt)}</div></div>`;
 }
 
+/** Power limit and slowed-down time of the GPU in the last run; live values while it runs. */
+export function tqDrawerPowerCardHtml(t) {
+  const live = ((S.status && S.status.running) || []).find(r => r.project === t.project && r.task_id === t.task_id);
+  const m = S.drawerMeta && S.drawerMeta.key === taskKey(t.project, t.task_id) ? S.drawerMeta : null;
+  const p = gpuPowerText((live && live.gpu_power) || (m && m.gpuPower));
+  if (!p.text) return '';
+  return `<div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('gpuPower.label'))}</div><div class="v"${p.low ? ' data-style="color:var(--warn)"' : ''}>${escHtml(p.text)}</div></div>`;
+}
+
 export function tqPaintDrawerBody() {
   const body = document.getElementById('tq-drawer-body');
   const t = S.drawerTask;
@@ -336,6 +346,7 @@ export function tqPaintDrawerBody() {
       ${tqInfoCard(i18n.t('queue.thStarted'), escHtml(fmt(t.started_at)))}
       ${tqInfoCard(i18n.t('queue.thFinished'), t.finished_at ? escHtml(fmt(t.finished_at)) : '—')}
       ${tqInfoCard(i18n.t('queue.thResources'), res(t.resources, t.peak_ram_gib, t.peak_vram_gib) || '—')}
+      ${tqDrawerPowerCardHtml(t)}
       ${stopCards}
       ${tqDrawerErrorCardHtml(t)}
       <div class="tq-info-card wide"><div class="k">${escHtml(i18n.t('queue.thDescription'))}</div><div class="v">${escHtml(t.description || '—')}</div></div>

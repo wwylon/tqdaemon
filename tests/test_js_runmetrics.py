@@ -109,3 +109,26 @@ S.status = { running: [] }; g._updateRunningTimes(); r.noRunning = sparks;
     assert out["model"] == [4, 3, 3, 87.5, "var(--fail)"] and out["green"] == "var(--ok)"
     assert out["text"] == ["3 / 4", "28.0 / 16 GiB", "87.5%", "3", "100 MB", "var(--fail)"]
     assert out["sparks"] == 1 and out["noRunning"] == 2
+
+
+def test_gpu_power_text_names_a_lowered_limit_and_the_longest_reason():
+    out = run_js(
+        _js("""
+const { gpuPowerText } = await import(new URL('./tqdaemon/static/js/components/runmetrics.js', import.meta.url).href);
+const t0 = g.i18n.t; g.i18n.t = (k, v) => k + JSON.stringify(v || {});
+const low = { avg_power_w: 19.4, power_limit_w: 20, power_default_w: 35, throttled_sec: { sw_power_cap: 180, sw_thermal: 60 } };
+r.low = gpuPowerText(low);
+r.fine = gpuPowerText({ power_limit_w: 35, power_default_w: 35, throttled_sec: { hw_thermal: 5, sw_power_cap: 0 } });
+r.none = [gpuPowerText(null).text, gpuPowerText({ power_limit_w: null }).text];
+r.chip = g._usageHtml({ run_id: 1, gpu_power: low }, null).includes('limitLow');
+g.i18n.t = t0;
+""")
+    )
+    assert out["low"]["low"] is True and out["fine"]["low"] is False
+    assert (
+        '"normal":"35"' in out["low"]["text"]
+        and "slowedPower" in out["low"]["text"]
+        and "3m00s" in out["low"]["text"]
+        and "1m00s" not in out["low"]["text"]
+    )
+    assert "slowedHeat" in out["fine"]["text"] and out["none"] == ["", ""] and out["chip"] is True

@@ -10,12 +10,16 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any
+
+import psutil
 
 from tqdaemon.config import limit_notes
 from tqdaemon.db import get_config, open_ro
 from tqdaemon.lock_diag import describe_locked, locked_projects
+from tqdaemon.resources import nvml_status, resolve_nvidia_smi
 
 WAL_WARN_BYTES = 512 * 1024 * 1024
 DISK_WARN_BYTES = 2 * 1024**3
@@ -63,6 +67,35 @@ def _check_limit_notes(db: Path, checks: list[dict[str, str]]) -> None:
         return
     for note in notes:
         checks.append(_check("limit_settings", "warn" if note["level"] == "warn" else "ok", note["text"]))
+
+
+def _check_nvml(pid: int | None, daemon: dict[str, Any], checks: list[dict[str, str]]) -> None:
+    """Only on a computer with an NVIDIA driver. The daemon's own answer counts: it may run on another Python than
+    this command. Without NVML the GPU's power limit and throttled time are not recorded, and nobody would notice."""
+    if resolve_nvidia_smi() is None:
+        return
+    status = daemon.get("nvml") if pid is not None else nvml_status()
+    if status is None:  # an older daemon, or it did not answer
+        return
+    if status != "missing":
+        text = {"ok": "in use", "off": "turned off by TQ_NO_NVML"}.get(status, "the driver library does not load")
+        checks.append(_check("nvml", "warn" if status == "failed" else "ok", text))
+        return
+    python = sys.executable
+    if pid is not None:
+        try:
+            python = psutil.Process(pid).exe()
+        except psutil.Error:
+            pass
+    python = str(Path(python).with_name(Path(python).name.lower().replace("pythonw", "python")))
+    checks.append(
+        _check(
+            "nvml",
+            "warn",
+            "the Python package nvidia-ml-py is missing: GPU power limit and throttled time are not recorded, and each "
+            f'GPU reading starts nvidia-smi. Install it: "{python}" -m pip install nvidia-ml-py, then tq restart',
+        )
+    )
 
 
 def run_checks(home: Path) -> dict[str, Any]:
@@ -153,7 +186,9 @@ def run_checks(home: Path) -> dict[str, Any]:
 
     try:
         # The cache lives in the daemon; this process has an empty one of its own.
-        stats = ((api_request(home, "GET", "/api/health", timeout=3.0) or {}).get("daemon") or {}).get("yaml_cache")
+        daemon = (api_request(home, "GET", "/api/health", timeout=3.0) or {}).get("daemon") or {}
+        _check_nvml(pid, daemon, checks)
+        stats = daemon.get("yaml_cache")
         checks.append(
             _check(
                 "yaml_cache",

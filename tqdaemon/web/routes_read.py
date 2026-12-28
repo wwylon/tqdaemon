@@ -15,6 +15,7 @@ from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.checkpoints import list_checkpoints
 from tqdaemon.daemon_state import lifecycle_info
 from tqdaemon.failure_summary import failure_summary
+from tqdaemon.gpu_power import run_fields
 from tqdaemon.log_issues import extract_error_excerpt
 from tqdaemon.logio import tail_log_lines
 from tqdaemon.rows import has_col, row_get
@@ -70,7 +71,6 @@ from .deps import (
     project_states,
     ram_used_gib,
     re,
-    sqlite3,
     status_counts,
     task_stats,
 )
@@ -437,6 +437,8 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
                     d["current_gpu_util_pct"] = round(run.current_gpu_util_pct, 1)
                 if getattr(run, "gpu_util_ema", None) is not None:
                     d["avg_gpu_util_pct"] = round(run.gpu_util_ema, 1)
+                if (power := getattr(run, "gpu_power", None)) is not None:
+                    d["gpu_power"] = run_fields(power.dumps())
                 _attach_log_field(d, run=run)
             if not run and last_run:
                 d["run_id"] = last_run["run_id"]
@@ -1472,59 +1474,17 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
         """C3: GET /api/runs/<run_id>/history — resource usage samples for a run."""
         qs = self._query()
         since_s = qs.get("since", [None])[0]
-        cols = "ts, cpu_pct, ram_gib, vram_gib, gpu_util_pct"
         if since_s:
             try:
                 int(since_s)
             except ValueError:
                 self._error("since must be an integer (unix seconds)")
                 return
-        try:
-            if since_s:
-                since = int(since_s)
-                rows = (
-                    self._rconn()
-                    .execute(
-                        f"SELECT {cols} FROM resource_history WHERE run_id=? AND ts>? ORDER BY ts LIMIT 2000",  # noqa: S608
-                        (run_id, since),
-                    )
-                    .fetchall()
-                )
-            else:
-                rows = (
-                    self._rconn()
-                    .execute(
-                        f"SELECT {cols} FROM resource_history WHERE run_id=? ORDER BY ts LIMIT 2000",  # noqa: S608
-                        (run_id,),
-                    )
-                    .fetchall()
-                )
-        except sqlite3.OperationalError as e:
-            # Pre-migration DB without gpu_util_pct
-            if "gpu_util_pct" not in str(e) and "no such column" not in str(e).lower():
-                raise
-            if since_s:
-                since = int(since_s)
-                rows = (
-                    self._rconn()
-                    .execute(
-                        "SELECT ts, cpu_pct, ram_gib, vram_gib FROM resource_history "
-                        "WHERE run_id=? AND ts>? ORDER BY ts LIMIT 2000",
-                        (run_id, since),
-                    )
-                    .fetchall()
-                )
-            else:
-                rows = (
-                    self._rconn()
-                    .execute(
-                        "SELECT ts, cpu_pct, ram_gib, vram_gib FROM resource_history "
-                        "WHERE run_id=? ORDER BY ts LIMIT 2000",
-                        (run_id,),
-                    )
-                    .fetchall()
-                )
-        self._json({"samples": [dict(r) for r in rows]})
+        rows = self._rconn().execute(
+            "SELECT * FROM resource_history WHERE run_id = ? AND ts > ? ORDER BY ts LIMIT 2000",
+            (run_id, int(since_s or 0)),
+        )  # "*": a database this version has not upgraded yet lacks the newer columns
+        self._json({"samples": [{k: r[k] for k in r.keys() if k not in ("id", "run_id")} for r in rows]})
 
     def _get_task_detail(self, project: str, task_id: str) -> dict[str, Any]:
         """GET /api/tasks/<project>/<task_id> — task detail for the drawer (secrets stripped)."""
@@ -1550,6 +1510,7 @@ ul{{padding-left:1.35rem;margin:0.5rem 0}} li{{margin:0.2rem 0}}
             ):
                 if has_col(last_run, key) and last_run[key] is not None:
                     task.setdefault(key, last_run[key])
+            task["gpu_power"] = run_fields(row_get(last_run, "gpu_power_json"))
             from tqdaemon.stop_summary import format_stop_summary
 
             summary = format_stop_summary(

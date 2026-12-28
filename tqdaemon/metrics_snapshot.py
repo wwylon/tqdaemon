@@ -12,7 +12,8 @@ from typing import Any
 
 from tqdaemon._db_tasks import prior_run_seconds
 from tqdaemon._time import parse_iso as _parse_iso
-from tqdaemon.rows import has_col
+from tqdaemon.gpu_power import SAMPLE_FIELDS, run_fields
+from tqdaemon.rows import has_col, row_get
 
 
 def _round_or_none(v: Any, nd: int = 2) -> float | None:
@@ -38,8 +39,7 @@ def _elapsed(run: Any) -> float | None:
 
 def _history_rows(conn: sqlite3.Connection, run_id: int, samples: int) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT ts, cpu_pct, ram_gib, vram_gib, gpu_util_pct FROM resource_history "
-        "WHERE run_id = ? ORDER BY ts DESC LIMIT ?",
+        "SELECT * FROM resource_history WHERE run_id = ? ORDER BY ts DESC LIMIT ?",
         (run_id, max(1, samples)),
     ).fetchall()
     out: list[dict[str, Any]] = []
@@ -52,6 +52,7 @@ def _history_rows(conn: sqlite3.Connection, run_id: int, samples: int) -> list[d
                 "ram_gib": _round_or_none(r["ram_gib"], 2),
                 "vram_gib": _round_or_none(r["vram_gib"], 2),
                 "gpu_util_pct": _round_or_none(r["gpu_util_pct"], 1) if "gpu_util_pct" in keys else None,
+                **{k: r[k] for k in SAMPLE_FIELDS if k in keys and r[k] is not None},
             }
         )
     return out
@@ -229,6 +230,7 @@ def build_run_metrics(
             "peak": peak,
             "avg": {"gpu_util_pct": avg_gpu},
         },
+        "gpu_power": run_fields(row_get(run, "gpu_power_json") if run else None),
         "history_summary": summary,
         "metrics": metrics_json,
         "source": source,

@@ -80,8 +80,14 @@ def test_bounded_http_server_drops_connections_past_inflight_cap() -> None:
     gate = threading.Event()
 
     class _H(BaseHTTPRequestHandler):
+        def setup(self) -> None:  # the fake socket has no streams; opening them failed and freed the slot early
+            pass
+
         def handle(self) -> None:
-            gate.wait(5)
+            gate.wait(60)
+
+        def finish(self) -> None:
+            pass
 
         def log_message(self, *a) -> None:
             return

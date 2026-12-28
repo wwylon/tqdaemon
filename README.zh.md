@@ -9,42 +9,59 @@
 [![Latest tag](https://img.shields.io/github/v/tag/wwylon/tqdaemon?label=version)](https://github.com/wwylon/tqdaemon/tags)
 [![tqdaemon MCP server](https://glama.ai/mcp/servers/wwylon/tqdaemon/badges/score.svg)](https://glama.ai/mcp/servers/wwylon/tqdaemon)
 
-![tqdaemon — 本地任务、代理、worker](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/demo.gif)
+**你的编程代理同时启动了 40 分钟的构建、测试套件和一次训练。** tqdaemon 在你自己的电脑上让它们排队，
+有空余资源时逐个启动，完成后通知代理。
 
-**tqdaemon** 在你自己的机器上跑长任务，并按资源限流，避免把机器打满。
-用 YAML 描述任务；本地 **daemon** 仅在 CPU / RAM / GPU 显存足够时启动作业。
-可通过 **网页 UI**、**`tq` CLI** 或 **AI 编程代理（MCP）** 查看进度。
+![tqdaemon 网页：构建和测试正在运行，GPU 任务在等待显存](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/demo.gif)
 
-不是 Celery、Kubernetes 或 CI。也不是 2011 年的 AMQP/Debian
-[rojkov/taskqueue](https://github.com/rojkov/taskqueue)（simpletaskqueue）。
-与 cron、Celery、Slurm、Ray 等工具的对比（英文）：[docs/comparison.md](docs/comparison.md)。
+免费开源，支持 Windows 和 Linux，无需账号。 **[tqdaemon.dev](https://tqdaemon.dev/)** · [指南（英文）](https://tqdaemon.dev/guides/) ·
+[与 cron、Celery、Slurm 等的对比（英文）](docs/comparison.md)
 
-## 为什么用
+## 一分钟跑起第一个任务
 
-- 按资源准入（CPU / RAM / GPU），本机或远程 worker
-- YAML：检查点、依赖、优先级、稳定错误码
-- 面向代理：通过 MCP 提交、等待、诊断
-- 本地优先 — 无需云 SaaS 账号
-
-## 最佳起点：让代理接入
-
-让 Cursor / Claude Code 等代理用 **tqdaemon** 跑长任务：配置 MCP（`tq mcp`），
-提交 YAML，用 `wait_for_task`，而不是卡住对话。说明：**[docs/mcp.md](docs/mcp.md)**。
-
-## 安装
-
-**需要：** Python **3.12+**、[Git](https://git-scm.com/)、[`uv`](https://docs.astral.sh/uv/)。
-
-```powershell
-git clone https://github.com/wwylon/tqdaemon.git
-cd tqdaemon
-uv sync
-uv run tq doctor
-uv run tq start
+```bash
+uv tool install tqdaemon          # pipx install tqdaemon
+cd path/to/your/project
+tq init                           # 把当前文件夹注册为项目
+tq start                          # 启动 daemon；网页：http://127.0.0.1:8765
 ```
 
-打开 **http://127.0.0.1:8765**。示例见
-[`examples/minimal`](examples/minimal/)。
+**配合编程代理。** Claude Code：
+
+```bash
+claude mcp add tqdaemon --scope user -- tq mcp
+```
+
+然后让它把耗时的构建和测试放进队列。其他代理：[docs/mcp.md](docs/mcp.md)。
+
+**命令行：**
+
+```bash
+tq run --ram 8 --vram 4 -- python train.py
+tq why <project>/<task>           # 它在等什么？
+```
+
+## 你能得到什么
+
+### 任务会等待，而不是崩溃
+
+只有所需的 CPU、内存和显存都空闲时，任务才会启动。否则你能看到它在等什么。
+
+![任务会等待，而不是崩溃](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/screens/why.png)
+
+### 知道什么时候能完成
+
+所有项目在同一条时间线上，并显示预计安排。
+
+![知道什么时候能完成](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/screens/timeline.png)
+
+[全部功能（英文）](docs/features.md)
+
+## 适合你吗？
+
+**适合：** 耗时任务、GPU 任务或编程代理共用一台电脑。
+
+**不适合：** 需要网页应用内部的任务队列、集群调度器或 CI。
 
 ## 文档
 
@@ -55,10 +72,9 @@ uv run tq start
 
 **进阶：** [Security](docs/security.md) · [Task standards](docs/task_standards.md) · [Scheduler](docs/scheduler.md) · [Workers](docs/WORKER_SETUP.md)
 
-## 透明度
+## 隐私
 
-我们不主动上报使用数据。公开信号是 GitHub star；PyPI 发布后可用公开下载量。
-详见 [docs/security.md](docs/security.md#privacy--telemetry)。
+tqdaemon 不向外发送任何数据，可离线使用。详见 [docs/security.md](docs/security.md#privacy--telemetry)。
 
 ## 许可
 

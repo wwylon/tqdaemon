@@ -22,6 +22,7 @@ from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.capacity import build_capacity
 from tqdaemon.db import get_config, open_db
 from tqdaemon.errors import block_kind as _block_kind
+from tqdaemon.gpu_power import run_fields
 from tqdaemon.log_issues import extract_error_excerpt
 from tqdaemon.logio import tail_log_lines
 from tqdaemon.mcp_surface import LEGACY_HINTS, build_public, route
@@ -30,7 +31,7 @@ from tqdaemon.mutations import approve_op
 from tqdaemon.outage import daemon_down, down_probe
 from tqdaemon.project_rename import resolve_project_in_home
 from tqdaemon.queries import build_task_health, list_attention, list_operator_tasks
-from tqdaemon.rows import has_col
+from tqdaemon.rows import has_col, row_get
 
 TOOLS = [
     {
@@ -540,6 +541,7 @@ TOOLS = [
         "name": "task_result",
         "description": (
             "C4: Structured result for any task: status, exit_code, duration, peak resources, "
+            "for GPU runs throttled_sec, avg_power_w and power_limit_w, "
             "metrics (from TQ_METRIC lines), artifacts, error_code, block_reason, "
             "stop_reason, stopped_by, stop_summary (why it was stopped — human or TqDaemon), "
             "eta (time left, or how much was left when the run was stopped; see wait_for_task)."
@@ -1718,6 +1720,7 @@ def _task_result(home: Path, args: dict[str, Any]) -> Any:
         "progress_pct": run["progress_pct"] if run else None,
         "peak_ram_gib": peak_ram_gib,
         "peak_vram_gib": peak_vram_gib,
+        **{k: v for k, v in run_fields(row_get(run, "gpu_power_json") if run else None).items() if v is not None},
         "last_lines": [run["last_log_line"]] if run and run["last_log_line"] else [],
         "metrics": metrics,
         "artifacts": artifacts,

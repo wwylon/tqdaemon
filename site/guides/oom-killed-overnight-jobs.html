@@ -3,25 +3,68 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Stop overnight jobs from being OOM-killed — tqdaemon</title>
-  <meta name="description" content="Two training runs, a local LLM and an agent on one PC? Queue each job so it starts only when RAM and VRAM allow, and ask why a job is waiting.">
+  <title>Stop overnight jobs from crashing | tqdaemon</title>
+  <meta name="description" content="Two training runs, a local model and a test suite on one computer? Queue each job so it starts only when memory and GPU memory are free.">
+  <meta property="og:title" content="Stop overnight jobs from crashing | tqdaemon">
+  <meta property="og:description" content="Two training runs, a local model and a test suite on one computer? Queue each job so it starts only when memory and GPU memory are free.">
+  <meta property="og:image" content="https://tqdaemon.dev/social.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="tqdaemon: Let your agents start long jobs. Not all at once.">
+  <meta property="og:url" content="https://tqdaemon.dev/guides/oom-killed-overnight-jobs.html">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#fafaf7">
+  <link rel="icon" type="image/png" href="/icon.png">
   <link rel="canonical" href="https://tqdaemon.dev/guides/oom-killed-overnight-jobs.html">
-  <style>body{font:16px/1.6 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#1a1a1a}pre{background:#f4f4f4;padding:.8rem;overflow:auto;border-radius:6px}a{color:#0b5cad}</style>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Stop overnight jobs from crashing",
+  "description": "Two training runs, a local model and a test suite on one computer? Queue each job so it starts only when memory and GPU memory are free.",
+  "dateModified": "2026-12-27",
+  "image": "https://tqdaemon.dev/social.jpg",
+  "mainEntityOfPage": "https://tqdaemon.dev/guides/oom-killed-overnight-jobs.html"
+}
+  </script>
 </head>
 <body>
-  <p><a href="/">tqdaemon</a></p>
-  <h1>Stop overnight jobs from being OOM-killed</h1>
-  <p>Two training runs, a local LLM and an agent's test suite share one PC. Something gets OOM-killed overnight, or the GPU runs hot. tqdaemon starts each job only when CPU, RAM, VRAM and GPU temperature allow, and tells you why a job is waiting.</p>
-  <h2>First job in a minute</h2>
-  <pre>uv tool install tqdaemon
+  <header class="wrap top">
+    <a class="logo" href="/"><img src="/icon.png" alt="" width="32" height="32">tqdaemon</a>
+    <nav><a href="/guides/">Guides</a><a href="https://github.com/wwylon/tqdaemon/tree/main/docs">Docs</a><a href="https://github.com/wwylon/tqdaemon">GitHub</a></nav>
+  </header>
+  <main class="wrap guide">
+    <h1>Stop overnight jobs from crashing</h1>
+    <p class="lede">Two training runs, a local language model and an agent's tests share one computer. At night one of them takes the last of the memory and the system kills a job (on Linux: OOM-killed). tqdaemon starts each job only when the memory it needs is free.</p>
+    <h2>Queue the first job</h2>
+    <pre><code>uv tool install tqdaemon
 cd path/to/your/project
 tq init
 tq start
-tq run --ram 8 --vram 4 -- python train.py
-tq why &lt;project&gt;/&lt;task&gt;</pre>
-  <p>If the declared RAM or VRAM does not fit right now, the job waits instead of crashing. <code>tq why</code> prints the reason code and a one-line explanation.</p>
-  <h2>Night-only runs</h2>
-  <p>Add <code>run_window: "22:00-07:00"</code> to a task YAML and it starts only inside that local-time window. Set <code>gpu_temp_max_c</code> in the config to hold new GPU jobs while the card is hot.</p>
-  <p><a href="run-jobs-at-night.html">Run heavy jobs only at night</a> · <a href="https://github.com/wwylon/tqdaemon/blob/main/docs/features.md">All features</a> · <a href="https://github.com/wwylon/tqdaemon">GitHub</a></p>
+tq run --ram 8 --vram 4 -- python train.py</code></pre>
+    <p><code>--ram</code> and <code>--vram</code> are what the job needs, in GB. If that much isn't free right now, the job waits instead of crashing. After a few runs tqdaemon also knows what the job really used.</p>
+    <h2>See what it is waiting for</h2>
+    <pre><code>tq why &lt;project&gt;/&lt;task&gt;</code></pre>
+    <p>The web page gives the same answer:</p>
+    <a class="shot" href="/screens/why.png"><img src="/screens/why.png" width="1040" height="594" alt="The answer for a waiting job: it needs 6 GiB of GPU memory and 1.8 GiB is free" loading="lazy"></a>
+    <h2>Plan the night</h2>
+    <p>The timeline shows when each waiting job should start and end, so you know in the evening what will be ready in the morning.</p>
+    <a class="shot" href="/screens/timeline.png"><img src="/screens/timeline.png" width="1600" height="752" alt="Timeline: running jobs and the expected start and end of the waiting ones" loading="lazy"></a>
+    <p>Jobs can also be <a href="/guides/run-jobs-at-night.html">limited to night hours</a>. To hold new GPU jobs while the card is hot, set a limit in °C:</p>
+    <pre><code>tq config set gpu_temp_max_c=83</code></pre>
+    <div class="next grid g280">
+        <a class="card" href="/guides/claude-code-long-builds.html"><strong>Let Claude Code run long builds</strong><span>Your agent hands the build over, keeps working and comes back when it is done.</span><em>Read the guide</em></a>
+        <a class="card" href="/guides/run-jobs-at-night.html"><strong>Run heavy jobs only at night</strong><span>Give a job hours, for example 22:00 to 07:00. It waits until then.</span><em>Read the guide</em></a>
+    </div>
+  </main>
+  <footer class="wrap">
+    <span>Free and open source, MIT licence</span>
+    <span>No account. The program sends nothing out.</span>
+  </footer>
 </body>
 </html>

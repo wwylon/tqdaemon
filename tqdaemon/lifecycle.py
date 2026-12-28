@@ -168,7 +168,7 @@ def adopt_live_runs(conn, home: Path, projects: dict, *, graceful_sec: float = 3
 
     adopted: dict = {}
     rows = conn.execute(
-        "SELECT run_id, project, task_id, pid, pid_create_time, log_path, started_at, progress_pct FROM runs "
+        "SELECT run_id, project, task_id, pid, pid_create_time, log_path, started_at, progress_pct, gpu_power_json FROM runs "
         "WHERE status = 'running' AND worker_id IS NULL AND pid IS NOT NULL AND log_path IS NOT NULL"
     ).fetchall()
     for row in rows:

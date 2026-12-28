@@ -572,6 +572,7 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
     g_max_tasks = _global_task_cap(cfg)
     g_max_cpu = float(cfg.get("max_cpu_cores") or 0)
     g_max_ram = float(cfg.get("max_ram_gib") or 0)
+    g_max_gpu = float(cfg.get("gpu_vram_limit_gib") or 0)
     own_limits = get_all_project_limits(conn)
     t0_ts = t0.timestamp()
     levels = steer.load_all(conn) if steers is None else steers
@@ -766,6 +767,8 @@ def forecast_timeline(  # noqa: C901 - D3 residual (touch when next changing for
         if g_max_cpu > 0 and total_cpu + cand.cpu > g_max_cpu:
             return False
         if g_max_ram > 0 and total_ram + cand.ram > g_max_ram:
+            return False
+        if g_max_gpu > 0 and cand.gpu > 0 and sum(gpu_by_proj.values()) + cand.gpu > g_max_gpu:
             return False
         plim = all_plim.get(cand.project) or {}
         p_max = int(plim.get("max_tasks", 0) or 0)

@@ -6,6 +6,23 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-27
+
+### Added
+- GPU runs record why the card was slow: power draw, power limit and clock per sample, and per run the seconds the driver slowed the clock for power or heat (`throttled_sec`), `avg_power_w`, `power_limit_w` and `power_default_w`. Shown in the task panel, `tq metrics`, `GET /api/runs/<id>` and MCP `task_result`. Local runs with NVML only.
+- `tq doctor` warns when the daemon's Python lacks `nvidia-ml-py` on a computer with an NVIDIA GPU, with the command to install it.
+- Message `run.gpu_throttled`: a busy GPU whose power limit is below normal, once per project and limit.
+
+### Changed
+- The low GPU use warning suggests a larger batch or data in RAM or on the GPU before more loader processes.
+- The web UI is called tqdaemon in its sidebar, title and help (was "Task Queue").
+- README and tqdaemon.dev: coding agents first, new pictures made from invented data, a guides page and a guide for Claude Code.
+
+### Fixed
+- `tq why`, `tq plan` and "Why not running?" counted the memory of running tasks twice (measured use plus declared need) and could say that a task needs more than it does.
+- Timeline and usage forecast respect `gpu_vram_limit_gib`: two GPU tasks that do not fit together are no longer shown side by side.
+- "This computer" in the sidebar counted every running task as one CPU core.
+
 ## [0.20.0] - 2026-12-25
 
 ### Changed

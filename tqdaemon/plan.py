@@ -2,7 +2,7 @@
 
 Uses the shared ``evaluate_task`` decision engine (C-039) with a simulated occupancy
 walk, then charges each accept against the host soft ``ResourceBudget`` (declared
-resources only). Learned estimates, live service probes and the P6 hold are not
+resources only; a running task's measured use counts once). Learned estimates, live service probes and the P6 hold are not
 simulated, so a task shown as ``start`` may still be held back.
 
 Responses include ``approximate: true`` so callers (``tq why``, UI) do not treat a
@@ -12,6 +12,7 @@ Responses include ``approximate: true`` so callers (``tq why``, UI) do not treat
 from __future__ import annotations
 
 import sqlite3
+import time
 from typing import Any
 
 from tqdaemon import steer
@@ -20,6 +21,16 @@ from tqdaemon.db import with_gpu_usage
 from tqdaemon.filters import build_filter_context, evaluate_task, node_from_system
 from tqdaemon.rows import row_get, row_resources
 from tqdaemon.sched_score import format_breakdown, order_queued
+
+
+def _measured_now(conn: sqlite3.Connection) -> dict[tuple[str, str], tuple[float, float]]:
+    """(RAM, VRAM) in GiB of each task running on this computer, from its newest sample of the last two minutes."""
+    rows = conn.execute(
+        "SELECT r.project, r.task_id, h.ram_gib, h.vram_gib, MAX(h.ts) FROM runs r JOIN resource_history h "
+        "ON h.run_id = r.run_id WHERE r.status = 'running' AND r.worker_id IS NULL AND h.ts >= ? GROUP BY r.run_id",
+        (int(time.time()) - 120,),
+    )
+    return {(p, t): (float(ram or 0.0), float(vram or 0.0)) for p, t, ram, vram, _ts in rows}
 
 
 def _locks(row: Any) -> set[str]:
@@ -104,9 +115,12 @@ def build_plan(
     status_map = build_task_status_map(conn)
     paused = set(blocked_projects(conn))
     running = get_running_tasks(conn)
+    in_use = _measured_now(conn)
     for row in running:
         cpu, ram, gpu = declared_resources(row)
-        budget.reserve(cpu, gpu, ram)
+        # What a task uses already is in the live reading; only the rest of its declared share is still to come.
+        used_ram, used_gpu = in_use.get((row["project"], row["task_id"]), (0.0, 0.0))
+        budget.reserve(cpu, max(0.0, gpu - used_gpu), max(0.0, ram - used_ram))
     occ = occupancy_from_running_rows(running)
     headroom_now = budget.headroom()  # after running tasks, before any queued start
     steers = steer.load(conn)

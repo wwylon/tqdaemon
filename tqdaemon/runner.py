@@ -34,6 +34,7 @@ from tqdaemon._db_tasks import (
 )
 from tqdaemon.db import get_config, open_db
 from tqdaemon.git_state import capture_git_state
+from tqdaemon.gpu_power import RunPower, read_cards, shared_cards
 from tqdaemon.log_issues import (
     classify_log_line,
     empty_log_counts,
@@ -230,6 +231,7 @@ class ActiveRun:
         self.gpu_util_ema: float | None = None  # None until first sample
         self._gpu_util_samples: int = 0
         self.current_gpu_util_pct: float | None = None
+        self.gpu_power = RunPower()  # power limit, draw and throttled time of the card (tqdaemon.gpu_power)
         # RSS trend detection: rolling window of (timestamp, rss_gib) samples, max 10 min at 10s/sample
         self._rss_window: collections.deque[tuple[float, float]] = collections.deque(maxlen=60)
         self._rss_leak_warned: bool = False  # avoid flooding the log
@@ -278,6 +280,7 @@ class ActiveRun:
             run_id=run.run_id,
         )
         run._guard_handle = getattr(run.proc, "_guard", None)
+        run.gpu_power = RunPower(row_get(run_row, "gpu_power_json"))
         run._job_cpu_base = None  # what it used under the previous daemon is already recorded
         try:
             started = datetime.fromisoformat(str(run_row["started_at"]).replace("Z", "+00:00"))
@@ -435,6 +438,12 @@ class ActiveRun:
             with open(log_path, "w", encoding="utf-8", errors="replace"):
                 pass
             self._log_file = open(log_path, "a", encoding="utf-8", errors="replace", buffering=1)
+            if self._needs_gpu_probe:
+                # Where the driver's counters stood at the start; saved now, so that a daemon restart before the first
+                # heartbeat does not lose it.
+                self.gpu_power.note(read_cards(), using=False)
+                self._save_gpu_power(self.conn)
+                self.conn.commit()
             self._spawn(argv, self._child_env(), log_path)
             self._thread = threading.Thread(target=self._stream_output, daemon=True)
             self._thread.start()
@@ -1385,6 +1394,7 @@ class ActiveRun:
                 self.current_ram_gib,
                 self.current_vram_gib,
                 self.current_gpu_util_pct,
+                *(self.gpu_power.sample() if self.current_vram_gib > 0 else (None, None, None)),
             )
             self._last_history_ts = now
             self._rss_window.append((now, self.current_ram_gib))
@@ -1404,7 +1414,10 @@ class ActiveRun:
         """VRAM and GPU utilisation of this run's tree (nvidia-smi, shared across runs for a few seconds)."""
         if not self._needs_gpu_probe:
             return
+        self._measure_gpu(live_pids)
+        self.gpu_power.note(shared_cards(), using=self.current_vram_gib > 0)
 
+    def _measure_gpu(self, live_pids: set[int]) -> None:
         from tqdaemon.resources import (
             attributed_gpu_pids,
             attributed_vram_gib,
@@ -1485,6 +1498,9 @@ class ActiveRun:
     def update_db_progress_light(self, conn=None) -> None:
         """Flush cached peaks/progress without nvidia-smi (finalize hot path)."""
         self._drain_metrics_file()
+        if self._needs_gpu_probe:
+            with self._sample_guard():
+                self.gpu_power.note(read_cards(), using=False)  # NVML only: a few milliseconds
         self._write_progress(conn, force=True)
 
     def update_db_progress(
@@ -1498,6 +1514,10 @@ class ActiveRun:
             self.update_resources(children_map)
         self._drain_metrics_file()
         self._write_progress(conn, force=True)
+
+    def _save_gpu_power(self, conn) -> None:
+        if power := self.gpu_power.dumps():
+            conn.execute("UPDATE runs SET gpu_power_json = ? WHERE run_id = ?", (power, self.run_id))
 
     def _write_progress(self, conn=None, *, force: bool = False) -> None:
         """Persist progress/peaks and metrics. Without ``conn`` a short-lived one is used.
@@ -1527,6 +1547,8 @@ class ActiveRun:
                 peak_private_gib=float(self.peak_private_gib or 0.0) or None,
                 commit=False,
             )
+            if force:
+                self._save_gpu_power(conn)
             self._flush_metrics_json(conn=conn, commit=False)
             conn.commit()
         except (sqlite3.Error, OSError) as exc:

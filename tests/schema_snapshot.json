@@ -147,8 +147,11 @@
   ],
   "resource_history": [
    "cpu_pct",
+   "gpu_clock_mhz",
    "gpu_util_pct",
    "id",
+   "power_limit_w",
+   "power_w",
    "ram_gib",
    "run_id",
    "ts",
@@ -167,6 +170,7 @@
    "finished_at",
    "git_state",
    "gpu_busy_seconds",
+   "gpu_power_json",
    "last_error_code",
    "last_log_line",
    "last_log_seq",
@@ -344,5 +348,5 @@
    "worker_id"
   ]
  },
- "version": 50
+ "version": 51
 }

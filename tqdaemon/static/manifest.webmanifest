@@ -1,5 +1,5 @@
 {
-  "name": "tq — task queue",
+  "name": "tqdaemon",
   "short_name": "tq",
   "start_url": "/",
   "scope": "/",

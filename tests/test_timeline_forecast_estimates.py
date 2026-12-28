@@ -7,7 +7,7 @@ from pathlib import Path
 
 from tests.test_operator_features import _insert_run, _mk_task
 from tqdaemon import timeline_forecast as tf
-from tqdaemon.db import open_db
+from tqdaemon.db import open_db, set_config
 
 NOW = datetime(2026, 9, 20, 12, 0, tzinfo=UTC)
 
@@ -68,3 +68,19 @@ def test_running_without_progress_uses_estimate(tmp_path: Path):
     b = _bar(db, "job")
     assert b["estimate_source"] == "history"
     assert abs(b["end_sec"] - 400) < 5
+
+
+def test_gpu_memory_limit_keeps_two_gpu_tasks_apart(tmp_path: Path):
+    db = open_db(tmp_path / "q.db")
+    for tid, vram in (("a", 8), ("b", 8), ("cpu", 0)):
+        _hist(db, "p", tid, 600)
+        _mk_task(db, "p", tid, status="queued")
+        db.execute(
+            "UPDATE tasks SET resources = ? WHERE task_id = ?", (f'{{"cpu_cores": 1, "gpu_vram_gib": {vram}}}', tid)
+        )
+    db.commit()
+    assert [_bar(db, t)["start_sec"] for t in ("a", "b", "cpu")] == [0, 0, 0]
+    set_config(db, "gpu_vram_limit_gib", "12")
+    starts = sorted(_bar(db, t)["start_sec"] for t in ("a", "b"))
+    assert starts[0] == 0 and starts[1] >= 600
+    assert _bar(db, "cpu")["start_sec"] == 0

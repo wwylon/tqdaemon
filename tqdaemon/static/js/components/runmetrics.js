@@ -2,7 +2,7 @@
 // Running-task metrics: ETA, CPU formatting, usage/log-issue chips and in-place live patching of the dashboard gauges
 // and run cards. Helpers are imported; i18n is the page's classic script.
 import { S } from '../core/state.js';
-import { escHtml } from '../util/format.js';
+import { dur, escHtml } from '../util/format.js';
 import { tqRefreshFitsNow } from './fitsnow.js';
 import { _resourceModalBodyHtml, getResourceModalRunId } from './modals.js';
 import { renderSideLoad } from './sideload.js';
@@ -93,6 +93,27 @@ export function _logChipsHtml(t, ctx) {
   return parts.join('');
 }
 
+/**
+ * Power of the card during a run: "19 W, limit 20 W instead of 35 W, slowed down 3m00s by the power limit".
+ * Empty when nothing was measured. `low`: the limit was below normal.
+ */
+export function gpuPowerText(p) {
+  if (!p || p.power_limit_w == null) return { text: '', low: false };
+  const low = !!p.power_default_w && p.power_limit_w < 0.9 * p.power_default_w;
+  const w = (v) => String(Math.round(v));
+  const parts = [];
+  if (p.avg_power_w != null) parts.push(i18n.t('gpuPower.avg', { w: w(p.avg_power_w) }));
+  parts.push(low
+    ? i18n.t('gpuPower.limitLow', { w: w(p.power_limit_w), normal: w(p.power_default_w) })
+    : i18n.t('gpuPower.limit', { w: w(p.power_limit_w) }));
+  const s = p.throttled_sec || {};
+  // Reasons overlap in time: name the longest one instead of adding them up.
+  const power = Math.max(s.sw_power_cap || 0, s.hw_power_brake || 0), heat = Math.max(s.sw_thermal || 0, s.hw_thermal || 0);
+  if (Math.max(power, heat) >= 1)
+    parts.push(i18n.t(heat > power ? 'gpuPower.slowedHeat' : 'gpuPower.slowedPower', { dur: dur(Math.max(power, heat)) }));
+  return { text: parts.join(', '), low };
+}
+
 export function _usageHtml(t, ctx) {
   const cpu = t.current_cpu_pct;
   const peakCpu = t.peak_cpu_pct;
@@ -139,6 +160,8 @@ export function _usageHtml(t, ctx) {
     parts.push(chip('GPU', `${gpu.toFixed(0)}%`, avgGpu != null ? i18n.t('runmetric.avgPct', { pct: avgGpu.toFixed(0) }) : null, '#f472b6'));
   else if (avgGpu != null)
     parts.push(chip(i18n.t('runmetric.gpuAvg'), `${avgGpu.toFixed(0)}%`, null, '#f472b6'));
+  const power = gpuPowerText(t.gpu_power);
+  if (power.text) parts.push(chip(escHtml(i18n.t('gpuPower.label')), escHtml(power.text), null, power.low ? 'var(--warn)' : 'var(--text2)'));
   const logCtx = Object.assign({
     runId: t.run_id,
     project: t.project,

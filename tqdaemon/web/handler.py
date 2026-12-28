@@ -15,6 +15,7 @@ from typing import Any
 from tqdaemon import host_signals
 from tqdaemon import tick_profile as _tick_profile
 from tqdaemon._caches import bounds_maxsize, put_bounded
+from tqdaemon.resources import nvml_status
 from tqdaemon.sse_ticket import is_stream_path, redeem_ticket
 from tqdaemon.yaml_sync import yaml_cache_stats
 
@@ -958,7 +959,7 @@ _GET_EXACT: dict[str, Callable[[Any], None]] = {
         {
             **h._get_health(),
             "sse": _sse_stats_now(),
-            "daemon": {**_tick_profile.snapshot(), "yaml_cache": yaml_cache_stats()},
+            "daemon": {**_tick_profile.snapshot(), "yaml_cache": yaml_cache_stats(), "nvml": nvml_status()},
             "host_signals": host_signals.public(),
         }
     ),

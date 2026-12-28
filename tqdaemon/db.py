@@ -75,6 +75,9 @@ def record_resource_sample(
     ram_gib: float,
     vram_gib: float,
     gpu_util_pct: float | None = None,
+    power_w: float | None = None,
+    power_limit_w: float | None = None,
+    gpu_clock_mhz: float | None = None,
     *,
     commit: bool = True,
 ) -> None:
@@ -84,8 +87,9 @@ def record_resource_sample(
     the caller is then responsible for calling conn.commit() afterwards.
     """
     conn.execute(
-        "INSERT INTO resource_history (run_id, ts, cpu_pct, ram_gib, vram_gib, gpu_util_pct) VALUES (?,?,?,?,?,?)",
-        (run_id, int(time.time()), cpu_pct, ram_gib, vram_gib, gpu_util_pct),
+        "INSERT INTO resource_history (run_id, ts, cpu_pct, ram_gib, vram_gib, gpu_util_pct, power_w, power_limit_w, "
+        "gpu_clock_mhz) VALUES (?,?,?,?,?,?,?,?,?)",
+        (run_id, int(time.time()), cpu_pct, ram_gib, vram_gib, gpu_util_pct, power_w, power_limit_w, gpu_clock_mhz),
     )
     if commit:
         conn.commit()

@@ -55,6 +55,7 @@ Masks accept a **group** (`task`), an exact **kind** (`task.failed`), a glob (`h
 | `run` | `run.progress_stalled` | warn | A running task's % has not moved for 3x its usual interval |
 | `run` | `run.gpu_unused` | warn | A task that asked for GPU memory still uses none after 10 minutes (or `settle_window_sec` when longer; not for work inside WSL, which tq cannot measure): it is likely running on the CPU (once per run) |
 | `run` | `run.gpu_low_util` | warn | A GPU task's utilisation (EMA) stays below `gpu_util_warn_pct` after the settle window (at least 3 minutes; not when its peak VRAM is under 0.5 GiB): the CPU side is the bottleneck (once per run) |
+| `run` | `run.gpu_throttled` | warn | The GPU is at least 50 % busy, but in most samples its power limit was more than 10 % below the default: the run is slower than its utilisation suggests. The computer sets the limit, so a project hears of a given limit once, and again only after a day without it |
 
 **Defaults.** Without configuration the `ui` and `mcp` channels receive `task.failed`, `task.stopped`, `task.frozen`, `task.overdue`, `task.preempted`, and the
 `advice`, `project`, `platform` and `run` groups. Successful tasks are stored but not pushed anywhere. Nothing is written

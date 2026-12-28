@@ -1,6 +1,6 @@
 # tqdaemon
 
-> Local resource-aware task queue: daemon + `tq` CLI + web UI + MCP.
+> Queue for coding agents and long jobs on your own computer: daemon + `tq` CLI + web UI + MCP.
 > YAML jobs with CPU/RAM/GPU admission, checkpoints, and optional remote workers.
 > Not Celery, Kubernetes, CI, or the 2011 rojkov/taskqueue AMQP project.
 

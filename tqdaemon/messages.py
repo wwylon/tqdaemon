@@ -100,6 +100,7 @@ KINDS: dict[str, KindInfo] = {
     "run.progress_stalled": KindInfo("run", "warn", "Run progress stalled"),
     "run.gpu_unused": KindInfo("run", "warn", "GPU task is not using the GPU"),
     "run.gpu_low_util": KindInfo("run", "warn", "GPU task keeps the GPU mostly idle"),
+    "run.gpu_throttled": KindInfo("run", "warn", "GPU power limit is below normal"),
 }
 GROUPS = tuple(sorted({k.group for k in KINDS.values()}))
 

@@ -41,7 +41,7 @@ def test_live_wrapper_checks_create_time_and_command_line(tmp_path: Path) -> Non
     w = _wrapper(tmp_path / "w.log", tmp_path / "w.log.exit", sys.executable, "-c", "import time; time.sleep(30)")
     plain = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
-        wait_until(lambda: adopt.live_wrapper(w.pid, None), timeout=10, msg="wrapper never visible")
+        wait_until(lambda: adopt.live_wrapper(w.pid, None), timeout=120, msg="wrapper never visible")
         ct = psutil.Process(w.pid).create_time()
         assert adopt.live_wrapper(w.pid, ct)
         assert not adopt.live_wrapper(w.pid, ct - 100)  # pid reused by another process
@@ -98,7 +98,6 @@ def _status(db) -> tuple[str, str, int | None]:
     return t, r[0], r[1]
 
 
-@pytest.mark.flaky(since="2026-11-26", reason="fails only in a loaded full run")
 def test_restart_adopts_a_live_run_which_then_completes(tmp_path: Path) -> None:
     gate = tmp_path / "gate"
     db, home, proj = _env(
@@ -107,7 +106,7 @@ def test_restart_adopts_a_live_run_which_then_completes(tmp_path: Path) -> None:
         f"while not pathlib.Path({str(gate)!r}).exists(): time.sleep(0.05)\nprint('100%', flush=True)\n",
     )
     old = _start(db, home, proj)
-    wait_until(lambda: "10%" in old._log_path.read_text(encoding="utf-8"), timeout=20, msg="task never printed")
+    wait_until(lambda: "10%" in old._log_path.read_text(encoding="utf-8"), timeout=120, msg="task never printed")
     # The old daemon exits without stopping the task (tq restart with adopt_on_restart).
     kept = _detach_adoptable_runs({("p", "t"): old})
     assert kept == [("p", "t")] and old.proc.poll() is None
@@ -120,7 +119,7 @@ def test_restart_adopts_a_live_run_which_then_completes(tmp_path: Path) -> None:
     assert _status(db)[:2] == ("running", "running")
 
     gate.write_text("go", encoding="utf-8")
-    wait_until(run.poll, timeout=30, msg="adopted run never finished")
+    wait_until(run.poll, timeout=120, msg="adopted run never finished")
     _collect_finished_runs(db, adopted, home)
     assert _status(db) == ("completed", "completed", 0)
     assert not adopt.exit_file_for(run._log_path).exists()
@@ -132,12 +131,12 @@ def test_run_that_finished_during_the_restart_keeps_its_exit_code(tmp_path: Path
     db, home, proj = _env(tmp_path, "raise SystemExit(5)\n")
     old = _start(db, home, proj)
     exit_file = adopt.exit_file_for(old._log_path)
-    wait_until(exit_file.exists, timeout=30, msg="wrapper never wrote the exit file")
-    wait_until(lambda: not adopt.live_wrapper(old.proc.pid, old._pid_create_time), timeout=10, msg="wrapper lingered")
+    wait_until(exit_file.exists, timeout=120, msg="wrapper never wrote the exit file")
+    wait_until(lambda: not adopt.live_wrapper(old.proc.pid, old._pid_create_time), timeout=120, msg="wrapper lingered")
 
     adopted = adopt_live_runs(db, home, {"p": proj})
     run = adopted[("p", "t")]
-    wait_until(run.poll, timeout=10, msg="adopted finished run never collected")
+    wait_until(run.poll, timeout=120, msg="adopted finished run never collected")
     _collect_finished_runs(db, adopted, home)
     assert _status(db) == ("failed", "failed", 5)  # not a blind 'interrupted'
 
@@ -145,9 +144,9 @@ def test_run_that_finished_during_the_restart_keeps_its_exit_code(tmp_path: Path
 def test_dead_wrapper_without_exit_file_is_still_reaped_as_orphan(tmp_path: Path) -> None:
     db, home, proj = _env(tmp_path, "import time; time.sleep(60)\n")
     old = _start(db, home, proj)
-    wait_until(lambda: adopt.live_wrapper(old.proc.pid, old._pid_create_time), timeout=10, msg="wrapper not up")
+    wait_until(lambda: adopt.live_wrapper(old.proc.pid, old._pid_create_time), timeout=120, msg="wrapper not up")
     old._terminate()  # killed hard (e.g. host reboot): no exit file
-    wait_until(lambda: old.proc.poll() is not None, timeout=20, msg="kill did not land")
+    wait_until(lambda: old.proc.poll() is not None, timeout=120, msg="kill did not land")
     adopt.exit_file_for(old._log_path).unlink(missing_ok=True)
 
     assert adopt_live_runs(db, home, {"p": proj}) == {}
@@ -215,6 +214,6 @@ def test_task_survives_the_daemon_process_exiting_and_is_adopted(tmp_path: Path)
     adopted = adopt_live_runs(db, home, {"p": proj})
     gate.write_text("go", encoding="utf-8")
     run = adopted[("p", "t")]
-    wait_until(run.poll, timeout=30, msg="adopted run never finished")
+    wait_until(run.poll, timeout=120, msg="adopted run never finished")
     _collect_finished_runs(db, adopted, home)
     assert _status(db) == ("completed", "completed", 0)

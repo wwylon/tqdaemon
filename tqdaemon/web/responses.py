@@ -260,13 +260,17 @@ def _live_run_dict(d: dict[str, Any]) -> dict[str, Any]:
         "current_cpu_pct",
         "current_gpu_util_pct",
         "avg_gpu_util_pct",
+        "gpu_power",
         "worker_id",
         "worker_last_seen_age_sec",
         "started_at",
         "log",
         "progress_health",
     )
-    return {k: d[k] for k in keys if k in d and d[k] is not None}
+    out = {k: d[k] for k in keys if k in d and d[k] is not None}
+    if res := _slim_resources(d.get("resources")):
+        out["resources"] = res  # the sidebar adds up the cores in use
+    return out
 
 
 def _history_row_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:

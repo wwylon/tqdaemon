@@ -17,7 +17,7 @@ from typing import Any
 
 from tqdaemon.jsonutil import json_list
 
-SCHEMA_VERSION = 50
+SCHEMA_VERSION = 51
 
 # Queue status ordering (running first ... disabled last); shared by the web queue sort and the
 # matching expression index so SQLite can use the index (the expression must match exactly).
@@ -208,6 +208,7 @@ CREATE TABLE IF NOT EXISTS runs (
     peak_cpu_pct    REAL,
     cpu_seconds     REAL,
     gpu_busy_seconds REAL,
+    gpu_power_json  TEXT,  -- see tqdaemon.gpu_power; NULL = not measured
     worker_id       TEXT,
     last_error_code TEXT,
     lease_expires_at TEXT,
@@ -244,7 +245,10 @@ CREATE TABLE IF NOT EXISTS resource_history (
     cpu_pct REAL,
     ram_gib REAL,
     vram_gib REAL,
-    gpu_util_pct REAL
+    gpu_util_pct REAL,
+    power_w REAL,
+    power_limit_w REAL,
+    gpu_clock_mhz REAL
 );
 
 -- Schema 49: one row a minute of what the host reports (tqdaemon.host_signals); no program names.
@@ -875,7 +879,9 @@ def _open_db_impl(db_path: Path, *, migrate: bool = True) -> sqlite3.Connection:
 
         # Resource history — GPU util samples (nullable for older rows)
         rh_cols = {row["name"] for row in conn.execute("PRAGMA table_info(resource_history)").fetchall()}
-        _ensure_col(conn, rh_cols, "resource_history", "gpu_util_pct", "REAL")
+        for name in ("gpu_util_pct", "power_w", "power_limit_w", "gpu_clock_mhz"):
+            _ensure_col(conn, rh_cols, "resource_history", name, "REAL")
+        _ensure_col(conn, columns, "runs", "gpu_power_json", "TEXT")  # schema 51
         _add_measured_usage(conn, columns)
 
         cursor = conn.execute("PRAGMA table_info(tasks)")

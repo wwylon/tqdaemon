@@ -4,7 +4,7 @@
   <Repository>OWNER/tqdaemon</Repository>
   <Registry>https://hub.docker.com/r/OWNER/tqdaemon</Registry>
   <Network>bridge</Network>
-  <Overview>Local resource-aware task queue: jobs start only when CPU, RAM, VRAM and GPU temperature allow. Web UI, CLI, MCP.</Overview>
+  <Overview>Queue for coding agents and long jobs: each starts only when CPU, RAM, VRAM and GPU temperature allow. Web UI, CLI, MCP.</Overview>
   <Category>Tools:</Category>
   <WebUI>http://[IP]:[PORT:8765]/</WebUI>
   <Support>https://github.com/wwylon/tqdaemon/issues</Support>

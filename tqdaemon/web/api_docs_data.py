@@ -154,7 +154,7 @@ ENDPOINTS: list[dict[str, Any]] = [
     _e(
         "GET",
         "/api/runs/<run_id>",
-        "One run: status, peaks, metrics, the args/env-name snapshot taken at start, and an `anomaly` block (peaks/wall above 1.5x the p95 of the last 20 completed runs)",
+        "One run: status, peaks, metrics, the args/env-name snapshot taken at start, and an `anomaly` block (peaks/wall above 1.5x the p95 of the last 20 completed runs). GPU runs: `throttled_sec` per reason, `avg_power_w`, `power_limit_w` (lowest seen), `power_default_w`; null when not measured",
     ),
     _e(
         "GET",
@@ -537,7 +537,11 @@ ENDPOINTS: list[dict[str, Any]] = [
         "Worker replaces its credential hash (old hash and active session required)",
     ),
     _e("POST", "/api/project/stop-all/<project>", "Stop every running task of a project (audited)"),
-    _e("GET", "/api/runs/<run_id>/history", "Resource history samples for a run"),
+    _e(
+        "GET",
+        "/api/runs/<run_id>/history",
+        "Resource samples of a run: CPU, RAM, VRAM, GPU use, power, power limit and clock",
+    ),
     _e("GET", "/api/worker/projects", "Worker: project config snapshot"),
     _e("GET", "/api/sync/fingerprint/<project>", "Allowlisted tree fingerprint for worker file sync"),
     _e("GET", "/api/sync/manifest/<project>", "Allowlisted file manifest for worker file sync"),

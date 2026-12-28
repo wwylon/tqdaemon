@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from tests.helpers.master_worker import seed_queued_task, seed_worker
-from tqdaemon import cli
+from tqdaemon import cli, doctor_checks, resources
 from tqdaemon.doctor_checks import propose_remediations, run_checks
 
 
@@ -84,3 +87,43 @@ def test_legacy_max_concurrent_tasks_is_flagged(tmp_path: Path) -> None:
     db.close()
     by = {c["name"]: c for c in run_checks(tmp_path)["checks"]}
     assert by["limits"]["level"] == "warn" and "max_running_tasks=3" in by["limits"]["detail"]
+
+
+@pytest.mark.parametrize(
+    "daemon,level,text",
+    [
+        ({"nvml": "missing"}, "warn", "pip install nvidia-ml-py"),
+        ({"nvml": "failed"}, "warn", "does not load"),
+        ({"nvml": "ok"}, "ok", "in use"),
+        ({"nvml": "off"}, "ok", "TQ_NO_NVML"),
+        ({}, None, ""),  # a daemon from before this check
+    ],
+)
+def test_nvml_check_reports_the_daemons_answer(monkeypatch, daemon, level, text) -> None:
+    monkeypatch.setattr(doctor_checks, "resolve_nvidia_smi", lambda: "nvidia-smi")
+    checks: list = []
+    doctor_checks._check_nvml(os.getpid(), daemon, checks)
+    assert [c["level"] for c in checks] == ([level] if level else [])
+    assert not checks or text in checks[0]["detail"]
+
+
+def test_nvml_check_without_daemon_or_gpu(monkeypatch) -> None:
+    monkeypatch.setattr(doctor_checks, "nvml_status", lambda: "missing")
+    monkeypatch.setattr(doctor_checks, "resolve_nvidia_smi", lambda: "nvidia-smi")
+    checks: list = []
+    doctor_checks._check_nvml(None, {}, checks)
+    assert checks[0]["level"] == "warn"
+    monkeypatch.setattr(doctor_checks, "resolve_nvidia_smi", lambda: None)
+    doctor_checks._check_nvml(None, {}, checks)
+    assert len(checks) == 1  # no NVIDIA driver: nothing to say
+
+
+def test_nvml_status_tells_missing_from_failed(monkeypatch) -> None:
+    monkeypatch.delenv("TQ_NO_NVML", raising=False)
+    monkeypatch.setattr(resources, "_nvml", lambda: None)
+    monkeypatch.setattr(resources.importlib.util, "find_spec", lambda name: None)
+    assert resources.nvml_status() == "missing"
+    monkeypatch.setattr(resources.importlib.util, "find_spec", lambda name: object())
+    assert resources.nvml_status() == "failed"
+    monkeypatch.setenv("TQ_NO_NVML", "1")
+    assert resources.nvml_status() == "off"

@@ -1241,12 +1241,14 @@ def _enforce_stops_and_caps(conn, active_runs: dict, home: Path, suspend_grace: 
                 )
 
 
-def _gpu_message(conn, home: Path, key, run, kind: str, title: str, summary: str, body: str) -> None:
-    """A GPU health warning as a project message, once per run. Never raises."""
+def _gpu_message(
+    conn, home: Path, key, run, kind: str, title: str, summary: str, body: str, *, dedupe: str | None = None
+) -> None:
+    """A GPU health warning as a project message, once per run (or per ``dedupe``). Never raises."""
     try:
         emit_message(
             home, kind, key[0], task_id=key[1], run_id=run.run_id, title=title, summary=summary, body=body,
-            dedupe_key=f"{kind}:{run.run_id}", conn=conn,
+            dedupe_key=f"{kind}:{dedupe or run.run_id}", conn=conn,
         )  # fmt: skip
     except Exception:  # noqa: BLE001 - messaging must never break the heartbeat
         _log.debug("GPU message failed", exc_info=True)
@@ -1259,6 +1261,8 @@ GPU_CHECK_MIN_SEC = 180.0
 GPU_UNUSED_MIN_SEC = 600.0
 # Below this peak VRAM a mostly idle GPU is normal (a tiny model) and nothing can be done about it.
 GPU_LOW_UTIL_MIN_VRAM_GIB = 0.5
+# A GPU at least this busy should run at full power.
+GPU_BUSY_UTIL_PCT = 50.0
 
 
 def _uses_wsl(run: Any) -> bool:
@@ -1288,6 +1292,35 @@ def _warn_gpu_unused(conn, home: Path, key: RunKey, run: Any, gpu_requested_gib:
         f"peak VRAM {run.peak_vram_gib:.3f} GiB after {_fmt_duration(run.elapsed_sec())}: "
         "it is likely running on the CPU",
         "Check that CUDA is available to the task (driver, torch build, device selection).",
+    )  # fmt: skip
+
+
+def _warn_lowered_power_limit(conn, home: Path, key: RunKey, run: Any) -> None:
+    """Busy GPU under a lowered power limit: utilisation looks fine and the work takes up to twice as long.
+
+    The cause is the computer, not the task: a project hears of a given limit once, and again only after a day
+    without it.
+    """
+    power = getattr(run, "gpu_power", None)
+    if power is None or getattr(run, "_gpu_power_warned", False):
+        return
+    if run.gpu_util_ema is None or run.gpu_util_ema < GPU_BUSY_UTIL_PCT or (low := power.lowered_limit()) is None:
+        return
+    run._gpu_power_warned = True
+    limit, default = low
+    print(
+        f"[queue] {_ts()} WARN {task_key(*key)} GPU busy ({run.gpu_util_ema:.0f}%) but its power limit is "
+        f"{limit:g} W instead of {default:g} W: expect a slower run",
+        flush=True,
+    )
+    _gpu_message(
+        conn, home, key, run, "run.gpu_throttled",
+        f"GPU power limit is {limit:g} W instead of {default:g} W",
+        f"{key[1]} keeps the GPU {run.gpu_util_ema:.0f}% busy, but the card may use less power than normal: "
+        "the run takes longer than its utilisation suggests",
+        "The computer sets this limit, not the task. On a laptop check the power or thermal mode, the charger and "
+        "the temperature. `tq metrics <project/task>` shows the limit and the slowed-down time of a run.",
+        dedupe=f"{limit:.0f}",
     )  # fmt: skip
 
 
@@ -1343,10 +1376,8 @@ def _heartbeat_and_sanity(
                     f"{run.gpu_util_ema:.1f}% < {gpu_util_warn_pct:.0f}% threshold "
                     f"(peak_vram={run.peak_vram_gib:.2f} GiB, "
                     f"elapsed={_fmt_duration(run.elapsed_sec())}). "
-                    "Possible causes: data not in mmap/pinned format, "
-                    "small batch size causing CPU-GPU sync overhead, "
-                    "inefficient kernel (e.g. non-contiguous tensors, "
-                    "Python-loop ops). Check DataLoader num_workers and pin_memory.",
+                    "Try a larger batch, or keep the data in RAM or on the GPU; then look for Python loops "
+                    "between GPU calls, pinned memory and, if spare cores exist, more loader processes.",
                     flush=True,
                 )
                 _gpu_message(
@@ -1354,9 +1385,11 @@ def _heartbeat_and_sanity(
                     f"{key[1]}: GPU busy only {run.gpu_util_ema:.0f}% of the time",
                     f"below {gpu_util_warn_pct:.0f}% after {_fmt_duration(run.elapsed_sec())} "
                     f"(peak VRAM {run.peak_vram_gib:.2f} GiB): the CPU side is the bottleneck",
-                    "Typical causes: data loading (DataLoader num_workers, pin_memory), small batches, "
-                    "Python loops between GPU calls, or a task running at low CPU priority.",
+                    "Try first: a larger batch, or the data kept in RAM or on the GPU. Other causes: Python loops "
+                    "between GPU calls, unpinned memory, a task running at low CPU priority. More loader processes "
+                    "help only when CPU cores are free.",
                 )  # fmt: skip
+            _warn_lowered_power_limit(conn, home, key, run)
         # RSS trend detection: warn if RSS is growing faster than threshold
         # after ram_settle_sec (default 30 min). Using a longer window than
         # GPU settle_sec (3 min) because:

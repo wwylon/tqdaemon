@@ -9,44 +9,59 @@
 [![Latest tag](https://img.shields.io/github/v/tag/wwylon/tqdaemon?label=version)](https://github.com/wwylon/tqdaemon/tags)
 [![tqdaemon MCP server](https://glama.ai/mcp/servers/wwylon/tqdaemon/badges/score.svg)](https://glama.ai/mcp/servers/wwylon/tqdaemon)
 
-![tqdaemon — مهام محلية ووكلاء وعمال](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/demo.gif)
+**يشغّل وكيل البرمجة لديك بناءً مدته 40 دقيقة ومجموعة اختبارات وتدريب نموذج في وقت واحد.** يضعها tqdaemon في طابور على
+حاسوبك، ويبدأ كل مهمة عندما تتوفر لها الموارد، ويخبر الوكيل عند انتهائها.
 
-**tqdaemon** يشغّل المهام الطويلة على أجهزتك دون إنهاكها.
-تصف كل مهمة في YAML. يعمل **daemon** محلي ويبدأ العمل فقط عند توفر
-CPU وRAM وذاكرة GPU كافية. راقب التقدّم عبر **واجهة ويب** أو CLI **`tq`**
-أو وكيل ترميز بالذكاء الاصطناعي (**MCP**).
+![صفحة tqdaemon: البناء والاختبارات قيد التشغيل ومهام GPU تنتظر الذاكرة](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/demo.gif)
 
-ليس Celery أو Kubernetes أو CI. وليس مشروع AMQP/Debian القديم من 2011
-[rojkov/taskqueue](https://github.com/rojkov/taskqueue) (simpletaskqueue).
-مقارنة مع cron وCelery وSlurm وRay وغيرها (بالإنجليزية): [docs/comparison.md](docs/comparison.md).
+مجاني ومفتوح المصدر، يعمل على Windows وLinux، وبلا حساب. **[tqdaemon.dev](https://tqdaemon.dev/)** · [أدلة (بالإنجليزية)](https://tqdaemon.dev/guides/) ·
+[مقارنة مع cron وCelery وSlurm وغيرها (بالإنجليزية)](docs/comparison.md)
 
-## لماذا
+## أول مهمة في دقيقة
 
-- قبول المهام حسب الموارد (CPU / RAM / GPU) محلياً أو على عمال بعُدين
-- YAML مع نقاط حفظ وتبعيات وأولويات ورموز أخطاء مستقرة
-- مخصّص للوكلاء: إرسال وانتظار وتشخيص عبر MCP
-- محلي أولاً — بلا حساب SaaS سحابي
-
-## أفضل بداية: اطلب من الوكيل
-
-اطلب من وكيلك (Cursor أو Claude Code وغيرهما) استخدام **tqdaemon** للمهام
-الطويلة: إعداد MCP (`tq mcp`) وإرسال YAML و`wait_for_task` بدل حجب المحادثة.
-الإعداد: **[docs/mcp.md](docs/mcp.md)**.
-
-## التثبيت
-
-**المتطلبات:** Python **3.12+** و[Git](https://git-scm.com/) و[`uv`](https://docs.astral.sh/uv/).
-
-```powershell
-git clone https://github.com/wwylon/tqdaemon.git
-cd tqdaemon
-uv sync
-uv run tq doctor
-uv run tq start
+```bash
+uv tool install tqdaemon          # pipx install tqdaemon
+cd path/to/your/project
+tq init                           # يسجّل هذا المجلد كمشروع
+tq start                          # يشغّل daemon؛ الصفحة: http://127.0.0.1:8765
 ```
 
-افتح **http://127.0.0.1:8765**. مثال:
-[`examples/minimal`](examples/minimal/).
+**مع وكيل برمجة.** لـ Claude Code:
+
+```bash
+claude mcp add tqdaemon --scope user -- tq mcp
+```
+
+ثم اطلب منه وضع عمليات البناء والاختبارات الطويلة في الطابور. وكلاء آخرون: [docs/mcp.md](docs/mcp.md).
+
+**من سطر الأوامر:**
+
+```bash
+tq run --ram 8 --vram 4 -- python train.py
+tq why <project>/<task>           # ماذا تنتظر؟
+```
+
+## ما الذي تحصل عليه
+
+### المهام تنتظر بدل أن تنهار
+
+لا تبدأ المهمة إلا عندما يتوفر لها المعالج والذاكرة وذاكرة GPU. وإن لم تتوفر، ترى ما الذي تنتظره.
+
+![المهام تنتظر بدل أن تنهار](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/screens/why.png)
+
+### تعرف متى تنتهي
+
+كل المشاريع على خط زمني واحد مع الخطة المتوقعة.
+
+![تعرف متى تنتهي](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/screens/timeline.png)
+
+[كل الميزات (بالإنجليزية)](docs/features.md)
+
+## هل يناسبك؟
+
+**نعم،** إذا كانت المهام الطويلة أو مهام GPU أو وكلاء البرمجة تتشارك حاسوباً واحداً.
+
+**لا،** إذا كنت تحتاج طابور مهام داخل تطبيق ويب، أو مجدولاً لعنقود حواسيب، أو CI.
 
 ## التوثيق
 
@@ -57,10 +72,9 @@ uv run tq start
 
 **متقدم:** [Security](docs/security.md) · [Task standards](docs/task_standards.md) · [Scheduler](docs/scheduler.md) · [Workers](docs/WORKER_SETUP.md)
 
-## الشفافية
+## الخصوصية
 
-لا نرسل بيانات استخدام خفية. الإشارات العامة: نجوم GitHub؛ وبعد نشر PyPI
-عدادات التحميل العامة. التفاصيل: [docs/security.md](docs/security.md#privacy--telemetry).
+لا يرسل tqdaemon أي شيء إلى الخارج ويعمل دون إنترنت. التفاصيل: [docs/security.md](docs/security.md#privacy--telemetry).
 
 ## الرخصة
 

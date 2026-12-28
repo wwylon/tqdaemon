@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guides for tqdaemon: agents, memory and night jobs</title>
+  <meta name="description" content="Short guides with commands you can copy: long builds with Claude Code, jobs that run out of memory, and jobs that run only at night.">
+  <meta property="og:title" content="Guides for tqdaemon: agents, memory and night jobs">
+  <meta property="og:description" content="Short guides with commands you can copy: long builds with Claude Code, jobs that run out of memory, and jobs that run only at night.">
+  <meta property="og:image" content="https://tqdaemon.dev/social.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="tqdaemon: Let your agents start long jobs. Not all at once.">
+  <meta property="og:url" content="https://tqdaemon.dev/guides/">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#fafaf7">
+  <link rel="icon" type="image/png" href="/icon.png">
+  <link rel="canonical" href="https://tqdaemon.dev/guides/">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="wrap top">
+    <a class="logo" href="/"><img src="/icon.png" alt="" width="32" height="32">tqdaemon</a>
+    <nav><a href="/guides/" aria-current="page">Guides</a><a href="https://github.com/wwylon/tqdaemon/tree/main/docs">Docs</a><a href="https://github.com/wwylon/tqdaemon">GitHub</a></nav>
+  </header>
+  <main>
+    <section class="wrap hero">
+      <h1>Guides</h1>
+      <p class="lede">Short, one problem each, with commands you can copy.</p>
+      <a class="first g380" href="/guides/claude-code-long-builds.html">
+        <span class="text"><strong>Let Claude Code run long builds</strong><span>Your agent hands the build over, keeps working and comes back when it is done. Start here if you use Claude Code or Cursor.</span><em>Read the guide</em></span>
+        <img class="shot" src="/screens/queue.png" width="1600" height="1000" alt="Queue page with builds running and jobs waiting" style="width:100%;height:auto">
+      </a>
+    </section>
+    <section class="wrap stack">
+      <h2>Memory and GPU</h2>
+      <div class="grid g280">
+        <a class="card" href="/guides/oom-killed-overnight-jobs.html"><strong>Stop overnight jobs from crashing</strong><span>Two trainings, a local model and a test suite on one computer, without running out of memory.</span><em>Read the guide</em></a>
+        <a class="card" href="/guides/run-jobs-at-night.html"><strong>Run heavy jobs only at night</strong><span>Give a job hours, for example 22:00 to 07:00. It waits until then.</span><em>Read the guide</em></a>
+      </div>
+    </section>
+    <section class="wrap section stack" style="padding-bottom:var(--gap)">
+      <h2>Reference</h2>
+      <div class="grid g280">
+        <a class="card" href="https://github.com/wwylon/tqdaemon/blob/main/docs/comparison.md"><strong>How it compares</strong><span>With timers, message-based queues and cluster schedulers, by what they do.</span><em>Read on GitHub</em></a>
+        <a class="card" href="https://github.com/wwylon/tqdaemon/blob/main/docs/features.md"><strong>All features</strong><span>Everything it can do, with a short example each.</span><em>Read on GitHub</em></a>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <span>Free and open source, MIT licence</span>
+    <span>No account. The program sends nothing out.</span>
+  </footer>
+</body>
+</html>

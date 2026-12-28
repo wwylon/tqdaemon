@@ -3,63 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>tqdaemon — too many jobs? Let them queue.</title>
-  <meta name="description" content="Run long jobs overnight, restart them, and never run out of CPU, RAM or GPU — on your own machine. Free, open-source, local-first job queue.">
-  <meta property="og:title" content="tqdaemon — too many jobs? Let them queue.">
-  <meta property="og:description" content="Run long jobs overnight, restart them, and never run out of CPU, RAM or GPU — on your own machine.">
+  <title>tqdaemon: let your coding agents start long jobs, not all at once</title>
+  <meta name="description" content="tqdaemon queues builds, tests and training runs on your own computer. Each one starts when there is enough CPU, memory and GPU, and your agent hears when it is done.">
+  <meta property="og:title" content="tqdaemon: let your coding agents start long jobs, not all at once">
+  <meta property="og:description" content="tqdaemon queues builds, tests and training runs on your own computer. Each one starts when there is enough CPU, memory and GPU, and your agent hears when it is done.">
   <meta property="og:image" content="https://tqdaemon.dev/social.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="tqdaemon: Let your agents start long jobs. Not all at once.">
   <meta property="og:url" content="https://tqdaemon.dev/">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="tqdaemon — too many jobs? Let them queue.">
-  <meta name="twitter:description" content="Run long jobs overnight, restart them, and never run out of CPU, RAM or GPU — on your own machine.">
-  <meta name="twitter:image" content="https://tqdaemon.dev/social.jpg">
   <meta name="theme-color" content="#fafaf7">
-  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="icon" type="image/png" href="/icon.png">
   <link rel="canonical" href="https://tqdaemon.dev/">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
-  <style>
-    :root {
-      --bg: #fafaf7; --ink: #16161a; --muted: #55555e; --soft: #6b6b73;
-      --line: #d9d9d2; --panel: #ecebe4; --accent: #e8590c; --accent-text: #c2410c;
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg); color: var(--ink); font-family: Inter, "Segoe UI", system-ui, sans-serif; line-height: 1.5; }
-    a { color: var(--accent-text); }
-    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
-    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 24px; }
-    .logo { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; letter-spacing: -0.02em; color: var(--ink); text-decoration: none; }
-    .logo img { width: 32px; height: 32px; border-radius: 8px; }
-    .btn-ghost { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); text-decoration: none; font-weight: 600; font-size: 15px; }
-    .btn-ghost:hover { border-color: var(--ink); }
-    .hero { padding-block: 88px 72px; text-align: center; }
-    h1 { margin: 0 auto 24px; max-width: 16ch; font-weight: 800; font-size: clamp(44px, 7vw, 72px); line-height: 1.02; letter-spacing: -0.045em; }
-    h1 span { color: var(--accent); }
-    .lede { margin: 0 auto 40px; max-width: 34ch; font-size: clamp(18px, 2.2vw, 22px); color: var(--muted); }
-    .install { display: inline-flex; align-items: center; gap: 16px; max-width: 100%; padding: 10px 10px 10px 20px; background: var(--ink); color: var(--bg); border-radius: 12px; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 16px; }
-    .install button { min-height: 44px; padding: 0 16px; background: var(--accent); border: 0; border-radius: 8px; color: #fff; font: 600 15px Inter, sans-serif; cursor: pointer; }
-    .install button:hover { background: #c2410c; }
-    .proof { margin: 20px 0 0; font-size: 15px; color: var(--soft); }
-    .proof strong { color: var(--ink); }
-    .demo { padding-bottom: 96px; }
-    .demo img { display: block; width: 100%; height: auto; border-radius: 18px; border: 1px solid var(--line); background: var(--panel); }
-    .benefits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 40px; padding-bottom: 112px; }
-    .benefits h2 { margin: 0 0 8px; font-size: 22px; letter-spacing: -0.02em; }
-    .benefits p { margin: 0; font-size: 17px; color: var(--muted); }
-    .cta { background: var(--ink); color: var(--bg); text-align: center; padding-block: 88px; }
-    .cta h2 { margin: 0 0 28px; font-weight: 800; font-size: clamp(32px, 5vw, 44px); letter-spacing: -0.035em; }
-    .cta a { display: inline-flex; align-items: center; min-height: 52px; padding: 0 28px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 700; font-size: 17px; text-decoration: none; }
-    .cta a:hover { background: #c2410c; }
-    .faq { padding-block: 56px; }
-    .faq h2 { margin: 0 0 20px; font-weight: 800; font-size: clamp(26px, 4vw, 34px); letter-spacing: -0.03em; }
-    .faq details { border-top: 1px solid var(--soft); padding: 14px 0; }
-    .faq summary { cursor: pointer; font-weight: 700; font-size: 18px; }
-    .faq p { margin: 10px 0 0; color: var(--muted); font-size: 17px; }
-    footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; padding-block: 28px; font-size: 14px; color: var(--soft); }
-    footer nav { display: flex; gap: 20px; }
-  </style>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
   <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -69,23 +30,33 @@
       "name": "tqdaemon",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Windows, Linux",
-      "description": "Local job and agent queue that starts each job only when CPU, RAM, GPU memory and GPU temperature allow. CLI, web UI and MCP server.",
+      "description": "Job queue for coding agents and long jobs on your own computer. Starts each job when CPU, memory and GPU memory are free. Command line, web page and MCP server.",
       "url": "https://tqdaemon.dev/",
+      "image": "https://tqdaemon.dev/social.jpg",
+      "screenshot": [
+        "https://tqdaemon.dev/screens/queue.png",
+        "https://tqdaemon.dev/screens/timeline.png"
+      ],
       "downloadUrl": "https://pypi.org/project/tqdaemon/",
       "license": "https://opensource.org/licenses/MIT",
-      "codeRepository": "https://github.com/wwylon/tqdaemon",
+      "sameAs": [
+        "https://github.com/wwylon/tqdaemon"
+      ],
       "offers": {
         "@type": "Offer",
         "price": "0",
         "priceCurrency": "USD"
       },
       "featureList": [
-        "Starts jobs only when RAM and VRAM fit",
-        "GPU temperature limit",
-        "Night-only run windows",
-        "Checkpoint and restart",
-        "Automatic queue ordering",
         "MCP server for coding agents",
+        "Starts jobs only when memory and GPU memory fit",
+        "Says why a job is waiting",
+        "Timeline with expected start and end",
+        "Checkpoint and restart",
+        "Put one project first",
+        "Night-only jobs",
+        "GPU temperature limit",
+        "Charts of any number a job prints",
         "Alerts to Telegram, Slack and Discord"
       ]
     },
@@ -94,10 +65,26 @@
       "mainEntity": [
         {
           "@type": "Question",
-          "name": "Do I need Redis, Celery or a cluster?",
+          "name": "Does it send anything out?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. tqdaemon is one local daemon with a SQLite file in your home folder. Jobs are YAML files or one-line tq run commands. There is no broker, no account and no network service to run."
+            "text": "No. It runs on your computer, keeps everything in one folder and works offline. Alerts to your phone or chat are off until you set them up."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What does it cost?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Nothing. It is open source under the MIT licence."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which agents can use it?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Any agent that supports MCP, such as Claude Code or Cursor. People can use the command line or the web page."
           }
         },
         {
@@ -105,7 +92,7 @@
           "name": "Does it work on Windows?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. It is developed on Windows 11 and also runs on Linux. macOS installs but the daemon has not been run there yet."
+            "text": "Yes. It is developed on Windows 11 and also runs on Linux. It has not been tried on a Mac yet."
           }
         },
         {
@@ -113,15 +100,15 @@
           "name": "What does it do about GPU memory and heat?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "A job declares the RAM and GPU memory it needs and starts only when that fits what is actually free. Settings can also hold new GPU jobs while a GPU is above a temperature you choose."
+            "text": "A job says how much memory and GPU memory it needs and starts only when that much is free. You can also hold new GPU jobs while a card is above a temperature you choose."
           }
         },
         {
           "@type": "Question",
-          "name": "Can my coding agent use it?",
+          "name": "Do I need Redis, Celery or a cluster?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. It has an MCP server: an agent such as Claude Code or Cursor can submit a long job, wait for it, and get a structured reason when it cannot start."
+            "text": "No. It is one program that keeps its data in one folder. Jobs are small text files or one-line commands."
           }
         }
       ]
@@ -131,68 +118,108 @@
   </script>
 </head>
 <body>
-  <header class="wrap">
-    <a class="logo" href="/"><img src="icon.png" alt="" width="32" height="32">tqdaemon</a>
-    <a class="btn-ghost" href="https://github.com/wwylon/tqdaemon">GitHub</a>
+  <header class="wrap top">
+    <a class="logo" href="/"><img src="/icon.png" alt="" width="32" height="32">tqdaemon</a>
+    <nav><a href="/guides/">Guides</a><a href="https://github.com/wwylon/tqdaemon/tree/main/docs">Docs</a><a href="https://github.com/wwylon/tqdaemon">GitHub</a></nav>
   </header>
-
   <main>
     <section class="wrap hero">
-      <h1>Too many jobs? <span>Let them queue.</span></h1>
-      <p class="lede">Run long jobs overnight, restart them, and never run out of CPU, RAM or GPU — on your own machine.</p>
-      <div class="install">
-        <code id="cmd">pipx install tqdaemon</code>
-        <button type="button" id="copy" aria-label="Copy install command">Copy</button>
+      <h1>Let your agents start long jobs. <span>Not all at once.</span></h1>
+      <p class="lede">tqdaemon queues builds, tests and training runs on your own computer. Each one starts when there is enough CPU, memory and GPU, and your agent hears when it is done.</p>
+      <div class="grid g380 cmds">
+        <div class="cmd">1. Install<div><code>uv tool install tqdaemon</code><button type="button">Copy</button></div></div>
+        <div class="cmd">2. Connect Claude Code<div><code>claude mcp add tqdaemon --scope user -- tq mcp</code><button type="button">Copy</button></div></div>
       </div>
-      <p class="proof">Free · open source · <strong>built by a developer who has run 2,000+ jobs through it</strong></p>
+      <p class="small">Then <a href="https://github.com/wwylon/tqdaemon#first-job-in-a-minute">add your first project</a>. Free and open source. <strong>Over 7,000 job runs on the author's own computer.</strong></p>
     </section>
 
     <section class="wrap demo">
-      <img src="https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/demo.gif" alt="tqdaemon web UI showing running and queued jobs with CPU, RAM and GPU capacity" loading="lazy">
+      <a class="shot" href="/demo.gif"><img src="/demo.gif" width="1080" height="675" alt="The tqdaemon web page: a build, a test suite and a training run in progress, GPU jobs waiting for memory"></a>
     </section>
 
-    <section class="wrap benefits">
-      <div>
-        <h2>Runs while you sleep</h2>
-        <p>Queue tonight's work. It starts each job as soon as there's room.</p>
+    <section class="band">
+      <div class="wrap grid g380">
+        <div class="text">
+          <h2>Your agent stops babysitting</h2>
+          <p>A 40-minute build blocks the chat, or runs into the next one. With tqdaemon the agent hands it over and waits for one answer.</p>
+          <p>If a job can't start yet, the agent gets the reason in plain words, so it doesn't guess or try again and again.</p>
+          <a href="/guides/claude-code-long-builds.html">Set it up with Claude Code or Cursor</a>
+        </div>
+      <figure class="chat">
+        <div><b>You</b>Build the release, run all tests and train the small model.</div>
+        <div class="a"><b>Agent</b>submit_task build-release<br>submit_task test-suite<br>submit_task train-small</div>
+        <div class="t"><b>tqdaemon</b>build-release and test-suite started.<br>train-small waits: needs 10 GB GPU memory, 4 GB is free.</div>
+        <div class="a"><b>Agent</b>wait_for_task build-release</div>
+        <div class="t"><b>tqdaemon</b>build-release completed after 38 min.</div>
+        <figcaption>Example</figcaption>
+      </figure>
       </div>
-      <div>
-        <h2>Survives restarts</h2>
-        <p>Restart your agent harness or terminal — jobs keep running. Failed ones resume from a checkpoint.</p>
+    </section>
+
+    <section class="wrap section stack">
+      <h2>How it works</h2>
+      <div class="grid g280">
+        <div class="step"><div><h3>Say what a job needs</h3><p>A command, plus memory and GPU memory. Your agent can fill this in.</p></div><code>tq run --ram 8 --vram 4 -- python train.py</code></div>
+        <div class="step"><div><h3>It starts when it fits</h3><p>tqdaemon looks at what is free right now and at what the job used last time.</p></div><code>tq why ml-lab/train-small</code></div>
+        <div class="step"><div><h3>It survives a stop</h3><p>Jobs that save their progress continue from there after a restart.</p></div><code>tq retry ml-lab/train-small</code></div>
       </div>
-      <div>
-        <h2>Never overloads</h2>
-        <p>Each job waits until enough CPU, memory and GPU is free.</p>
+    </section>
+
+    <section class="wrap section stack">
+      <h2>See what your computer is busy with</h2>
+      <div class="grid g420">
+        <div class="fig"><div><h3>Why is it waiting?</h3><p>Every waiting job says what it needs and how much of it is free.</p></div><a class="shot" href="/screens/why.png"><img src="/screens/why.png" width="1040" height="594" alt="The answer for a waiting job: it needs 6 GiB of GPU memory and 1.8 GiB is free" loading="lazy"></a></div>
+        <div class="fig"><div><h3>What runs when?</h3><p>What is running now, and the expected plan for every project.</p></div><a class="shot" href="/screens/timeline.png"><img src="/screens/timeline.png" width="1600" height="752" alt="Timeline: running jobs and the expected start and end of the waiting ones" loading="lazy"></a></div>
+        <div class="fig"><div><h3>Faster than last week?</h3><p>Any number a job prints becomes a chart, next to its earlier runs.</p></div><a class="shot" href="/screens/metrics.png"><img src="/screens/metrics.png" width="1600" height="856" alt="Chart of passed tests over time, this run above the previous one" loading="lazy"></a></div>
+        <div class="fig"><div><h3>Which project goes first?</h3><p>Move one project ahead for a while. Running jobs are not stopped.</p></div><a class="shot" href="/screens/steering.png"><img src="/screens/steering.png" width="1600" height="658" alt="Four projects with a level each: first, normal, throttle, when idle" loading="lazy"></a></div>
+      </div>
+    </section>
+
+    <section class="wrap section stack">
+      <h2>Compared with starting jobs yourself</h2>
+      <div class="grid g380">
+        <div class="cmp"><h3>By hand or on a timer</h3><ul><li>Two big jobs start together and one crashes</li><li>A failed job is noticed the next morning</li><li>The agent waits, or starts everything again</li><li>Nobody knows how long the rest will take</li></ul></div>
+        <div class="cmp yes"><h3>With tqdaemon</h3><ul><li>The second job waits until there is room</li><li>You get a message on your phone if you want one</li><li>The agent gets one answer: done, failed or why not yet</li><li>You see the expected end of every job</li></ul></div>
+      </div>
+      <a href="https://github.com/wwylon/tqdaemon/blob/main/docs/comparison.md">Compared with cron, Celery, Slurm and others</a>
+    </section>
+
+    <section class="wrap section stack">
+      <h2>Guides</h2>
+      <div class="grid g280">
+        <a class="card" href="/guides/claude-code-long-builds.html"><strong>Let Claude Code run long builds</strong><span>Your agent hands the build over, keeps working and comes back when it is done.</span><em>Read the guide</em></a>
+        <a class="card" href="/guides/oom-killed-overnight-jobs.html"><strong>Stop overnight jobs from crashing</strong><span>Two trainings, a local model and a test suite on one computer, without running out of memory.</span><em>Read the guide</em></a>
+        <a class="card" href="/guides/run-jobs-at-night.html"><strong>Run heavy jobs only at night</strong><span>Give a job hours, for example 22:00 to 07:00. It waits until then.</span><em>Read the guide</em></a>
       </div>
     </section>
 
     <section class="wrap faq">
       <h2>Questions</h2>
-      <details><summary>Do I need Redis, Celery or a cluster?</summary><p>No. tqdaemon is one local daemon with a SQLite file in your home folder. Jobs are YAML files or one-line tq run commands. There is no broker, no account and no network service to run.</p></details>
-      <details><summary>Does it work on Windows?</summary><p>Yes. It is developed on Windows 11 and also runs on Linux. macOS installs but the daemon has not been run there yet.</p></details>
-      <details><summary>What does it do about GPU memory and heat?</summary><p>A job declares the RAM and GPU memory it needs and starts only when that fits what is actually free. Settings can also hold new GPU jobs while a GPU is above a temperature you choose.</p></details>
-      <details><summary>Can my coding agent use it?</summary><p>Yes. It has an MCP server: an agent such as Claude Code or Cursor can submit a long job, wait for it, and get a structured reason when it cannot start.</p></details>
+      <details open><summary>Does it send anything out?</summary><p>No. It runs on your computer, keeps everything in one folder and works offline. Alerts to your phone or chat are off until you set them up.</p></details>
+      <details><summary>What does it cost?</summary><p>Nothing. It is open source under the MIT licence.</p></details>
+      <details><summary>Which agents can use it?</summary><p>Any agent that supports MCP, such as Claude Code or Cursor. People can use the command line or the web page.</p></details>
+      <details><summary>Does it work on Windows?</summary><p>Yes. It is developed on Windows 11 and also runs on Linux. It has not been tried on a Mac yet.</p></details>
+      <details><summary>What does it do about GPU memory and heat?</summary><p>A job says how much memory and GPU memory it needs and starts only when that much is free. You can also hold new GPU jobs while a card is above a temperature you choose.</p></details>
+      <details><summary>Do I need Redis, Celery or a cluster?</summary><p>No. It is one program that keeps its data in one folder. Jobs are small text files or one-line commands.</p></details>
     </section>
 
     <section class="cta">
-      <h2>Start in one minute.</h2>
-      <a href="https://github.com/wwylon/tqdaemon#install">Get tqdaemon</a>
+      <div class="wrap"><h2>First job in a minute.</h2><a href="https://github.com/wwylon/tqdaemon#first-job-in-a-minute">Get tqdaemon</a></div>
     </section>
   </main>
-
-  <footer class="wrap">
-    <span>MIT licensed</span>
-    <nav><a href="https://github.com/wwylon/tqdaemon">GitHub</a><a href="https://pypi.org/project/tqdaemon/">PyPI</a><a href="https://github.com/wwylon/tqdaemon/tree/main/docs">Docs</a></nav>
-  </footer>
-
   <script>
-    document.getElementById("copy").addEventListener("click", function () {
-      var b = this;
-      navigator.clipboard.writeText(document.getElementById("cmd").textContent).then(function () {
-        b.textContent = "Copied";
-        setTimeout(function () { b.textContent = "Copy"; }, 1500);
+    document.querySelectorAll(".cmd button").forEach(function (b) {
+      b.addEventListener("click", function () {
+        navigator.clipboard.writeText(b.previousElementSibling.textContent).then(function () {
+          b.textContent = "Copied";
+          setTimeout(function () { b.textContent = "Copy"; }, 1500);
+        });
       });
     });
   </script>
+  <footer class="wrap">
+    <span>Free and open source, MIT licence</span>
+    <span>No account. The program sends nothing out.</span>
+  </footer>
 </body>
 </html>

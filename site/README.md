@@ -37,4 +37,4 @@ After DNS propagates, tick **Enforce HTTPS** in Pages settings.
 
 Keep `wwylon.github.io/tqdaemon/` until the custom domain returns HTTP 200.
 
-Assets (`icon.png`, `hero.jpg`, `social.jpg`) are copies of `docs/assets/` for Pages-relative URLs.
+`icon.png`, `social.jpg`, `demo.gif` and `screens/` are copies of `docs/assets/`, written by `scripts/record_screens.py`.

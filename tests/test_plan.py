@@ -98,3 +98,19 @@ def test_plan_lists_idle_gpu_task_before_higher_priority_cpu(tmp_path, monkeypat
     system = dict(SYSTEM, gpu_vram_total_gib=24.0)
     assert [e["task_id"] for e in build_plan(db, CFG, system)["tasks"]] == ["gpu", "cpu"]
     assert [e["task_id"] for e in build_plan(db, dict(CFG, gpu_first=0), system)["tasks"]] == ["cpu", "gpu"]
+
+
+def test_running_task_is_not_counted_twice(tmp_path, monkeypatch):
+    """The live reading holds what a running task uses, so only the rest of its declared share is added."""
+    _, db, _ = make_handler_env(tmp_path)
+    monkeypatch.setattr("tqdaemon.resources.ram_used_gib", lambda **_k: 34.0)
+    _add(db, "run", ram=30.0, status="running")
+    rid = db.execute(
+        "INSERT INTO runs (project, task_id, started_at, status) VALUES ('p','run','2026-01-01','running')"
+    )
+    assert build_plan(db, CFG, SYSTEM)["headroom"]["ram_gib"] == 0.0  # no sample yet: the whole share is held back
+    db.execute(
+        "INSERT INTO resource_history (run_id, ts, ram_gib, vram_gib) VALUES (?, unixepoch(), 20.0, 0)",
+        (rid.lastrowid,),
+    )
+    assert build_plan(db, CFG, SYSTEM)["headroom"]["ram_gib"] == 20.0  # 64 - 34 in use - 10 still to come

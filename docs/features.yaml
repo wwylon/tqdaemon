@@ -92,7 +92,6 @@ features:
 
   - id: priority-preemption
     group: Ordering
-    headline: true
     title: Urgent jobs can pause long ones
     since: "0.17.0"
     pitch: "A long job that opts in with preemptible: true is asked to save and exit when a job 10+ priority points higher waits for its room, then resumes from its checkpoint. Off until preempt_enabled=1; until then the daemon only logs what it would pause."
@@ -205,7 +204,6 @@ features:
 
   - id: web-ui
     group: Operations
-    headline: true
     title: Web dashboard
     pitch: Live queue, resources, logs, timeline and settings in the browser, with no build step and no cloud.
     doc: docs/operators/web-ui.md
@@ -396,7 +394,6 @@ features:
     group: Operations
     title: Per-operator quotas
     since: "0.18.0"
-    headline: true
     pitch: "Cap how many jobs one agent or person can run at once, and how much GPU or wall time they use in a day."
     doc: docs/scheduler.md
 
@@ -404,7 +401,6 @@ features:
     group: Operations
     title: Clone a task and tweak it
     since: "0.18.0"
-    headline: true
     pitch: "Copy a task from the drawer or CLI, override RAM, VRAM or priority, and queue the copy."
     doc: docs/operators/cli.md
 
@@ -412,7 +408,6 @@ features:
     group: Restart and recovery
     title: Browse and restore checkpoints
     since: "0.18.0"
-    headline: true
     pitch: "List checkpoint files for a project in the task drawer and restore one over another path."
     doc: docs/operators/web-ui.md
 
@@ -427,7 +422,6 @@ features:
     group: Operations
     title: A queue page sorted by what needs you
     since: "0.19.0"
-    headline: true
     pitch: "Running, waiting, interrupted, failed and finished tasks in their own foldable sections, with the reason for waiting and a button that fixes it."
     doc: docs/operators/web-ui.md
 
@@ -450,7 +444,6 @@ features:
     group: Operations
     title: Usage and forecast per project
     since: "0.20.0"
-    headline: true
     pitch: "CPU, GPU and running time per project over any period, compared with the time before, plus what the queue will need next."
     doc: docs/operators/web-ui.md
 
@@ -468,3 +461,10 @@ features:
     since: "0.20.0"
     pitch: "tq report host shows when heat, power or memory held tasks back and how many cores are really worth using."
     doc: docs/operators/cli.md
+
+  - id: gpu-power
+    group: Operations
+    title: Says when the GPU is slowed down
+    since: "0.21.0"
+    pitch: "Each GPU run records power draw, power limit and the seconds the driver slowed the card for power or heat, and a message tells you when the limit is lower than normal."
+    doc: docs/operators/web-ui.md

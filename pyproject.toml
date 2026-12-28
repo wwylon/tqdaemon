@@ -1,7 +1,7 @@
 [project]
 name = "tqdaemon"
-version = "0.20.0"
-description = "Local resource-aware task queue daemon (CLI, web UI, MCP, remote workers)"
+version = "0.21.0"
+description = "Queue for coding agents and long jobs on your own computer: each starts when memory and GPU allow (CLI, web UI, MCP)"
 license = "MIT"
 readme = "README.md"
 authors = [{ name = "tqdaemon contributors" }]

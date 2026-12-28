@@ -11,15 +11,14 @@
 [![Latest tag](https://img.shields.io/github/v/tag/wwylon/tqdaemon?label=version)](https://github.com/wwylon/tqdaemon/tags)
 [![tqdaemon MCP server](https://glama.ai/mcp/servers/wwylon/tqdaemon/badges/score.svg)](https://glama.ai/mcp/servers/wwylon/tqdaemon)
 
-![tqdaemon — local jobs, agents, workers](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/demo.gif)
+**Your coding agent starts a 40-minute build, a test suite and a training run at once.** tqdaemon queues them on your
+own computer, starts each one when there is room, and tells the agent when it is done.
 
-**tqdaemon** runs heavy jobs and AI agents on your workstation — without OOM crashes
-or GPU collisions. Describe each job in YAML (or `tq run`). A local **daemon** starts
-work only when there is enough CPU, RAM, and GPU memory. Watch progress in a **web UI**,
-the **`tq`** CLI, or from an **AI coding agent** (MCP).
+![The tqdaemon web page: builds and tests running, GPU jobs waiting for memory](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/demo.gif)
 
-Site: [tqdaemon.dev](https://tqdaemon.dev/). How it compares with cron, Celery, Slurm,
-Ray and others: [docs/comparison.md](docs/comparison.md).
+Free and open source, Windows and Linux, no account.
+**[tqdaemon.dev](https://tqdaemon.dev/)** · [Guides](https://tqdaemon.dev/guides/) · [Docs](docs/README.md) ·
+[Compared with cron, Celery, Slurm and others](docs/comparison.md)
 
 ## First job in a minute
 
@@ -27,22 +26,66 @@ Ray and others: [docs/comparison.md](docs/comparison.md).
 uv tool install tqdaemon          # or: pipx install tqdaemon
 cd path/to/your/project
 tq init                           # registers this folder as a project
-tq start                          # starts the daemon; web UI: http://127.0.0.1:8765
-tq run --ram 8 --vram 4 -- python train.py
-tq why <project>/<task>           # says what a waiting job is waiting for
+tq start                          # starts the daemon; web page: http://127.0.0.1:8765
 ```
 
-From a coding agent (Claude Code): `claude mcp add tqdaemon --scope user -- tq mcp`, then ask it to queue long
-builds and tests with `submit_task` and `wait_for_task`. Details: [MCP setup](#best-start-ask-your-agent).
+**With a coding agent.** For Claude Code:
 
-## Why use it
+```bash
+claude mcp add tqdaemon --scope user -- tq mcp
+```
 
-- **VRAM & RAM guardrails** — live memory + historical peaks, settle windows for CUDA
-  weight-loading, optional Ollama unload before training
-- **Built for coding agents (MCP)** — submit, wait, structured `tq.*` diagnostics
-- **Workstation-native** — SQLite home, web dashboard, Windows & Linux process trees,
-  sleep prevention, cooperative checkpointing (`exit 75`)
-- **Local-first** — no cloud SaaS account, no phone-home
+Then ask it to queue long builds and tests. It hands a job over with `submit_task` and gets one answer from
+`wait_for_task`: done, failed, or why not yet. [Cursor and other agents](#other-agents).
+
+**From the command line:**
+
+```bash
+tq run --ram 8 --vram 4 -- python train.py
+tq why <project>/<task>           # what is it waiting for?
+```
+
+## What you get
+
+### Your agent stops babysitting
+
+A long build no longer blocks the chat or runs into the next one. The agent hands it over, keeps working, and gets the
+reason in plain words when a job can't start yet, so it doesn't guess or try again and again.
+
+### Jobs wait instead of crashing
+
+A job starts only when the CPU, memory and GPU memory it needs are free. If they are not, you see what it waits for.
+
+![A waiting job: it needs 6 GiB of GPU memory and 1.8 GiB is free](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/screens/why.png)
+
+### You know when things will be done
+
+Every project on one timeline, with the expected plan for what is still waiting.
+
+![Timeline with running jobs and the expected start and end of waiting ones](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/screens/timeline.png)
+
+<details>
+<summary><strong>More pictures:</strong> compare runs, put one project first, usage per project</summary>
+
+Any number a job prints becomes a chart, next to its earlier runs. Here a test suite is faster than last time:
+
+![Tests passed over time, this run above the previous one](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/screens/metrics.png)
+
+Move one project ahead for a while. Running jobs are not stopped:
+
+![Steering page: web-shop first, video slowed down, data only when idle](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/screens/steering.png)
+
+What each project used, and what the queue will need next:
+
+![CPU hours per project and day, with a forecast](https://raw.githubusercontent.com/wwylon/tqdaemon/main/docs/assets/screens/usage.png)
+
+</details>
+
+## Is it for you?
+
+**Yes,** if long jobs, GPU jobs or coding agents share one computer. More computers in your network are optional.
+
+**No,** if you need a job queue inside a web application, a scheduler for a cluster, or CI.
 
 ## What it can do
 
@@ -55,44 +98,19 @@ builds and tests with `submit_task` and `wait_for_task`. Details: [MCP setup](#b
 | [Night-only jobs](docs/features.md#night-only-jobs-since-0130) | A job with a run window starts only inside those local-time hours and waits otherwise. |
 | [Says why a job is waiting](docs/features.md#says-why-a-job-is-waiting-since-0112) | `tq why` and `tq explain` name the exact blocker (RAM, VRAM, lock, dependency, window) in one line. |
 | [Automatic queue ordering](docs/features.md#automatic-queue-ordering-since-0120) | On top of project priorities, nearly-done and short jobs go first, busy projects get fewer slots and CPU is shared fairly. Weights are in Settings. |
-| [Urgent jobs can pause long ones](docs/features.md#urgent-jobs-can-pause-long-ones-since-0170) | A long job that opts in with preemptible: true is asked to save and exit when a job 10+ priority points higher waits for its room, then resumes from its checkpoint. Off until preempt_enabled=1; until then the daemon only logs what it would pause. |
 | [Checkpoint and restart](docs/features.md#checkpoint-and-restart) | Jobs that save checkpoints are stopped cleanly and resumed later instead of starting over. |
 | [Built for coding agents](docs/features.md#built-for-coding-agents) | An MCP server lets Claude or Cursor submit a job and wait for it, with a structured reason when it cannot start. |
 | [Alerts to Telegram, Slack and Discord](docs/features.md#alerts-to-telegram-slack-and-discord-since-0130) | Webhook channels with ready formats for Slack, Discord, Telegram and ntfy, plus signed generic JSON. |
-| [Web dashboard](docs/features.md#web-dashboard) | Live queue, resources, logs, timeline and settings in the browser, with no build step and no cloud. |
-| [Per-operator quotas](docs/features.md#per-operator-quotas-since-0180) | Cap how many jobs one agent or person can run at once, and how much GPU or wall time they use in a day. |
-| [Clone a task and tweak it](docs/features.md#clone-a-task-and-tweak-it-since-0180) | Copy a task from the drawer or CLI, override RAM, VRAM or priority, and queue the copy. |
-| [Browse and restore checkpoints](docs/features.md#browse-and-restore-checkpoints-since-0180) | List checkpoint files for a project in the task drawer and restore one over another path. |
-| [A queue page sorted by what needs you](docs/features.md#a-queue-page-sorted-by-what-needs-you-since-0190) | Running, waiting, interrupted, failed and finished tasks in their own foldable sections, with the reason for waiting and a button that fixes it. |
 | [Put one project first](docs/features.md#put-one-project-first-since-0200) | Boost, slow down or hold a whole project for a while, see beforehand when each queue would be done, and never stop a running task. |
-| [Usage and forecast per project](docs/features.md#usage-and-forecast-per-project-since-0200) | CPU, GPU and running time per project over any period, compared with the time before, plus what the queue will need next. |
 | [Every metric value of a run in one chart](docs/features.md#every-metric-value-of-a-run-in-one-chart-since-0200) | Click a curve to see all values a run printed, compare earlier runs, zoom, smooth and follow it live. |
 
-**New in 0.20.0:** Put one project first; Usage and forecast per project; Every metric value of a run in one chart; What the computer itself was doing. Everything it can do: [docs/features.md](docs/features.md).
+**New in 0.21.0:** Says when the GPU is slowed down. Everything it can do: [docs/features.md](docs/features.md).
 
 <!-- features:end -->
 
-## Architecture
+## Other agents
 
-```text
-  CLI / MCP / Web UI
-         │
-         ▼
-  Daemon + SQLite  ──►  admission (CPU / RAM / VRAM)
-         │                    │
-         ▼                    ▼
-  process tree          optional LAN workers
-  (Job Object / pgid)    (lease + bundle sync)
-```
-
-## Best start: ask your agent
-
-Tell your coding agent (Cursor, Claude Code, …) to use **tqdaemon** for long jobs:
-wire MCP (`tq mcp`), submit YAML tasks (or `tq run`), and `wait_for_task` instead of
-blocking the chat. Drop-in skill: **[docs/agents/TQDAEMON_SKILL.md](docs/agents/TQDAEMON_SKILL.md)**.
-Setup: **[docs/mcp.md](docs/mcp.md)**.
-
-### Cursor MCP (`~/.cursor/mcp.json`)
+Cursor: put this into `~/.cursor/mcp.json`.
 
 ```json
 {
@@ -109,12 +127,15 @@ Setup: **[docs/mcp.md](docs/mcp.md)**.
 }
 ```
 
-### Claude Code
+Claude Code, with your name on the tasks it starts:
 
 ```bash
 claude mcp add tqdaemon --scope user \
   -e TQDAEMON_HOME="$HOME/.tqdaemon" -e TQ_OPERATOR=YOU -- tq mcp
 ```
+
+All tools: [docs/mcp.md](docs/mcp.md). A ready skill that teaches an agent when to use the queue:
+[docs/agents/TQDAEMON_SKILL.md](docs/agents/TQDAEMON_SKILL.md).
 
 ## Install
 
@@ -162,22 +183,26 @@ Optional Windows toasts: `uv sync --extra toast`. Autostart:
 
 **Advanced:** [Project messages](docs/messaging.md) · [Security & privacy](docs/security.md) · [Task standards](docs/task_standards.md) · [Scheduler](docs/scheduler.md) · [Workers](docs/WORKER_SETUP.md)
 
-## Transparency
+## How it is built
 
-We do **not** phone home. Public signals are GitHub stars (badge above) and,
-after a PyPI release under a distinct package name, download counts you can
-verify yourself. Maintainers may use GitHub Traffic Insights (clones ≠ installs).
-Details: [docs/security.md](docs/security.md#privacy--telemetry).
+```text
+  CLI / MCP / Web UI
+         │
+         ▼
+  Daemon + SQLite  ──►  admission (CPU / RAM / VRAM)
+         │                    │
+         ▼                    ▼
+  process tree          optional LAN workers
+  (Job Object / pgid)    (lease + bundle sync)
+```
 
-Not Celery, Kubernetes, or CI. Unrelated to the 2011 AMQP/Debian
-[rojkov/taskqueue](https://github.com/rojkov/taskqueue) (simpletaskqueue).
+## Privacy
+
+tqdaemon sends nothing out. Everything stays in one folder on your computer, and it works offline. Alerts to your phone
+or chat are off until you set them up. Details: [docs/security.md](docs/security.md#privacy--telemetry).
+
+Unrelated to the 2011 AMQP/Debian project [rojkov/taskqueue](https://github.com/rojkov/taskqueue) (simpletaskqueue).
 
 ## License
 
-MIT — see [LICENSE](LICENSE) · [Changelog](CHANGELOG.md)
-
-## Verify
-
-```bash
-pwsh -File scripts/ci.ps1
-```
+MIT, see [LICENSE](LICENSE) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)

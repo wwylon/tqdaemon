@@ -26,7 +26,7 @@ def _run(code: str):
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=30,
+        timeout=120,
     )
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
@@ -58,7 +58,6 @@ def test_dur_and_fmt():
     assert out == ["—", "—", "5s", "1m05s", "1h02m", "—", "not a date"]
 
 
-@pytest.mark.flaky(since="2026-11-26", reason="fails only in a loaded full run")
 def test_append_log_keeps_bounded_tail():
     # ~5k long lines exceed LOG_CAP (~192 KiB); 20k iterations timed out under load (30s node cap).
     out = _run(

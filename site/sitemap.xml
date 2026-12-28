@@ -1,18 +1,33 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
   <url>
     <loc>https://tqdaemon.dev/</loc>
-    <changefreq>weekly</changefreq>
-    <priority>1.0</priority>
+    <lastmod>2026-12-27</lastmod>
+    <image:image><image:loc>https://tqdaemon.dev/demo.gif</image:loc></image:image>
+    <image:image><image:loc>https://tqdaemon.dev/screens/why.png</image:loc></image:image>
+    <image:image><image:loc>https://tqdaemon.dev/screens/timeline.png</image:loc></image:image>
+    <image:image><image:loc>https://tqdaemon.dev/screens/metrics.png</image:loc></image:image>
+    <image:image><image:loc>https://tqdaemon.dev/screens/steering.png</image:loc></image:image>
+  </url>
+  <url>
+    <loc>https://tqdaemon.dev/guides/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <image:image><image:loc>https://tqdaemon.dev/screens/queue.png</image:loc></image:image>
+  </url>
+  <url>
+    <loc>https://tqdaemon.dev/guides/claude-code-long-builds.html</loc>
+    <lastmod>2026-12-27</lastmod>
+    <image:image><image:loc>https://tqdaemon.dev/screens/queue.png</image:loc></image:image>
   </url>
   <url>
     <loc>https://tqdaemon.dev/guides/oom-killed-overnight-jobs.html</loc>
-    <changefreq>monthly</changefreq>
-    <priority>0.6</priority>
+    <lastmod>2026-12-27</lastmod>
+    <image:image><image:loc>https://tqdaemon.dev/screens/why.png</image:loc></image:image>
+    <image:image><image:loc>https://tqdaemon.dev/screens/timeline.png</image:loc></image:image>
   </url>
   <url>
     <loc>https://tqdaemon.dev/guides/run-jobs-at-night.html</loc>
-    <changefreq>monthly</changefreq>
-    <priority>0.6</priority>
+    <lastmod>2026-12-27</lastmod>
+    <image:image><image:loc>https://tqdaemon.dev/screens/steering.png</image:loc></image:image>
   </url>
 </urlset>

@@ -363,3 +363,7 @@ Click a curve to see all values a run printed, compare earlier runs, zoom, smoot
 ### What the computer itself was doing *(since 0.20.0)*
 
 tq report host shows when heat, power or memory held tasks back and how many cores are really worth using. [Details](operators/cli.md).
+
+### Says when the GPU is slowed down *(since 0.21.0)*
+
+Each GPU run records power draw, power limit and the seconds the driver slowed the card for power or heat, and a message tells you when the limit is lower than normal. [Details](operators/web-ui.md).

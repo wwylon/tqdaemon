@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Let Claude Code run long builds | tqdaemon</title>
+  <meta name="description" content="Let Claude Code or Cursor hand long builds and tests to a local queue, keep working, and get one answer when the job is done.">
+  <meta property="og:title" content="Let Claude Code run long builds | tqdaemon">
+  <meta property="og:description" content="Let Claude Code or Cursor hand long builds and tests to a local queue, keep working, and get one answer when the job is done.">
+  <meta property="og:image" content="https://tqdaemon.dev/social.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="tqdaemon: Let your agents start long jobs. Not all at once.">
+  <meta property="og:url" content="https://tqdaemon.dev/guides/claude-code-long-builds.html">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#fafaf7">
+  <link rel="icon" type="image/png" href="/icon.png">
+  <link rel="canonical" href="https://tqdaemon.dev/guides/claude-code-long-builds.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Let Claude Code run long builds",
+  "description": "Let Claude Code or Cursor hand long builds and tests to a local queue, keep working, and get one answer when the job is done.",
+  "dateModified": "2026-12-27",
+  "image": "https://tqdaemon.dev/social.jpg",
+  "mainEntityOfPage": "https://tqdaemon.dev/guides/claude-code-long-builds.html"
+}
+  </script>
+</head>
+<body>
+  <header class="wrap top">
+    <a class="logo" href="/"><img src="/icon.png" alt="" width="32" height="32">tqdaemon</a>
+    <nav><a href="/guides/">Guides</a><a href="https://github.com/wwylon/tqdaemon/tree/main/docs">Docs</a><a href="https://github.com/wwylon/tqdaemon">GitHub</a></nav>
+  </header>
+  <main class="wrap guide">
+    <h1>Let Claude Code run long builds</h1>
+    <p class="lede">A coding agent starts a 40-minute build. Either the chat is blocked until it ends, or the agent moves on, starts the tests too, and both fight for the same memory. With tqdaemon the agent hands the build over and hears back once.</p>
+    <h2>1. Install and add your project</h2>
+    <pre><code>uv tool install tqdaemon
+cd path/to/your/project
+tq init
+tq start</code></pre>
+    <p><code>tq init</code> registers the folder as a project. <code>tq start</code> starts the program in the background; its web page is at <code>http://127.0.0.1:8765</code>.</p>
+    <h2>2. Connect the agent</h2>
+    <p>Claude Code:</p>
+    <pre><code>claude mcp add tqdaemon --scope user -- tq mcp</code></pre>
+    <p>Cursor, in <code>~/.cursor/mcp.json</code>:</p>
+    <pre><code>{
+  "mcpServers": {
+    "tqdaemon": { "command": "tq", "args": ["mcp"] }
+  }
+}</code></pre>
+    <h2>3. Tell it when to use the queue</h2>
+    <p>One line in <code>CLAUDE.md</code> or your agent's rules file is enough:</p>
+    <pre><code>Anything that takes longer than two minutes goes to tqdaemon:
+use submit_task, then wait_for_task. Do not run it in the shell.</code></pre>
+    <h2>What happens then</h2>
+      <figure class="chat">
+        <div><b>You</b>Build the release, run all tests and train the small model.</div>
+        <div class="a"><b>Agent</b>submit_task build-release<br>submit_task test-suite<br>submit_task train-small</div>
+        <div class="t"><b>tqdaemon</b>build-release and test-suite started.<br>train-small waits: needs 10 GB GPU memory, 4 GB is free.</div>
+        <div class="a"><b>Agent</b>wait_for_task build-release</div>
+        <div class="t"><b>tqdaemon</b>build-release completed after 38 min.</div>
+        <figcaption>Example, shortened</figcaption>
+      </figure>
+    <ul>
+      <li><strong>The agent describes the job:</strong> the command, and how much memory and GPU memory it needs.</li>
+      <li><strong>It starts when it fits.</strong> If something else is using the memory, it waits. The agent gets the reason instead of a crash.</li>
+      <li><strong>The agent waits once.</strong> <code>wait_for_task</code> answers when the job is done or failed. The job itself keeps running if you close the chat.</li>
+    </ul>
+    <p>You see the same jobs on the web page, whoever started them:</p>
+    <a class="shot" href="/screens/queue.png"><img src="/screens/queue.png" width="1600" height="1000" alt="Queue page: a release build, a test suite and a training run in progress, other jobs waiting" loading="lazy"></a>
+    <h2>If a job doesn't start</h2>
+    <p>Ask the agent, click <strong>Why not running?</strong> on the web page, or run:</p>
+    <pre><code>tq why &lt;project&gt;/&lt;task&gt;</code></pre>
+    <p>More: <a href="https://github.com/wwylon/tqdaemon/blob/main/docs/mcp.md">all agent tools</a> and <a href="https://github.com/wwylon/tqdaemon/blob/main/docs/agents/TQDAEMON_SKILL.md">a ready skill for your agent</a>.</p>
+    <div class="next grid g280">
+        <a class="card" href="/guides/oom-killed-overnight-jobs.html"><strong>Stop overnight jobs from crashing</strong><span>Two trainings, a local model and a test suite on one computer, without running out of memory.</span><em>Read the guide</em></a>
+        <a class="card" href="/guides/run-jobs-at-night.html"><strong>Run heavy jobs only at night</strong><span>Give a job hours, for example 22:00 to 07:00. It waits until then.</span><em>Read the guide</em></a>
+    </div>
+  </main>
+  <footer class="wrap">
+    <span>Free and open source, MIT licence</span>
+    <span>No account. The program sends nothing out.</span>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- The picture shown when tqdaemon.dev is shared (docs/assets/social.jpg). Rendered by scripts/record_screens.py. -->
+<html lang="en">
+<meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@600;800&display=block" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 1200px; height: 630px; padding: 60px 72px 64px; background: #fafaf7; color: #16161a; display: flex;
+         flex-direction: column; justify-content: space-between; font-family: Inter, "Segoe UI", system-ui, sans-serif; }
+  .name { display: flex; align-items: center; gap: 20px; font-weight: 800; font-size: 40px; letter-spacing: -0.03em; }
+  .name span { width: 64px; height: 64px; border-radius: 13px; overflow: hidden; }
+  .name img { width: 72px; height: 72px; margin: -4px; }
+  h1 { font-weight: 800; font-size: 88px; line-height: 1; letter-spacing: -0.045em; }
+  h1 span { color: #e8590c; }
+  .jobs { display: flex; gap: 14px; font-size: 22px; font-weight: 600; }
+  .jobs div { flex: 3; border-radius: 10px; padding: 16px 20px; }
+  .build { background: #e8590c; }
+  .jobs .tests { flex: 2; background: #16161a; color: #fafaf7; }
+  .train { border: 2px dashed #6b6b73; color: #55555e; }
+</style>
+<div class="name"><span><img src="data:image/png;base64,ICON" alt=""></span>tqdaemon</div>
+<h1>Let your agents start long jobs. <span>Not all at once.</span></h1>
+<div class="jobs"><div class="build">build, running</div><div class="tests">tests, running</div><div class="train">training, waits for the GPU</div></div>
+</html>

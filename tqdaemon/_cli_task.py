@@ -26,6 +26,7 @@ from tqdaemon._time import parse_iso as _parse_iso
 from tqdaemon.config import cfg_bool
 from tqdaemon.db import open_ro
 from tqdaemon.fencing import continues_from_checkpoint
+from tqdaemon.gpu_power import describe as describe_power
 from tqdaemon.jsonutil import json_list, parse_json_obj
 from tqdaemon.outage import down_probe, warn_if_down
 from tqdaemon.rows import has_col, row_get, row_resources
@@ -1311,6 +1312,8 @@ def cmd_metrics(home: Path, key: str, *, as_json: bool = False, samples: int = 6
     print(f"  peak:    cpu={peak.get('cpu_pct')}% ram={peak.get('ram_gib')}G vram={peak.get('vram_gib')}G")
     if avg.get("gpu_util_pct") is not None:
         print(f"  gpu_avg: {avg['gpu_util_pct']}%")
+    if power := describe_power(m.get("gpu_power") or {}):
+        print(f"  gpu_power: {power}")
     from tqdaemon.log_issues import format_log_counts
 
     log_s = format_log_counts(m.get("log") or (m.get("metrics") or {}).get("log"))

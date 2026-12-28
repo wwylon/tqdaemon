@@ -27,6 +27,7 @@ from tqdaemon.dt_utils import iso_utc as _iso
 from tqdaemon.dt_utils import now_utc as _now
 from tqdaemon.dt_utils import parse_utc as _parse_ts
 from tqdaemon.dt_utils import within_window
+from tqdaemon.gpu_power import run_fields
 from tqdaemon.rows import row_get
 
 _TERMINAL = ("completed", "failed", "interrupted", "suspended", "stopped")
@@ -1036,6 +1037,7 @@ def run_detail(conn: sqlite3.Connection, run_id: int) -> dict[str, Any] | None:
     d["args"] = _loads(d.pop("args_json", None), None)
     d["env_keys"] = _loads(d.pop("env_keys_json", None), None)
     d["metrics"] = _loads(d.pop("metrics_json", None), {})
+    d.update(run_fields(d.pop("gpu_power_json", None)))
     d["anomaly"] = run_anomaly(conn, d)
     return d
 

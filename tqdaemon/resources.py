@@ -6,6 +6,7 @@ Run `tq detect` once per machine to inspect what the daemon will see.
 from __future__ import annotations
 
 import copy
+import importlib.util
 import logging
 import os
 import shutil
@@ -355,6 +356,16 @@ def _nvml() -> Any:
             return None
         _nvml_state["mod"] = pynvml
         return pynvml
+
+
+def nvml_status() -> str:
+    """How this process reads the GPU: ``ok`` (NVML), ``off`` (TQ_NO_NVML), ``missing`` (package not installed) or
+    ``failed`` (installed, but the driver library does not load). All but ``ok`` fall back to nvidia-smi."""
+    if os.environ.get("TQ_NO_NVML", "").strip() not in ("", "0"):
+        return "off"
+    if _nvml() is not None:
+        return "ok"
+    return "missing" if importlib.util.find_spec("pynvml") is None else "failed"
 
 
 def _nvml_broken() -> None:
