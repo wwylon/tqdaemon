@@ -7,6 +7,7 @@ import pytest
 from tqdaemon.config import Project
 from tqdaemon.runner import ActiveRun
 from tqdaemon.taskspec import parse_task_yaml
+from tqdaemon.worker_slot import default_cpu_priority
 
 
 def _parse(tmp_path: Path, extra: str):
@@ -46,6 +47,25 @@ def test_a_gpu_task_runs_at_normal_unless_its_yaml_says_otherwise(monkeypatch) -
     assert run._task_cpu_priority({"TQ_TASK_CPU_PRIORITY": "idle"}) == "idle"
     run.task_row = {"resources": '{"cpu_cores": 2}'}
     assert run._task_cpu_priority({}) == "below_normal"
+
+
+@pytest.mark.parametrize(
+    ("env", "resources", "want"),
+    [
+        ({}, '{"gpu_vram_gib": 4}', "normal"),
+        ({}, {"gpu_vram_gib": 4}, "normal"),
+        ({}, '{"cpu_cores": 2}', "below_normal"),
+        ({}, None, "below_normal"),
+        ({"TQ_TASK_CPU_PRIORITY": "idle"}, '{"gpu_vram_gib": 4}', "idle"),
+    ],
+)
+def test_a_remote_task_gets_the_same_priority_as_a_local_one(monkeypatch, env, resources, want) -> None:
+    monkeypatch.delenv("TQ_TASK_CPU_PRIORITY", raising=False)
+    assert default_cpu_priority(env, {"resources": resources}) == want
+    run = ActiveRun.__new__(ActiveRun)
+    run.conn = None
+    run.task_row = {"resources": resources}
+    assert run._task_cpu_priority(env) == want
 
 
 def test_resume_args_that_drop_the_base_args_warn(tmp_path: Path) -> None:

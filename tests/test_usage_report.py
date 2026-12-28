@@ -126,7 +126,8 @@ def test_prediction_goes_from_own_runs_to_the_declaration(conn, monkeypatch):
     assert predict("z", "new", 99, vram=2.0) == (8.0, 1.0, "declared")
 
 
-def test_forecast_counts_every_task_beyond_the_shown_bars(conn):
+def test_forecast_counts_every_task_beyond_the_shown_bars(conn, monkeypatch):
+    monkeypatch.setattr("tqdaemon.usage_forecast.os.cpu_count", lambda: 8)  # the load is capped at the machine's cores
     now = datetime.now().timestamp()
     for i in range(30):
         add_task(conn, "a", f"job_{i}", cpu=1, enqueued_at=_iso(now))

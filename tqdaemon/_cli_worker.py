@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from tqdaemon._cli_helpers import EXIT_UNREACHABLE, _db, offline_sqlite_write_blocked
+from tqdaemon.session_env import drop_agent_session_env
 
 
 def cmd_capacity(home: Path) -> None:
@@ -113,6 +114,7 @@ def cmd_worker_start(
 ) -> None:
     from tqdaemon.worker import run_worker
 
+    drop_agent_session_env(os.environ)
     run_worker(home, master_url, worker_id, auth_token=auth_token)
 
 

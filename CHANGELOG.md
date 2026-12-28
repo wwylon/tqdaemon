@@ -6,6 +6,12 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-28
+
+### Fixed
+- On remote workers, a task that asks for GPU memory runs at `normal` CPU priority unless its YAML says otherwise, as it already did on the master and as the documentation says.
+- A daemon or worker started by a coding agent no longer hands the agent's session settings to tasks. Among them were the session's access tokens and `NoDefaultCurrentDirectoryInExePath`, with which Windows does not find a program given by a relative path with forward slashes (`WinError 2`). Restart the daemon to apply it.
+
 ## [0.21.0] - 2026-12-27
 
 ### Added

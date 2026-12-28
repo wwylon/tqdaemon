@@ -43,7 +43,7 @@ Fields recognized by `parse_task_yaml` (see `tqdaemon/db.py`). Required fields a
 | `command` | **required** | Must be non-empty. Bare name (`python`, `wsl`) or project-relative path. Prefer `python` for portability. |
 | `args` | `[]` | Argv after the command. |
 | `description` | `""` | Human-readable summary. |
-| `env` | `{}` | Extra environment variables merged into the subprocess environment: `env: {MY_VAR: "value"}`. Merged on top of the inherited shell env; existing vars are not removed. |
+| `env` | `{}` | Extra environment variables merged into the subprocess environment: `env: {MY_VAR: "value"}`. Merged on top of the environment the daemon (or worker) was started with; existing vars are not removed. When a Claude Code session started it, that session's own settings (`CLAUDECODE`, `CLAUDE_CODE_*` and similar) are left out. |
 | `metadata` | `{}` | Arbitrary key-value map stored with the task. Not interpreted by the scheduler; useful for experiment tracking metadata (e.g. `metadata: {config: "v3", seed: 42}`). The web UI drawer lists it; a value that is an http(s) URL on a trusted host (loopback, the UI's own host, or config `link_hosts`) becomes a link, so a task can point at its own dashboard, e.g. `metadata: {dashboard: "http://127.0.0.1:6006/"}`. Other URLs stay plain text. |
 | `data` | unset | Free-form mapping stored as JSON with the task (must be a mapping). Not interpreted by the scheduler. |
 | `tags` | `[]` | Free-form string labels for filtering: `tags: ["gpu", "overnight"]`. Filter with `tq list --tag gpu --tag overnight` (AND logic). |

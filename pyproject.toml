@@ -1,6 +1,6 @@
 [project]
 name = "tqdaemon"
-version = "0.21.0"
+version = "0.21.1"
 description = "Queue for coding agents and long jobs on your own computer: each starts when memory and GPU allow (CLI, web UI, MCP)"
 license = "MIT"
 readme = "README.md"

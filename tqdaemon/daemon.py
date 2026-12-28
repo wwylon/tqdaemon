@@ -87,6 +87,7 @@ from tqdaemon.run_outcome import followup_for
 from tqdaemon.runner import ActiveRun, build_process_children_map
 from tqdaemon.sampler import RunSampler
 from tqdaemon.scheduler import _note_block
+from tqdaemon.session_env import drop_agent_session_env
 from tqdaemon.stall import stalled
 from tqdaemon.web import start_web_server
 
@@ -2919,6 +2920,9 @@ def main(argv: list[str] | None = None) -> int:
         format="[%(name)s] %(asctime)s %(levelname)s %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+
+    if gone := drop_agent_session_env(os.environ):
+        print(f"[queue] {_ts()} started from a coding agent's session: {len(gone)} of its settings dropped", flush=True)
 
     parser = argparse.ArgumentParser(description="tqdaemon daemon")
     parser.add_argument("--home", default=None, help="State home (default: ~/.tqdaemon or $TQDAEMON_HOME)")

@@ -54,6 +54,14 @@ def row_resources(row: Any) -> dict[str, Any]:
     return _parse_resources_str(raw)
 
 
+def wants_gpu(row: Any) -> bool:
+    """True when the task asks for GPU memory (``gpu_vram_gib`` above 0; ``auto`` is stored as 0)."""
+    try:
+        return float(row_resources(row).get("gpu_vram_gib") or 0.0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def _resource_gib(val: Any, *, default: float = 0.0) -> float:
     """Numeric GiB, or ``\"auto\"`` / missing → *default* (C-022: estimate from history)."""
     if val is None:

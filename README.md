@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
-[![CI](https://github.com/wwylon/tqdaemon/actions/workflows/ci.yml/badge.svg)](https://github.com/wwylon/tqdaemon/actions/workflows/ci.yml)
+[![CI](https://github.com/wwylon/tqdaemon/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/wwylon/tqdaemon/actions/workflows/checks.yml)
 [![PyPI](https://img.shields.io/pypi/v/tqdaemon)](https://pypi.org/project/tqdaemon/)
 [![Latest tag](https://img.shields.io/github/v/tag/wwylon/tqdaemon?label=version)](https://github.com/wwylon/tqdaemon/tags)
 [![tqdaemon MCP server](https://glama.ai/mcp/servers/wwylon/tqdaemon/badges/score.svg)](https://glama.ai/mcp/servers/wwylon/tqdaemon)
@@ -104,7 +104,7 @@ What each project used, and what the queue will need next:
 | [Put one project first](docs/features.md#put-one-project-first-since-0200) | Boost, slow down or hold a whole project for a while, see beforehand when each queue would be done, and never stop a running task. |
 | [Every metric value of a run in one chart](docs/features.md#every-metric-value-of-a-run-in-one-chart-since-0200) | Click a curve to see all values a run printed, compare earlier runs, zoom, smooth and follow it live. |
 
-**New in 0.21.0:** Says when the GPU is slowed down. Everything it can do: [docs/features.md](docs/features.md).
+Everything it can do: [docs/features.md](docs/features.md).
 
 <!-- features:end -->
 

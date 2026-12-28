@@ -22,9 +22,16 @@ from tqdaemon import errors as tqerr
 from tqdaemon.jsonutil import json_list
 from tqdaemon.platform_proc import apply_task_priority, lower_priority_after_spawn
 from tqdaemon.reap import terminate_tree
+from tqdaemon.rows import wants_gpu
 from tqdaemon.taskspec import RESERVED_TASK_ENV
 
 _log = logging.getLogger(__name__)
+
+
+def default_cpu_priority(env: dict[str, str], task: dict[str, Any]) -> str:
+    """OS priority of a remote task: ``env`` (YAML ``cpu_priority`` or the worker's own), then ``normal``
+    for a GPU task, then ``below_normal``. The same order as ``ActiveRun._task_cpu_priority``."""
+    return env.get("TQ_TASK_CPU_PRIORITY") or ("normal" if wants_gpu(task) else "below_normal")
 
 
 def child_stdio_kwargs() -> dict[str, Any]:
@@ -631,8 +638,8 @@ class WorkerSlot:
                 if os.name == "nt":
                     popen_kwargs = apply_hide_console_popen_kwargs(popen_kwargs)
                 # Same OS priority policy as master-local tasks: the task's cpu_priority
-                # (task env), then the worker's TQ_TASK_CPU_PRIORITY, then below_normal.
-                _prio = env.get("TQ_TASK_CPU_PRIORITY") or os.environ.get("TQ_TASK_CPU_PRIORITY", "below_normal")
+                # (task env, which starts from the worker's own TQ_TASK_CPU_PRIORITY), then the default.
+                _prio = default_cpu_priority(env, task)
                 apply_task_priority(popen_kwargs, _prio)
                 proc = subprocess.Popen(**popen_kwargs)
                 lower_priority_after_spawn(proc.pid, _prio)

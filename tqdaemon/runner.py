@@ -50,7 +50,7 @@ from tqdaemon.resources import (
     sidecar_name_hints,
     task_requires_gpu,
 )
-from tqdaemon.rows import row_get, row_resources
+from tqdaemon.rows import row_get, wants_gpu
 from tqdaemon.run_outcome import Followup, RunOutcome, emit_retrying
 from tqdaemon.taskspec import RESERVED_TASK_ENV
 
@@ -605,7 +605,7 @@ class ActiveRun:
 
     def _wants_gpu(self) -> bool:
         try:
-            return float(row_resources(self.task_row).get("gpu_vram_gib", 0.0) or 0.0) > 0
+            return wants_gpu(self.task_row)
         except Exception:  # noqa: BLE001 - priority is advisory
             return False
 
